@@ -1,8 +1,10 @@
-import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, Match, on, Show, Switch } from "solid-js";
 import { retryTurn } from "../state/actions.ts";
 import type { Item } from "../state/chat.ts";
+import { activeId } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
 import { requestComposerText, setStickToBottom, stickToBottom } from "../state/ui.ts";
+import { Button, Disclosure, VirtualList, type VirtualListHandle } from "../ui/index.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ToolRun } from "./ToolRun.tsx";
 import { Welcome } from "./Welcome.tsx";
@@ -13,14 +15,14 @@ function UserMessage(props: { item: Of<"user">; editable: boolean }) {
   return (
     <div class="msg-row user">
       <Show when={props.editable}>
-        <button
-          type="button"
-          class="ghost edit"
+        <Button
+          variant="ghost"
+          class="edit"
           title="Put this message back in the box to change it. Sending it adds a new message; the earlier turn stays."
           onClick={() => requestComposerText(props.item.text)}
         >
           Edit
-        </button>
+        </Button>
       </Show>
       <div class="msg user">{props.item.text}</div>
     </div>
@@ -28,16 +30,31 @@ function UserMessage(props: { item: Of<"user">; editable: boolean }) {
 }
 
 function AssistantMessage(props: { item: Of<"assistant"> }) {
+  const [reasoningOpen, setReasoningOpen] = createSignal(props.item.live);
+  createEffect(
+    on(
+      () => props.item.live,
+      (live) => setReasoningOpen(live),
+      { defer: true },
+    ),
+  );
+
   return (
     <div class="msg assistant">
       <Show when={props.item.reasoning}>
-        <details class="reasoning" open={props.item.live}>
-          <summary>{props.item.live && !props.item.text ? "Thinking…" : "Thought process"}</summary>
-          <div>{props.item.reasoning}</div>
-        </details>
+        <Disclosure
+          variant="subtle"
+          class="reasoning"
+          open={reasoningOpen()}
+          onOpenChange={setReasoningOpen}
+          unmountOnClose
+          summary={props.item.live && !props.item.text ? "Thinking…" : "Thought process"}
+        >
+          <div class="reasoning-body">{props.item.reasoning}</div>
+        </Disclosure>
       </Show>
       <Show when={props.item.text}>
-        <Markdown text={props.item.text} />
+        <Markdown text={props.item.text} live={props.item.live} />
       </Show>
       <Show when={props.item.live && !props.item.text && !props.item.reasoning}>
         <span class="typing" role="status" aria-label="Waiting for the model">
@@ -81,66 +98,53 @@ function ItemView(props: { item: Item; editable: boolean }) {
 }
 
 export function Conversation() {
-  let scroller!: HTMLElement;
-  let content!: HTMLDivElement;
+  let listHandle: VirtualListHandle | undefined;
   const [overflowing, setOverflowing] = createSignal(false);
 
   /** Only the last message can be edited: nothing before it can be taken back. */
   const lastUser = createMemo(() => chat.items.findLastIndex((i) => i.kind === "user"));
 
-  const distanceFromBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-  const toBottom = () => {
-    scroller.scrollTop = scroller.scrollHeight;
-  };
-
-  onMount(() => {
-    // Follow output while the reader is at the bottom; leave them alone once they scroll up.
-    const observer = new ResizeObserver(() => {
-      if (stickToBottom()) toBottom();
-      setOverflowing(scroller.scrollHeight > scroller.clientHeight);
-    });
-    observer.observe(content);
-    observer.observe(scroller);
-    onCleanup(() => observer.disconnect());
-  });
-
   return (
-    <div class="conversation">
-      <main
+    <main class="conversation" aria-label="Conversation" aria-live="polite">
+      <VirtualList
+        items={chat.items}
+        estimateSize={88}
+        overscan={8}
+        gap={12}
+        resetKey={activeId()}
+        stickToBottom={stickToBottom}
+        onStickChange={setStickToBottom}
+        onOverflowChange={setOverflowing}
+        scrollRef={(h) => {
+          listHandle = h;
+        }}
         class="scroller"
-        ref={scroller}
-        onScroll={() => setStickToBottom(distanceFromBottom() < 80)}
-        aria-label="Conversation"
-        aria-live="polite"
-      >
-        <div class="thread" ref={content}>
-          <Show when={chat.items.length > 0} fallback={<Welcome />}>
-            <For each={chat.items}>
-              {(item, i) => <ItemView item={item} editable={i() === lastUser() && chat.status === "idle"} />}
-            </For>
-          </Show>
+        innerClass="thread"
+        empty={<Welcome />}
+        footer={
           <Show when={chat.status === "idle" && chat.canRetry}>
             <div class="retry-bar" role="status">
               <span>The last turn did not finish.</span>
-              <button type="button" class="primary" onClick={() => void retryTurn()}>
+              <Button variant="primary" onClick={() => void retryTurn()}>
                 Retry
-              </button>
+              </Button>
             </div>
           </Show>
-        </div>
-      </main>
+        }
+      >
+        {(item, i) => <ItemView item={item} editable={i() === lastUser() && chat.status === "idle"} />}
+      </VirtualList>
       <Show when={overflowing() && !stickToBottom()}>
-        <button
-          type="button"
+        <Button
           class="jump"
           onClick={() => {
             setStickToBottom(true);
-            toBottom();
+            listHandle?.scrollToBottom();
           }}
         >
           Jump to latest
-        </button>
+        </Button>
       </Show>
-    </div>
+    </main>
   );
 }

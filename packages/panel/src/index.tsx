@@ -3,7 +3,10 @@ import { render } from "solid-js/web";
 import { App } from "./App.tsx";
 import { connect } from "./state/connection.ts";
 import { activeId, loadSessions } from "./state/sessions.ts";
-import "./styles.css";
+import "./ui/styles/layers.css";
+import "virtual:albireo-tokens.css";
+import "./ui/styles/reset.css";
+import "./styles/features.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");

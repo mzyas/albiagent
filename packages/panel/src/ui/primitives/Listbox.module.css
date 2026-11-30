@@ -1,0 +1,38 @@
+@layer primitives {
+  .menu {
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: var(--al-z-menu);
+    max-height: 260px;
+    overflow: auto;
+    list-style: none;
+    margin: 0;
+    padding: var(--al-space-1);
+    background: var(--al-bg-surface);
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-lg);
+    box-shadow: var(--al-shadow-popover);
+  }
+
+  .above {
+    bottom: calc(100% + 6px);
+  }
+
+  .below {
+    top: calc(100% + 6px);
+  }
+
+  .item {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 5px var(--al-space-2);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .item[data-selected="true"] {
+    background: var(--al-accent-working-soft);
+  }
+}

@@ -1,11 +1,12 @@
-import { For, Match, Switch } from "solid-js";
+import { createMemo, Match, Switch } from "solid-js";
 import { type PaneTab, paneTab, paneWide, setPaneOpen, setPaneTab, setPaneWide } from "../state/ui.ts";
 import { changes, dataOf } from "../state/workspace.ts";
+import { Button, Tabs } from "../ui/index.ts";
 import { ChangesTab } from "./ChangesTab.tsx";
 import { ContextTab } from "./ContextTab.tsx";
 import { FilesTab } from "./FilesTab.tsx";
 
-const TABS: { id: PaneTab; label: string }[] = [
+const TABS: readonly { id: PaneTab; label: string }[] = [
   { id: "changes", label: "Changes" },
   { id: "files", label: "Files" },
   { id: "context", label: "Context" },
@@ -14,52 +15,37 @@ const TABS: { id: PaneTab; label: string }[] = [
 /** The right-hand pane: what changed, the workspace's files, and what the model is working with. */
 export function SidePane() {
   const count = () => dataOf(changes())?.files.length ?? 0;
+  const tabItems = createMemo(() =>
+    TABS.map((t) => ({
+      id: t.id,
+      label: t.label,
+      badge: t.id === "changes" && count() > 0 ? count() : undefined,
+    })),
+  );
   return (
     <aside class="pane" data-wide={paneWide()} aria-label="Workspace">
-      <div class="pane-head">
-        <div class="tabs" role="tablist" aria-label="Workspace views">
-          <For each={TABS}>
-            {(tab) => (
-              <button
-                type="button"
-                role="tab"
-                id={`tab-${tab.id}`}
-                class="tab"
-                aria-selected={paneTab() === tab.id}
-                aria-controls="pane-panel"
-                tabindex={paneTab() === tab.id ? 0 : -1}
-                onClick={() => setPaneTab(tab.id)}
-                onKeyDown={(e) => {
-                  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-                  e.preventDefault();
-                  const i = TABS.findIndex((t) => t.id === paneTab());
-                  const next = TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
-                  if (!next) return;
-                  setPaneTab(next.id);
-                  document.getElementById(`tab-${next.id}`)?.focus();
-                }}
-              >
-                {tab.label}
-                {tab.id === "changes" && count() > 0 ? <span class="count">{count()}</span> : null}
-              </button>
-            )}
-          </For>
-        </div>
-        <span class="spacer" />
-        <button
-          type="button"
-          class="ghost"
-          aria-pressed={paneWide()}
-          title={paneWide() ? "Make the pane narrower" : "Make the pane wider"}
-          onClick={() => setPaneWide(!paneWide())}
-        >
-          {paneWide() ? "⇥" : "⇤"}
-        </button>
-        <button type="button" class="ghost" aria-label="Close the pane" onClick={() => setPaneOpen(false)}>
-          ×
-        </button>
-      </div>
-      <div class="pane-body" role="tabpanel" id="pane-panel" aria-labelledby={`tab-${paneTab()}`}>
+      <Tabs
+        items={tabItems()}
+        value={paneTab()}
+        onChange={setPaneTab}
+        ariaLabel="Workspace views"
+        panelId="pane-panel"
+        trailing={
+          <>
+            <Button
+              variant="ghost"
+              aria-pressed={paneWide()}
+              title={paneWide() ? "Make the pane narrower" : "Make the pane wider"}
+              onClick={() => setPaneWide(!paneWide())}
+            >
+              {paneWide() ? "⇥" : "⇤"}
+            </Button>
+            <Button variant="ghost" aria-label="Close the pane" onClick={() => setPaneOpen(false)}>
+              ×
+            </Button>
+          </>
+        }
+      >
         <Switch>
           <Match when={paneTab() === "changes"}>
             <ChangesTab />
@@ -71,7 +57,7 @@ export function SidePane() {
             <ContextTab />
           </Match>
         </Switch>
-      </div>
+      </Tabs>
     </aside>
   );
 }

@@ -5,7 +5,7 @@ import { providerBadge } from "../lib/vault.ts";
 import type { ProviderPatchBody, ProviderSecretView, SecretsStatus } from "../protocol.ts";
 import { clearDraft, getDraft, setDraft } from "../state/drafts.ts";
 import { clearTick, keysMsg, setSecrets } from "../state/secrets.ts";
-import { Field } from "./Field.tsx";
+import { Badge, Button, Field } from "../ui/index.ts";
 
 type Editable = "baseURL" | "model";
 
@@ -88,21 +88,20 @@ export function ProviderForm(props: {
     <form class="prov stack" onSubmit={submit}>
       <div class="prov-head">
         <h3>{title()}</h3>
-        <span class="pill">{props.view.api}</span>
-        <span class="pill" classList={{ ok: badge().ok }} title={props.view.problem ?? ""}>
+        <Badge variant="pill">{props.view.api}</Badge>
+        <Badge variant="pill" tone={badge().ok ? "working" : "neutral"} title={props.view.problem ?? ""}>
           {badge().text}
-        </span>
+        </Badge>
         <span class="spacer" />
         <Show when={!props.view.builtin}>
-          <button
-            type="button"
-            class="danger"
+          <Button
+            variant="danger"
             disabled={props.active || props.needsUnlock}
             title={deleteBlock() || `Delete custom provider ${props.id}`}
             onClick={remove}
           >
             Delete
-          </button>
+          </Button>
         </Show>
       </div>
       <Show when={props.usable}>
@@ -142,13 +141,11 @@ export function ProviderForm(props: {
             <For each={modelIds()}>{(m) => <option value={m} />}</For>
           </datalist>
           <div class="actions">
-            <button type="submit" class="primary">
+            <Button type="submit" variant="primary">
               Save
-            </button>
+            </Button>
             <Show when={!noAuth() && props.view.hasKey}>
-              <button type="button" onClick={() => void save({ clearApiKey: true })}>
-                Clear key
-              </button>
+              <Button onClick={() => void save({ clearApiKey: true })}>Clear key</Button>
             </Show>
           </div>
         </div>

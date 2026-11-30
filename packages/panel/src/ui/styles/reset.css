@@ -1,0 +1,45 @@
+@layer reset {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--al-bg-canvas);
+    color: var(--al-fg-primary);
+    font: var(--al-text-body) / var(--al-leading-body) var(--al-font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--al-accent-working);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0ms;
+    }
+  }
+}
+
+/* Last and unlayered, so it beats any layered display rules. */
+[hidden] {
+  display: none;
+}

@@ -1,35 +1,19 @@
-import { Lexer } from "marked";
 import { createMemo, createSignal, For, Index, Match, onCleanup, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
+import { createStreamingMarkdown, type Tok, updateStreamingMarkdown } from "../engine/streamingMarkdown.ts";
 import { decodeEntities, safeHref } from "../lib/markdown.ts";
+import { Button } from "../ui/index.ts";
 
 // Markdown is rendered from the lexer's tokens straight into elements. Nothing here goes through
 // innerHTML: model output is untrusted, and raw HTML in it is shown as text.
 
-/** The parts of marked's tokens this renderer reads. */
-interface Tok {
-  type: string;
-  raw?: string;
-  text?: string;
-  tokens?: Tok[];
-  depth?: number;
-  lang?: string;
-  ordered?: boolean;
-  start?: number | "";
-  items?: Tok[];
-  task?: boolean;
-  checked?: boolean;
-  header?: Tok[];
-  rows?: Tok[][];
-  align?: string | null;
-  href?: string;
-}
-
-export function Markdown(props: { text: string }) {
-  const tokens = createMemo(() => Lexer.lex(props.text) as unknown as Tok[]);
+export function Markdown(props: { text: string; live?: boolean }) {
+  const md = createStreamingMarkdown();
+  const parsed = createMemo(() => updateStreamingMarkdown(md, props.text, props.live ?? false));
   return (
     <div class="md">
-      <Blocks tokens={tokens()} />
+      <For each={parsed().frozen}>{(t) => <Block t={t} />}</For>
+      <Index each={parsed().tail}>{(t) => <Block t={t()} />}</Index>
     </div>
   );
 }
@@ -170,9 +154,9 @@ function CodeBlock(props: { lang: string; text: string }) {
     <div class="code">
       <div class="code-head">
         <span>{props.lang.split(/\s/)[0] || "text"}</span>
-        <button type="button" class="ghost" onClick={copy}>
+        <Button variant="ghost" onClick={copy}>
           {copied() ? "Copied" : "Copy"}
-        </button>
+        </Button>
       </div>
       <pre>
         <code>{props.text}</code>
@@ -182,59 +166,60 @@ function CodeBlock(props: { lang: string; text: string }) {
 }
 
 function Inline(props: { tokens: Tok[] | undefined }) {
+  // Index, not For: while text streams in, existing inline nodes stay mounted and only the trailing token updates.
   return (
-    <For each={props.tokens ?? []}>
+    <Index each={props.tokens ?? []}>
       {(t) => (
-        <Switch fallback={decodeEntities(t.text ?? t.raw ?? "")}>
-          <Match when={t.type === "text" || t.type === "escape"}>
-            <Show when={t.tokens} fallback={decodeEntities(t.text ?? "")}>
+        <Switch fallback={decodeEntities(t().text ?? t().raw ?? "")}>
+          <Match when={t().type === "text" || t().type === "escape"}>
+            <Show when={t().tokens} fallback={decodeEntities(t().text ?? "")}>
               {(inner) => <Inline tokens={inner()} />}
             </Show>
           </Match>
-          <Match when={t.type === "strong"}>
+          <Match when={t().type === "strong"}>
             <strong>
-              <Inline tokens={t.tokens} />
+              <Inline tokens={t().tokens} />
             </strong>
           </Match>
-          <Match when={t.type === "em"}>
+          <Match when={t().type === "em"}>
             <em>
-              <Inline tokens={t.tokens} />
+              <Inline tokens={t().tokens} />
             </em>
           </Match>
-          <Match when={t.type === "del"}>
+          <Match when={t().type === "del"}>
             <del>
-              <Inline tokens={t.tokens} />
+              <Inline tokens={t().tokens} />
             </del>
           </Match>
-          <Match when={t.type === "codespan"}>
-            <code class="inline">{decodeEntities(t.text ?? "")}</code>
+          <Match when={t().type === "codespan"}>
+            <code class="inline">{decodeEntities(t().text ?? "")}</code>
           </Match>
-          <Match when={t.type === "br"}>
+          <Match when={t().type === "br"}>
             <br />
           </Match>
-          <Match when={t.type === "link"}>
+          <Match when={t().type === "link"}>
             <Show
-              when={safeHref(t.href ?? "")}
+              when={safeHref(t().href ?? "")}
               fallback={
                 <span>
-                  <Inline tokens={t.tokens} />
+                  <Inline tokens={t().tokens} />
                 </span>
               }
             >
               {(href) => (
                 <a href={href()} target="_blank" rel="noopener noreferrer">
-                  <Inline tokens={t.tokens} />
+                  <Inline tokens={t().tokens} />
                 </a>
               )}
             </Show>
           </Match>
           {/* Images are not fetched: a remote URL in model output could leak data. */}
-          <Match when={t.type === "image"}>
-            <span class="md-image">[image: {decodeEntities(t.text ?? "") || (t.href ?? "")}]</span>
+          <Match when={t().type === "image"}>
+            <span class="md-image">[image: {decodeEntities(t().text ?? "") || (t().href ?? "")}]</span>
           </Match>
-          <Match when={t.type === "html"}>{t.text ?? ""}</Match>
+          <Match when={t().type === "html"}>{t().text ?? ""}</Match>
         </Switch>
       )}
-    </For>
+    </Index>
   );
 }

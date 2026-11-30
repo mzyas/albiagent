@@ -1,4 +1,4 @@
-import { createEffect, Show } from "solid-js";
+import { createEffect } from "solid-js";
 import { ApprovalCard } from "./components/ApprovalCard.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Conversation } from "./components/Conversation.tsx";
@@ -9,7 +9,20 @@ import { SidePane } from "./components/SidePane.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { waitingCount } from "./lib/sessions.ts";
 import { sessions } from "./state/sessions.ts";
-import { keysOpen, newSessionOpen, paneOpen, setKeysOpen, setNewSessionOpen, sidebarOpen } from "./state/ui.ts";
+import {
+  keysOpen,
+  newSessionOpen,
+  paneOpen,
+  paneWide,
+  paneWidth,
+  setKeysOpen,
+  setNewSessionOpen,
+  setPaneWidth,
+  setSidebarWidth,
+  sidebarOpen,
+  sidebarWidth,
+} from "./state/ui.ts";
+import { SplitPane } from "./ui/index.ts";
 
 export function App() {
   // A session in the background that needs an answer shows in the tab's title.
@@ -20,21 +33,23 @@ export function App() {
   return (
     <div class="app">
       <TopBar />
-      <div class="body">
-        <Show when={sidebarOpen()}>
-          <Sidebar />
-        </Show>
-        <div class="main">
-          <Conversation />
-          <div class="dock">
-            <ApprovalCard />
-            <Composer />
-          </div>
+      <SplitPane
+        leftOpen={sidebarOpen()}
+        left={<Sidebar />}
+        leftWidth={sidebarWidth()}
+        onLeftResize={setSidebarWidth}
+        rightOpen={paneOpen()}
+        right={<SidePane />}
+        rightWidth={paneWidth()}
+        rightWide={paneWide()}
+        onRightResize={setPaneWidth}
+      >
+        <Conversation />
+        <div class="dock">
+          <ApprovalCard />
+          <Composer />
         </div>
-        <Show when={paneOpen()}>
-          <SidePane />
-        </Show>
-      </div>
+      </SplitPane>
       <KeysDialog open={keysOpen()} onClose={() => setKeysOpen(false)} />
       <NewSessionDialog open={newSessionOpen()} onClose={() => setNewSessionOpen(false)} />
     </div>

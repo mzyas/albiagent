@@ -1,0 +1,43 @@
+@layer primitives {
+  .dialog {
+    width: min(520px, calc(100vw - 24px));
+    max-height: calc(100vh - 24px);
+    padding: 0;
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-lg);
+    background: var(--al-bg-surface);
+    color: var(--al-fg-primary);
+  }
+
+  .dialog::backdrop {
+    background: var(--al-shadow-backdrop);
+  }
+
+  .sm {
+    width: min(440px, calc(100vw - 24px));
+  }
+
+  .md {
+    width: min(520px, calc(100vw - 24px));
+  }
+
+  .lg {
+    width: min(620px, calc(100vw - 24px));
+  }
+
+  .inner {
+    padding: var(--al-space-4);
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: var(--al-space-2);
+  }
+
+  .head h2 {
+    margin: 0;
+    font-size: var(--al-text-lg);
+  }
+}

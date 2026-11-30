@@ -1,0 +1,59 @@
+@layer primitives {
+  .details {
+    min-width: 0;
+  }
+
+  .summary {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+
+  .summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .summary::before {
+    content: "›";
+    color: var(--al-fg-muted);
+    transition: transform var(--al-motion-fast);
+  }
+
+  .details[open] > .summary::before {
+    transform: rotate(90deg);
+  }
+
+  /* Variants */
+  .card {
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-md);
+    background: var(--al-bg-surface);
+    font-size: var(--al-text-base);
+  }
+
+  .card > .summary {
+    padding: 5px 10px;
+  }
+
+  .subtle {
+    font-size: var(--al-text-base);
+    color: var(--al-fg-muted);
+  }
+
+  .subtle > .summary {
+    display: inline-flex;
+    gap: 6px;
+  }
+
+  .plain > .summary {
+    font-weight: 600;
+    font-size: var(--al-text-md);
+  }
+
+  .plain[open] > .summary {
+    margin-bottom: 10px;
+  }
+}

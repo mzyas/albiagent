@@ -10,6 +10,7 @@ import { activeId } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
 import { composerRequest, registerComposer, setStickToBottom } from "../state/ui.ts";
 import { fetchFiles } from "../state/workspace.ts";
+import { Button, handleComboboxKeyDown, Listbox } from "../ui/index.ts";
 
 const MAX_HEIGHT = 220;
 /** Narrower than this (its own padding is 16) the box has not been laid out. */
@@ -197,29 +198,24 @@ export function Composer() {
   const usage = () => chat.usage;
 
   function onKeyDown(e: KeyboardEvent) {
+    // Enter completes a half-typed file or command; one typed out in full is left alone, so Enter sends.
+    const t = trigger();
+    const typedInFull = t !== null && items()[selected()]?.value === text().slice(t.start, t.end);
+    if (
+      handleComboboxKeyDown(e, {
+        open: menuOpen(),
+        count: items().length,
+        selected: selected(),
+        typedInFull,
+        onHighlight: setSelected,
+        onAccept: accept,
+        onDismiss: () => setDismissed(triggerKey()),
+      })
+    ) {
+      return;
+    }
     // keyCode 229 is a key press that belongs to an IME (Safari reports it after composition ends).
     const composing = e.isComposing || e.keyCode === 229;
-    if (menuOpen() && !composing) {
-      const count = items().length;
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        setSelected((i) => (i + (e.key === "ArrowDown" ? 1 : count - 1)) % count);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setDismissed(triggerKey());
-        return;
-      }
-      // Enter completes a half-typed file or command; one typed out in full is left alone, so Enter sends.
-      const t = trigger();
-      const typedInFull = t !== null && items()[selected()]?.value === text().slice(t.start, t.end);
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !typedInFull)) {
-        e.preventDefault();
-        accept(selected());
-        return;
-      }
-    }
     if (e.key !== "Enter" || e.shiftKey || composing) return;
     e.preventDefault();
     if (!stopping()) submit();
@@ -234,14 +230,13 @@ export function Composer() {
               <li>
                 <span class="queued-text">{q}</span>
                 <span class="queued-tag">queued</span>
-                <button
-                  type="button"
-                  class="ghost"
+                <Button
+                  variant="ghost"
                   aria-label="Remove queued message"
                   onClick={() => setQueue((all) => all.filter((_, j) => j !== i()))}
                 >
                   ×
-                </button>
+                </Button>
               </li>
             )}
           </For>
@@ -249,34 +244,22 @@ export function Composer() {
       </Show>
       <div class="composer-anchor">
         <Show when={menuOpen()}>
-          <div
-            class="menu"
+          <Listbox
             id="composer-menu"
-            role="listbox"
-            aria-label={trigger()?.kind === "command" ? "Commands" : "Files"}
-          >
-            <For each={items()}>
-              {(item, i) => (
-                // biome-ignore lint/a11y/useFocusableInteractive: focus stays in the textarea; the option is chosen with the keys, and the pointer only mirrors them
-                <div
-                  class="menu-item"
-                  role="option"
-                  id={`composer-opt-${i()}`}
-                  aria-selected={i() === selected()}
-                  data-selected={i() === selected()}
-                  // Pointer down, not click: a click would first blur the textarea and close the menu.
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    accept(i());
-                  }}
-                  onPointerEnter={() => setSelected(i())}
-                >
-                  <span class="menu-main">{item.main}</span>
-                  <span class="menu-detail">{item.detail}</span>
-                </div>
-              )}
-            </For>
-          </div>
+            optionIdPrefix="composer-opt"
+            placement="above"
+            ariaLabel={trigger()?.kind === "command" ? "Commands" : "Files"}
+            items={items()}
+            selectedIndex={selected()}
+            onSelect={accept}
+            onHighlight={setSelected}
+            renderItem={(item) => (
+              <>
+                <span class="menu-main">{item.main}</span>
+                <span class="menu-detail">{item.detail}</span>
+              </>
+            )}
+          />
         </Show>
         <form
           class="composer"
@@ -308,13 +291,13 @@ export function Composer() {
             onClick={(e) => setCaret(e.currentTarget.selectionStart)}
             onKeyDown={onKeyDown}
           />
-          <button
+          <Button
             type="submit"
-            class={stopping() ? "stop" : "primary"}
+            variant={stopping() ? "stop" : "primary"}
             disabled={!stopping() && (text().trim() === "" || !chat.connected)}
           >
             {stopping() ? "Stop" : chat.status === "running" ? "Queue" : "Send"}
-          </button>
+          </Button>
         </form>
       </div>
       <p class="footnote">

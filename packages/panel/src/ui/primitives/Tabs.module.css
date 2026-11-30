@@ -1,0 +1,59 @@
+@layer primitives {
+  .root {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px var(--al-space-2);
+    border-bottom: 1px solid var(--al-border-subtle);
+  }
+
+  .list {
+    display: flex;
+    gap: 2px;
+  }
+
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 0;
+    cursor: pointer;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: var(--al-radius-md);
+    color: var(--al-fg-muted);
+    padding: var(--al-space-1) 10px;
+    line-height: var(--al-leading-tight);
+  }
+
+  .tab:hover:not(:disabled) {
+    color: var(--al-fg-primary);
+  }
+
+  .tab[aria-selected="true"] {
+    background: var(--al-bg-sunken);
+    color: var(--al-fg-primary);
+  }
+
+  .trailing {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .panel {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 10px var(--al-space-3) var(--al-space-4);
+  }
+}

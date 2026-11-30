@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { clampWidth } from "../ui/primitives/navigation.ts";
 
 /** 0 while the page has not been laid out yet (it says nothing then, so it counts as a wide screen). */
 const viewportWidth = () => window.innerWidth;
@@ -33,6 +34,34 @@ export function requestComposerText(text: string): void {
 // ---- sessions sidebar and the "new session" dialog -----------------------------------------------
 
 const SIDEBAR_PREF = "albireo.sidebar";
+const SIDEBAR_WIDTH_PREF = "albireo.sidebar.width";
+
+function readWidthPref(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? clampWidth(n, min, max) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeWidthPref(key: string, value: number): void {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // Storage can be blocked; the layout just forgets custom widths on reload.
+  }
+}
+
+const [sidebarWidthSignal, setSidebarWidthSignal] = createSignal(readWidthPref(SIDEBAR_WIDTH_PREF, 260, 200, 420));
+export const sidebarWidth = sidebarWidthSignal;
+export function setSidebarWidth(width: number): void {
+  const clamped = clampWidth(width, 200, 420);
+  setSidebarWidthSignal(clamped);
+  writeWidthPref(SIDEBAR_WIDTH_PREF, clamped);
+}
 
 function readSidebarPref(): boolean | undefined {
   try {
@@ -66,6 +95,7 @@ export const [switcherOpen, setSwitcherOpen] = createSignal(false);
 export type PaneTab = "changes" | "files" | "context";
 
 const PREF = "albireo.pane";
+const PANE_WIDTH_PREF = "albireo.pane.width";
 
 function readPref(): { open?: boolean; wide?: boolean } {
   try {
@@ -95,6 +125,8 @@ const narrow = isNarrow;
 
 export const paneOpen = open;
 export const paneWide = wide;
+const [paneWidthSignal, setPaneWidthSignal] = createSignal(readWidthPref(PANE_WIDTH_PREF, 380, 280, 680));
+export const paneWidth = paneWidthSignal;
 export const [paneTab, setPaneTab] = createSignal<PaneTab>("changes");
 
 export function setPaneOpen(value: boolean): void {
@@ -105,6 +137,12 @@ export function setPaneOpen(value: boolean): void {
 export function setPaneWide(value: boolean): void {
   setWide(value);
   writePref({ open: open(), wide: value });
+}
+export function setPaneWidth(width: number): void {
+  const clamped = clampWidth(width, 280, 680);
+  setPaneWidthSignal(clamped);
+  writeWidthPref(PANE_WIDTH_PREF, clamped);
+  if (wide()) setPaneWide(false);
 }
 export function openPane(tab: PaneTab): void {
   setPaneTab(tab);

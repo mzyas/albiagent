@@ -2,13 +2,14 @@ import { For, Show } from "solid-js";
 import { noChangesReason, STATUS_LABEL, STATUS_LETTER, splitPath } from "../lib/workspace.ts";
 import type { ChangedFile } from "../protocol.ts";
 import { changes, dataOf, diff, errorOf, refreshChanges, selectChange, selectedChange } from "../state/workspace.ts";
+import { Button } from "../ui/index.ts";
 import { DiffView } from "./DiffView.tsx";
 
 function FileRow(props: { file: ChangedFile }) {
   const parts = () => splitPath(props.file.path);
   return (
     <li>
-      <button type="button" class="file-row" onClick={() => selectChange(props.file)}>
+      <Button variant="ghost" class="file-row" onClick={() => selectChange(props.file)}>
         <span class="status" data-status={props.file.status} title={STATUS_LABEL[props.file.status]}>
           {STATUS_LETTER[props.file.status]}
         </span>
@@ -19,7 +20,7 @@ function FileRow(props: { file: ChangedFile }) {
             <span class="from"> ← {props.file.from}</span>
           </Show>
         </span>
-      </button>
+      </Button>
     </li>
   );
 }
@@ -36,14 +37,9 @@ function ChangeList() {
     <>
       <div class="pane-row">
         <span class="muted">{summary()}</span>
-        <button
-          type="button"
-          class="ghost"
-          onClick={() => void refreshChanges()}
-          disabled={changes().state === "loading"}
-        >
+        <Button variant="ghost" onClick={() => void refreshChanges()} disabled={changes().state === "loading"}>
           Refresh
-        </button>
+        </Button>
       </div>
       <Show when={errorOf(changes())}>
         {(message) => (
@@ -80,9 +76,9 @@ function ChangeDetail(props: { file: ChangedFile }) {
   return (
     <>
       <div class="pane-row">
-        <button type="button" class="ghost" onClick={() => selectChange(null)}>
+        <Button variant="ghost" onClick={() => selectChange(null)}>
           ← Changes
-        </button>
+        </Button>
         <span class="status" data-status={props.file.status}>
           {STATUS_LABEL[props.file.status]}
         </span>

@@ -1,8 +1,9 @@
 import { token } from "../api.ts";
+import { createEventBatcher } from "../engine/batcher.ts";
 import type { ServerEvent } from "../protocol.ts";
 import { loadSecrets } from "./secrets.ts";
 import { loadSessions } from "./sessions.ts";
-import { dispatch, resetChat, setChat } from "./store.ts";
+import { dispatchBatch, resetChat, setChat } from "./store.ts";
 import { noteEvent, resetWorkspace } from "./workspace.ts";
 
 /**
@@ -13,6 +14,13 @@ import { noteEvent, resetWorkspace } from "./workspace.ts";
 export function connect(session: string): () => void {
   resetChat();
   resetWorkspace();
+  const batcher = createEventBatcher((events) => {
+    dispatchBatch(events);
+    for (const ev of events) {
+      noteEvent(ev);
+      if (ev.type === "snapshot") void loadSecrets();
+    }
+  });
   const es = new EventSource(`/events?session=${encodeURIComponent(session)}&token=${encodeURIComponent(token)}`);
   es.onopen = () => setChat("connected", true);
   es.onerror = () => {
@@ -36,9 +44,10 @@ export function connect(session: string): () => void {
       void loadSessions();
       return;
     }
-    dispatch(ev);
-    noteEvent(ev);
-    if (ev.type === "snapshot") void loadSecrets();
+    batcher.push(ev);
   };
-  return () => es.close();
+  return () => {
+    batcher.dispose();
+    es.close();
+  };
 }

@@ -1,0 +1,32 @@
+@layer primitives {
+  .scroller {
+    height: 100%;
+    overflow: auto;
+  }
+
+  .inner {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .viewport {
+    position: relative;
+    width: 100%;
+  }
+
+  .window {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    will-change: transform;
+  }
+
+  .row {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    content-visibility: auto;
+  }
+}

@@ -10,6 +10,7 @@ import {
   previewPath,
   searchFiles,
 } from "../state/workspace.ts";
+import { Button, TextInput } from "../ui/index.ts";
 
 function FileList() {
   onMount(() => {
@@ -19,13 +20,11 @@ function FileList() {
   return (
     <>
       <div class="pane-row">
-        <input
+        <TextInput
           type="search"
           class="grow"
           placeholder="Find a file…"
           aria-label="Find a file"
-          autocomplete="off"
-          spellcheck={false}
           value={fileQuery()}
           onInput={(e) => searchFiles(e.currentTarget.value)}
         />
@@ -44,12 +43,12 @@ function FileList() {
               <For each={l().files}>
                 {(path) => (
                   <li>
-                    <button type="button" class="file-row" onClick={() => void openFile(path)}>
+                    <Button variant="ghost" class="file-row" onClick={() => void openFile(path)}>
                       <span class="file-path">
                         <span class="dir">{splitPath(path).dir}</span>
                         <span class="name">{splitPath(path).name}</span>
                       </span>
-                    </button>
+                    </Button>
                   </li>
                 )}
               </For>
@@ -70,9 +69,9 @@ function FilePreview() {
   return (
     <>
       <div class="pane-row">
-        <button type="button" class="ghost" onClick={() => void openFile(null)}>
+        <Button variant="ghost" onClick={() => void openFile(null)}>
           ← Files
-        </button>
+        </Button>
         <Show when={dataOf(preview())}>{(p) => <span class="muted">{formatBytes(p().size)}</span>}</Show>
       </div>
       <p class="detail-path">{previewPath()}</p>

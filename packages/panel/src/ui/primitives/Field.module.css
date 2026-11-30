@@ -1,0 +1,104 @@
+@layer primitives {
+  .stack {
+    display: grid;
+    gap: 6px;
+  }
+
+  .label {
+    font-size: var(--al-text-sm);
+    color: var(--al-fg-muted);
+  }
+
+  .controlRow {
+    display: flex;
+    gap: var(--al-space-2);
+    align-items: center;
+  }
+
+  .controlRow > :first-child {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .input,
+  .select {
+    width: 100%;
+    background: var(--al-bg-surface);
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-md);
+    padding: 6px 10px;
+  }
+
+  .invalid {
+    border-color: var(--al-status-danger);
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--al-space-2);
+    font-size: var(--al-text-base);
+    color: var(--al-fg-primary);
+    cursor: pointer;
+  }
+
+  .switchRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--al-space-3);
+    font-size: var(--al-text-base);
+    color: var(--al-fg-primary);
+  }
+
+  .switch {
+    position: relative;
+    flex: none;
+    width: 36px;
+    height: 20px;
+    padding: 2px;
+    border-radius: var(--al-radius-full);
+    border: 1px solid var(--al-border-subtle);
+    background: var(--al-bg-sunken);
+    cursor: pointer;
+    transition:
+      background-color var(--al-motion-fast),
+      border-color var(--al-motion-fast);
+  }
+
+  .switch[aria-checked="true"] {
+    background: var(--al-accent-working);
+    border-color: var(--al-accent-working);
+  }
+
+  .switch:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .thumb {
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: var(--al-radius-full);
+    background: var(--al-fg-on-accent);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+    transition: transform var(--al-motion-fast);
+  }
+
+  .switch[aria-checked="true"] .thumb {
+    transform: translateX(16px);
+  }
+
+  .hint {
+    margin: 0;
+    font-size: var(--al-text-sm);
+    color: var(--al-fg-muted);
+  }
+
+  .error {
+    margin: 0;
+    font-size: var(--al-text-sm);
+    color: var(--al-status-danger);
+  }
+}

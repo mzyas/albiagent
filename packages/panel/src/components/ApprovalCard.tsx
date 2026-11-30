@@ -4,6 +4,7 @@ import { approvalBody } from "../lib/tools.ts";
 import { answerApproval } from "../state/actions.ts";
 import { chat } from "../state/store.ts";
 import { composerBusy } from "../state/ui.ts";
+import { Badge, Button } from "../ui/index.ts";
 
 /** The pending approval, pinned above the message box so it can't scroll out of sight. */
 export function ApprovalCard() {
@@ -25,8 +26,15 @@ export function ApprovalCard() {
       const current = req();
       if (e.key !== "Escape" || e.defaultPrevented || !current) return;
       const target = e.target instanceof Element ? e.target : null;
-      // Escape belongs to dialogs and text fields first.
-      if (target?.closest("dialog[open]") || target?.matches("input, textarea, select")) return;
+      // Escape belongs to dialogs, open popovers, and text fields first.
+      if (
+        target?.closest("dialog[open]") ||
+        target?.closest("[popover]:popover-open") ||
+        document.querySelector("[popover]:popover-open") !== null ||
+        target?.matches("input, textarea, select")
+      ) {
+        return;
+      }
       answerApproval(current.id, false);
     };
     window.addEventListener("keydown", onKey);
@@ -43,9 +51,9 @@ export function ApprovalCard() {
               <strong id="approval-title">
                 Allow <code>{r.name}</code>?
               </strong>
-              <span class="risk" data-risk={r.risk}>
+              <Badge variant="outline" tone={r.risk === "exec" ? "danger" : "attention"} uppercase>
                 {r.risk}
-              </span>
+              </Badge>
               <Show when={chat.pending.length > 1}>
                 <span class="more">+{chat.pending.length - 1} more waiting</span>
               </Show>
@@ -59,12 +67,12 @@ export function ApprovalCard() {
               )}
             </Show>
             <div class="approval-actions">
-              <button type="button" class="primary" ref={allow} onClick={() => answerApproval(r.id, true)}>
-                Allow <kbd>Enter</kbd>
-              </button>
-              <button type="button" onClick={() => answerApproval(r.id, false)}>
-                Deny <kbd>Esc</kbd>
-              </button>
+              <Button variant="primary" shortcut="Enter" ref={allow} onClick={() => answerApproval(r.id, true)}>
+                Allow
+              </Button>
+              <Button shortcut="Esc" onClick={() => answerApproval(r.id, false)}>
+                Deny
+              </Button>
             </div>
           </section>
         );

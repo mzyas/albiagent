@@ -1,0 +1,57 @@
+export const palette = {
+  space: {
+    0: "0px",
+    1: "4px",
+    2: "8px",
+    3: "12px",
+    4: "16px",
+    5: "20px",
+    6: "24px",
+    8: "32px",
+  },
+  radius: {
+    sm: "4px",
+    md: "8px",
+    lg: "10px",
+    xl: "14px",
+    full: "999px",
+  },
+  font: {
+    sans: '"Google Sans Flex", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
+    mono: '"Google Sans Code", ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace',
+  },
+  text: {
+    xs: "11px",
+    sm: "12px",
+    base: "13px",
+    md: "14px",
+    body: "15px",
+    lg: "16px",
+    xl: "22px",
+  },
+  leading: {
+    none: "1",
+    tight: "1.2",
+    snug: "1.3",
+    normal: "1.5",
+    body: "1.55",
+  },
+  motion: {
+    fast: "120ms",
+    normal: "180ms",
+  },
+  layout: {
+    column: "780px",
+    sidebar: "260px",
+    pane: "380px",
+    paneWide: "640px",
+    topbar: "44px",
+  },
+  z: {
+    menu: "5",
+    drawer: "6",
+    popover: "10",
+  },
+} as const;
+
+export type Palette = typeof palette;

@@ -4,6 +4,7 @@ import { formatBytes } from "../lib/workspace.ts";
 import { chat } from "../state/store.ts";
 import { openPane } from "../state/ui.ts";
 import { changes, dataOf, openFile } from "../state/workspace.ts";
+import { Button } from "../ui/index.ts";
 
 /** What the model is working with: the workspace, the instructions it was given, and how much it has used. */
 export function ContextTab() {
@@ -32,16 +33,15 @@ export function ContextTab() {
             <For each={chat.instructions}>
               {(file) => (
                 <li>
-                  <button
-                    type="button"
-                    class="link"
+                  <Button
+                    variant="link"
                     onClick={() => {
                       openPane("files");
                       void openFile(file.path);
                     }}
                   >
                     {file.path}
-                  </button>
+                  </Button>
                   <span class="muted"> · {formatBytes(file.bytes)}</span>
                   <Show when={file.truncated}>
                     <p class="warn">Too long: only the first part reaches the model.</p>

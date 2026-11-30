@@ -4,7 +4,7 @@ import { errorMessage } from "../lib/format.ts";
 import { addProviderBlock, buildCustomProviderPayload, type CustomProviderInput, formsUsable } from "../lib/vault.ts";
 import type { SecretsStatus } from "../protocol.ts";
 import { clearTick, keysMsg, setSecrets } from "../state/secrets.ts";
-import { Field } from "./Field.tsx";
+import { Button, Checkbox, Disclosure, Field, Select } from "../ui/index.ts";
 
 export function CustomProviderForm(props: { status: SecretsStatus }) {
   const [open, setOpen] = createSignal(false);
@@ -92,8 +92,14 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
   }
 
   return (
-    <details class="prov" open={open()} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>Add custom provider</summary>
+    <Disclosure
+      variant="plain"
+      class="prov"
+      open={open()}
+      onOpenChange={setOpen}
+      unmountOnClose
+      summary="Add custom provider"
+    >
       <form class="stack" onSubmit={submit}>
         <div class="grid2">
           <Field
@@ -114,20 +120,18 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
           />
         </div>
         <div class="grid2">
-          <div class="stack">
-            <label for="cp-api">Wire API</label>
-            <select
+          <Field id="cp-api" label="Wire API">
+            <Select
               id="cp-api"
               value={wire()}
               onChange={(e) => setWire(e.currentTarget.value as CustomProviderInput["api"])}
             >
               <option value="openai-completions">openai-completions</option>
               <option value="anthropic-messages">anthropic-messages</option>
-            </select>
-          </div>
-          <div class="stack">
-            <label for="cp-auth">Authentication</label>
-            <select
+            </Select>
+          </Field>
+          <Field id="cp-auth" label="Authentication">
+            <Select
               id="cp-auth"
               value={auth()}
               onChange={(e) => setAuth(e.currentTarget.value as CustomProviderInput["auth"])}
@@ -135,8 +139,8 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
               <option value="api-key">API key (vault)</option>
               <option value="bearer">Bearer token (vault)</option>
               <option value="none">None (local endpoint)</option>
-            </select>
-          </div>
+            </Select>
+          </Field>
         </div>
         <Field
           id="cp-base"
@@ -168,60 +172,41 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
           when={isAnthropic()}
           fallback={
             <div class="stack">
-              <label for="cp-max-tokens">Max tokens parameter</label>
-              <select
-                id="cp-max-tokens"
-                value={maxTokensField()}
-                onChange={(e) => setMaxTokensField(e.currentTarget.value)}
-              >
-                <option value="max_completion_tokens">max_completion_tokens (default)</option>
-                <option value="max_tokens">max_tokens (legacy / DeepSeek / local)</option>
-              </select>
-              <label class="check">
-                <input
-                  type="checkbox"
-                  checked={usageInStreaming()}
-                  onChange={(e) => setUsageInStreaming(e.currentTarget.checked)}
-                />
+              <Field id="cp-max-tokens" label="Max tokens parameter">
+                <Select
+                  id="cp-max-tokens"
+                  value={maxTokensField()}
+                  onChange={(e) => setMaxTokensField(e.currentTarget.value)}
+                >
+                  <option value="max_completion_tokens">max_completion_tokens (default)</option>
+                  <option value="max_tokens">max_tokens (legacy / DeepSeek / local)</option>
+                </Select>
+              </Field>
+              <Checkbox checked={usageInStreaming()} onChange={setUsageInStreaming}>
                 Request usage in streaming (stream_options)
-              </label>
-              <label class="check">
-                <input
-                  type="checkbox"
-                  checked={nonNullContent()}
-                  onChange={(e) => setNonNullContent(e.currentTarget.checked)}
-                />
+              </Checkbox>
+              <Checkbox checked={nonNullContent()} onChange={setNonNullContent}>
                 Send empty string instead of null for tool-only assistant turns
-              </label>
-              <label class="check">
-                <input
-                  type="checkbox"
-                  checked={developerRole()}
-                  onChange={(e) => setDeveloperRole(e.currentTarget.checked)}
-                />
+              </Checkbox>
+              <Checkbox checked={developerRole()} onChange={setDeveloperRole}>
                 Send system prompt as developer role
-              </label>
+              </Checkbox>
             </div>
           }
         >
           <div class="stack">
-            <label for="cp-thinking">Thinking mode</label>
-            <select id="cp-thinking" value={thinkingMode()} onChange={(e) => setThinkingMode(e.currentTarget.value)}>
-              <option value="none">none (compatible default)</option>
-              <option value="adaptive">adaptive</option>
-            </select>
-            <label class="check">
-              <input
-                type="checkbox"
-                checked={eagerToolInput()}
-                onChange={(e) => setEagerToolInput(e.currentTarget.checked)}
-              />
+            <Field id="cp-thinking" label="Thinking mode">
+              <Select id="cp-thinking" value={thinkingMode()} onChange={(e) => setThinkingMode(e.currentTarget.value)}>
+                <option value="none">none (compatible default)</option>
+                <option value="adaptive">adaptive</option>
+              </Select>
+            </Field>
+            <Checkbox checked={eagerToolInput()} onChange={setEagerToolInput}>
               Eager tool input streaming (beta)
-            </label>
-            <label class="check">
-              <input type="checkbox" checked={fallbacks()} onChange={(e) => setFallbacks(e.currentTarget.checked)} />
+            </Checkbox>
+            <Checkbox checked={fallbacks()} onChange={setFallbacks}>
               Enable Anthropic fallbacks
-            </label>
+            </Checkbox>
           </div>
         </Show>
         <Field
@@ -234,11 +219,11 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
           hidden={keyRowHidden()}
         />
         <div class="actions">
-          <button type="submit" class="primary" disabled={blocked() !== ""} title={blocked()}>
+          <Button type="submit" variant="primary" disabled={blocked() !== ""} title={blocked()}>
             Save custom provider
-          </button>
+          </Button>
         </div>
       </form>
-    </details>
+    </Disclosure>
   );
 }

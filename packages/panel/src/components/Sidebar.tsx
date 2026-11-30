@@ -3,6 +3,7 @@ import { formatAgo, groupByWorkspace, sessionTitle, workspaceKey } from "../lib/
 import type { SessionSummary } from "../protocol.ts";
 import { activeId, removeSession, selectSession, sessionError, sessions } from "../state/sessions.ts";
 import { isNarrow, setNewSessionOpen, setSidebarOpen } from "../state/ui.ts";
+import { Badge, Button, Dot } from "../ui/index.ts";
 
 function SessionRow(props: { session: SessionSummary }) {
   const [confirming, setConfirming] = createSignal(false);
@@ -14,8 +15,8 @@ function SessionRow(props: { session: SessionSummary }) {
   };
   return (
     <li class="session" data-active={active()}>
-      <button
-        type="button"
+      <Button
+        variant="ghost"
         class="session-main"
         aria-current={active() ? "true" : undefined}
         onClick={() => {
@@ -27,44 +28,43 @@ function SessionRow(props: { session: SessionSummary }) {
         <span class="session-title">{sessionTitle(props.session)}</span>
         <span class="session-meta">
           <Show when={props.session.status === "running" && props.session.pending === 0}>
-            <i class="dot" aria-hidden="true" />
+            <Dot tone="working" pulse />
           </Show>
           <Show when={props.session.pending > 0}>
-            <span class="badge" aria-hidden="true">
+            <Badge variant="solid" tone="attention" aria-hidden="true">
               !
-            </span>
+            </Badge>
           </Show>
           <span data-waiting={props.session.pending > 0}>{status()}</span>
         </span>
-      </button>
+      </Button>
       <Show
         when={confirming()}
         fallback={
-          <button
-            type="button"
-            class="ghost session-delete"
+          <Button
+            variant="ghost"
+            class="session-delete"
             aria-label={`Delete “${sessionTitle(props.session)}”`}
             title="Delete this session"
             onClick={() => setConfirming(true)}
           >
             ×
-          </button>
+          </Button>
         }
       >
         <span class="session-confirm">
-          <button
-            type="button"
-            class="danger"
+          <Button
+            variant="danger"
             onClick={() => {
               setConfirming(false);
               void removeSession(props.session.id);
             }}
           >
             Delete
-          </button>
-          <button type="button" class="ghost" onClick={() => setConfirming(false)}>
+          </Button>
+          <Button variant="ghost" onClick={() => setConfirming(false)}>
             Keep
-          </button>
+          </Button>
         </span>
       </Show>
     </li>
@@ -83,9 +83,9 @@ export function Sidebar() {
       <div class="sidebar-head">
         <h2>Sessions</h2>
         <Show when={sessions()?.canCreate}>
-          <button type="button" class="primary" onClick={() => setNewSessionOpen(true)}>
+          <Button variant="primary" onClick={() => setNewSessionOpen(true)}>
             New
-          </button>
+          </Button>
         </Show>
       </div>
       <div class="sidebar-body">

@@ -1,0 +1,15 @@
+@layer primitives {
+  .panel {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: var(--al-z-popover);
+    width: 280px;
+    padding: var(--al-space-3);
+    background: var(--al-bg-surface);
+    color: var(--al-fg-primary);
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-lg);
+    box-shadow: var(--al-shadow-popover);
+  }
+}

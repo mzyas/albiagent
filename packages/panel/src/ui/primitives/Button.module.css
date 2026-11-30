@@ -1,0 +1,77 @@
+@layer primitives {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 30px;
+    cursor: pointer;
+    background: var(--al-bg-surface);
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-md);
+    padding: 5px var(--al-space-3);
+    line-height: var(--al-leading-tight);
+  }
+
+  .btn:hover:not(:disabled) {
+    border-color: var(--al-fg-muted);
+  }
+
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .sm {
+    min-height: 24px;
+    padding: 3px var(--al-space-2);
+    font-size: var(--al-text-sm);
+  }
+
+  .iconOnly {
+    padding: 2px var(--al-space-2);
+  }
+
+  .primary {
+    background: var(--al-accent-working);
+    border-color: var(--al-accent-working);
+    color: var(--al-fg-on-accent);
+  }
+
+  .stop {
+    border-color: var(--al-status-danger);
+    color: var(--al-status-danger);
+  }
+
+  .danger {
+    color: var(--al-status-danger);
+  }
+
+  .ghost {
+    min-height: 0;
+    background: none;
+    border-color: transparent;
+    color: var(--al-fg-muted);
+    padding: 2px var(--al-space-2);
+  }
+
+  .ghost:hover:not(:disabled) {
+    color: var(--al-fg-primary);
+    border-color: transparent;
+  }
+
+  .link {
+    display: inline;
+    min-height: 0;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--al-accent-working);
+    font-family: var(--al-font-mono);
+    text-decoration: underline;
+  }
+
+  .link:hover:not(:disabled) {
+    border-color: transparent;
+  }
+}

@@ -1,0 +1,183 @@
+@layer primitives {
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--al-text-xs);
+    line-height: var(--al-leading-none);
+    white-space: nowrap;
+  }
+
+  .uppercase {
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  /* Variants */
+  .pill {
+    min-height: 22px;
+    font-size: var(--al-text-sm);
+    padding: var(--al-space-1) 10px;
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-full);
+    color: var(--al-fg-muted);
+  }
+
+  .solid {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--al-radius-full);
+    font-weight: 700;
+    text-align: center;
+  }
+
+  .outline {
+    min-height: 19px;
+    padding: 3px var(--al-space-2);
+    border-radius: var(--al-radius-full);
+    border: 1px solid currentColor;
+  }
+
+  .count {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--al-radius-full);
+    font-weight: 700;
+    text-align: center;
+  }
+
+  /* Tones */
+  .pill.tone-neutral {
+    color: var(--al-fg-muted);
+    border-color: var(--al-border-subtle);
+  }
+  .pill.tone-working {
+    color: var(--al-accent-working);
+    border-color: var(--al-accent-working);
+  }
+  .pill.tone-attention {
+    color: var(--al-accent-attention-fg);
+    border-color: var(--al-accent-attention);
+  }
+  .pill.tone-danger {
+    color: var(--al-status-danger);
+    border-color: var(--al-status-danger);
+  }
+  .pill.tone-success {
+    color: var(--al-status-success);
+    border-color: var(--al-status-success);
+  }
+
+  .solid.tone-neutral {
+    background: var(--al-bg-sunken);
+    color: var(--al-fg-primary);
+  }
+  .solid.tone-working {
+    background: var(--al-accent-working);
+    color: var(--al-fg-on-accent);
+  }
+  .solid.tone-attention {
+    background: var(--al-accent-attention);
+    color: var(--al-fg-on-attention);
+  }
+  .solid.tone-danger {
+    background: var(--al-status-danger);
+    color: var(--al-fg-on-accent);
+  }
+  .solid.tone-success {
+    background: var(--al-status-success);
+    color: var(--al-fg-on-accent);
+  }
+
+  .outline.tone-neutral {
+    color: var(--al-fg-muted);
+  }
+  .outline.tone-working {
+    color: var(--al-accent-working);
+  }
+  .outline.tone-attention {
+    color: var(--al-accent-attention-fg);
+  }
+  .outline.tone-danger {
+    color: var(--al-status-danger);
+  }
+  .outline.tone-success {
+    color: var(--al-status-success);
+  }
+
+  .count.tone-neutral {
+    background: var(--al-bg-sunken);
+    color: var(--al-fg-muted);
+  }
+  .count.tone-working {
+    background: var(--al-accent-working-soft);
+    color: var(--al-accent-working);
+  }
+  .count.tone-attention {
+    background: var(--al-accent-attention-soft);
+    color: var(--al-accent-attention-fg);
+  }
+  .count.tone-danger {
+    background: var(--al-bg-sunken);
+    color: var(--al-status-danger);
+  }
+  .count.tone-success {
+    background: var(--al-bg-sunken);
+    color: var(--al-status-success);
+  }
+
+  /* Dot */
+  .dot {
+    flex: none;
+    display: inline-block;
+    width: var(--al-space-2);
+    height: var(--al-space-2);
+    border-radius: var(--al-radius-full);
+    background: var(--al-accent-working);
+  }
+  .dot.tone-attention {
+    background: var(--al-accent-attention);
+  }
+  .dot.tone-danger {
+    background: var(--al-status-danger);
+  }
+  .dot.tone-success {
+    background: var(--al-status-success);
+  }
+  .pulse {
+    animation: al-pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes al-pulse {
+    0%,
+    80%,
+    100% {
+      opacity: 0.25;
+    }
+    40% {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pulse {
+      animation: none;
+      opacity: 0.6;
+    }
+  }
+
+  /* Kbd */
+  .kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 18px;
+    font: var(--al-text-xs) / var(--al-leading-none) var(--al-font-mono);
+    padding: 2px 6px;
+    border: 1px solid currentColor;
+    border-radius: var(--al-radius-sm);
+    opacity: 0.75;
+  }
+}

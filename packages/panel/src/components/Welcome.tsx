@@ -3,6 +3,7 @@ import { attention } from "../lib/vault.ts";
 import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { setKeysOpen } from "../state/ui.ts";
+import { Button } from "../ui/index.ts";
 import { Logo } from "./Logo.tsx";
 
 export function Welcome() {
@@ -20,9 +21,9 @@ export function Welcome() {
       <Show when={chat.ready && needsSetup().needed}>
         <div class="callout">
           <p>{needsSetup().reason}</p>
-          <button type="button" class="primary" onClick={() => setKeysOpen(true)}>
+          <Button variant="primary" onClick={() => setKeysOpen(true)}>
             Set up API keys
-          </button>
+          </Button>
         </div>
       </Show>
     </div>

@@ -13,6 +13,15 @@ export function dispatch(ev: ServerEvent): void {
   setChat(produce((s) => applyEvent(s, ev)));
 }
 
+export function dispatchBatch(events: readonly ServerEvent[]): void {
+  if (events.length === 0) return;
+  setChat(
+    produce((s) => {
+      for (const ev of events) applyEvent(s, ev);
+    }),
+  );
+}
+
 /** A line of the panel's own, e.g. the answer to a slash command. It is not in the kernel's log. */
 export function pushLocalNotice(text: string): void {
   setChat(

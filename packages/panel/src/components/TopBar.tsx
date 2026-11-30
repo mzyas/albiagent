@@ -5,6 +5,7 @@ import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { paneOpen, setKeysOpen, setPaneOpen, setSidebarOpen, sidebarOpen } from "../state/ui.ts";
 import { changes, dataOf } from "../state/workspace.ts";
+import { Badge, Button } from "../ui/index.ts";
 import { Logo } from "./Logo.tsx";
 import { ModelSwitcher } from "./ModelSwitcher.tsx";
 
@@ -13,29 +14,36 @@ export function TopBar() {
     if (!chat.connected) return chat.ready ? "disconnected" : "connecting…";
     return chat.status;
   };
+  const statusTone = () => {
+    const s = state();
+    if (s === "running") return "working";
+    if (s === "disconnected") return "danger";
+    return "neutral";
+  };
   const alert = () => {
     const s = vault();
     return s ? attention(s, chat.provider) : { needed: false, reason: "" };
   };
   return (
     <header class="topbar">
-      <button
-        type="button"
-        class="ghost sidebar-toggle"
+      <Button
+        variant="ghost"
+        iconOnly
+        class="sidebar-toggle"
         aria-pressed={sidebarOpen()}
         aria-label={sidebarOpen() ? "Hide the sessions" : "Show the sessions"}
         title="Sessions"
         onClick={() => setSidebarOpen(!sidebarOpen())}
       >
         ☰
-      </button>
+      </Button>
       <div class="brand">
         <Logo />
         <span>Albireo</span>
       </div>
-      <span class="pill" data-state={state()} role="status">
+      <Badge variant="pill" tone={statusTone()} data-state={state()} role="status">
         {state()}
-      </span>
+      </Badge>
       <Show when={chat.cwd}>
         <span class="workspace-chip" title={chat.cwd}>
           {folderName(chat.cwd)}
@@ -44,8 +52,7 @@ export function TopBar() {
       <span class="spacer" />
       <ModelSwitcher />
       <Show when={vault()}>
-        <button
-          type="button"
+        <Button
           class="keys-btn"
           onClick={() => setKeysOpen(true)}
           title={alert().reason}
@@ -53,14 +60,13 @@ export function TopBar() {
         >
           API Keys
           <Show when={alert().needed}>
-            <span class="badge" aria-hidden="true">
+            <Badge variant="solid" tone="attention" aria-hidden="true">
               !
-            </span>
+            </Badge>
           </Show>
-        </button>
+        </Button>
       </Show>
-      <button
-        type="button"
+      <Button
         class="pane-toggle"
         aria-pressed={paneOpen()}
         aria-label={paneOpen() ? "Hide the workspace pane" : "Show the workspace pane"}
@@ -69,9 +75,11 @@ export function TopBar() {
       >
         Workspace
         <Show when={(dataOf(changes())?.files.length ?? 0) > 0}>
-          <span class="count">{dataOf(changes())?.files.length}</span>
+          <Badge variant="count" tone="working">
+            {dataOf(changes())?.files.length}
+          </Badge>
         </Show>
-      </button>
+      </Button>
     </header>
   );
 }

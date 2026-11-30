@@ -5,8 +5,8 @@ import { describeVault, formsUsable } from "../lib/vault.ts";
 import type { SecretsStatus } from "../protocol.ts";
 import { clearTick, keysMessage, keysMsg, loadSecrets, setClearTick, setSecrets, vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
+import { Button, Dialog, Field } from "../ui/index.ts";
 import { CustomProviderForm } from "./CustomProviderForm.tsx";
-import { Field } from "./Field.tsx";
 import { ProviderForm } from "./ProviderForm.tsx";
 
 function UnlockForm(props: { status: SecretsStatus }) {
@@ -59,9 +59,9 @@ function UnlockForm(props: { status: SecretsStatus }) {
         />
       </Show>
       <div class="actions">
-        <button type="submit" class="primary">
+        <Button type="submit" variant="primary">
           {creating() ? "Create vault" : "Unlock"}
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -109,9 +109,7 @@ function KeysBody(props: { status: SecretsStatus }) {
       <CustomProviderForm status={props.status} />
       <Show when={props.status.state === "unlocked" && props.status.protection === "passphrase"}>
         <div class="actions">
-          <button type="button" onClick={lock}>
-            Lock vault
-          </button>
+          <Button onClick={lock}>Lock vault</Button>
         </div>
       </Show>
     </>
@@ -119,45 +117,28 @@ function KeysBody(props: { status: SecretsStatus }) {
 }
 
 export function KeysDialog(props: { open: boolean; onClose: () => void }) {
-  let dialog!: HTMLDialogElement;
-
   createEffect(() => {
-    if (props.open && !dialog.open) {
+    if (props.open) {
       keysMsg("");
-      dialog.showModal();
       void loadSecrets();
-    } else if (!props.open && dialog.open) {
-      dialog.close();
     }
   });
 
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: closing on a backdrop click is a mouse convenience; Escape and the Close button already close the dialog
-    <dialog
-      ref={dialog}
-      class="keys"
-      aria-labelledby="keys-title"
+    <Dialog
+      open={props.open}
       onClose={() => {
         setClearTick((n) => n + 1);
         props.onClose();
       }}
-      onClick={(e) => {
-        // A click on the backdrop lands on the dialog element itself.
-        if (e.target === dialog) dialog.close();
-      }}
+      title="API Keys & Providers"
+      size="lg"
+      class="keys"
     >
-      <div class="dialog-inner">
-        <div class="dlg-head">
-          <h2 id="keys-title">API Keys &amp; Providers</h2>
-          <button type="button" class="ghost" aria-label="Close" onClick={() => dialog.close()}>
-            ×
-          </button>
-        </div>
-        <Show when={vault()}>{(s) => <KeysBody status={s()} />}</Show>
-        <p class="keys-msg" classList={{ error: keysMessage().error }} role="status">
-          {keysMessage().text}
-        </p>
-      </div>
-    </dialog>
+      <Show when={vault()}>{(s) => <KeysBody status={s()} />}</Show>
+      <p class="keys-msg" classList={{ error: keysMessage().error }} role="status">
+        {keysMessage().text}
+      </p>
+    </Dialog>
   );
 }

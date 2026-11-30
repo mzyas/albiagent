@@ -1,13 +1,13 @@
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, on } from "solid-js";
 import { modelSuggestions, providerLabel } from "../lib/vault.ts";
 import { switchModel } from "../state/actions.ts";
 import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { setSwitcherOpen, switcherOpen } from "../state/ui.ts";
+import { Button, Field, Popover, Select, TextInput } from "../ui/index.ts";
 
 /** The provider · model chip in the top bar, with a small popover to switch between turns. */
 export function ModelSwitcher() {
-  let root!: HTMLDivElement;
   const open = switcherOpen;
   const setOpen = setSwitcherOpen;
   const [picked, setPicked] = createSignal("");
@@ -31,40 +31,23 @@ export function ModelSwitcher() {
     ),
   );
 
-  createEffect(() => {
-    if (!open()) return;
-    const onPointer = (e: PointerEvent) => {
-      if (!root.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    });
-  });
-
   return (
-    <div class="switcher" ref={root}>
-      <button
-        type="button"
-        class="chip"
-        aria-expanded={open()}
-        aria-haspopup="dialog"
-        onClick={() => setOpen((o) => !o)}
-        disabled={!chat.ready}
+    <div class="switcher">
+      <Popover
+        open={open()}
+        onOpenChange={setOpen}
+        align="end"
+        side="bottom"
+        label="Switch model"
+        trigger={(triggerProps) => (
+          <Button {...triggerProps} class="chip" disabled={!chat.ready}>
+            <span class="chip-provider">{chat.provider || "…"}</span>
+            <span class="chip-model">{chat.model}</span>
+          </Button>
+        )}
       >
-        <span class="chip-provider">{chat.provider || "…"}</span>
-        <span class="chip-model">{chat.model}</span>
-      </button>
-      <Show when={open()}>
         <form
-          class="popover stack"
+          class="stack"
           aria-label="Switch model"
           onSubmit={(e) => {
             e.preventDefault();
@@ -72,34 +55,34 @@ export function ModelSwitcher() {
             setOpen(false);
           }}
         >
-          <label for="sw-provider">Provider</label>
-          <select id="sw-provider" value={selected()} onChange={(e) => setPicked(e.currentTarget.value)}>
-            <For each={options()}>
-              {(id) => (
-                <option value={id} selected={id === selected()}>
-                  {providerLabel(id, vault()?.providers[id])}
-                </option>
-              )}
-            </For>
-          </select>
-          <label for="sw-model">Model</label>
-          <input
-            id="sw-model"
-            list="sw-models"
-            placeholder="provider default"
-            autocomplete="off"
-            spellcheck={false}
-            value={model()}
-            onInput={(e) => setModel(e.currentTarget.value)}
-          />
+          <Field id="sw-provider" label="Provider">
+            <Select id="sw-provider" value={selected()} onChange={(e) => setPicked(e.currentTarget.value)}>
+              <For each={options()}>
+                {(id) => (
+                  <option value={id} selected={id === selected()}>
+                    {providerLabel(id, vault()?.providers[id])}
+                  </option>
+                )}
+              </For>
+            </Select>
+          </Field>
+          <Field id="sw-model" label="Model">
+            <TextInput
+              id="sw-model"
+              list="sw-models"
+              placeholder="provider default"
+              value={model()}
+              onInput={(e) => setModel(e.currentTarget.value)}
+            />
+          </Field>
           <datalist id="sw-models">
             <For each={suggestions()}>{(m) => <option value={m} />}</For>
           </datalist>
-          <button type="submit" class="primary" disabled={chat.status === "running"}>
+          <Button type="submit" variant="primary" disabled={chat.status === "running"}>
             {chat.status === "running" ? "Wait for the turn to end" : "Switch"}
-          </button>
+          </Button>
         </form>
-      </Show>
+      </Popover>
     </div>
   );
 }
