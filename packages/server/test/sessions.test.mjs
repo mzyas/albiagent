@@ -6,9 +6,16 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { builtinTools, ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
+import { builtinTools, MemoryArtifactStore, ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
 import { SessionStore } from "@albireo/store";
-import { defaultSessionsDir, ManagerError, resumeChoice, SessionManager, startPanelServer } from "../dist/index.js";
+import {
+  defaultArtifactsDir,
+  defaultSessionsDir,
+  ManagerError,
+  resumeChoice,
+  SessionManager,
+  startPanelServer,
+} from "../dist/index.js";
 
 // ---- a provider the tests can steer through the user's message ------------------------------------
 
@@ -838,5 +845,428 @@ test("a server that cannot take its port leaves no listeners on the manager", as
   } finally {
     await new Promise((resolve) => blocker.close(resolve));
     await t.cleanup();
+  }
+});
+
+test("POST /command supports steer, follow_up, and cancel_queued with queue_changed SSE updates", async () => {
+  const s = await serve();
+  try {
+    const created = (await request(s.base, { method: "POST", pathname: "/sessions", token: s.token })).json().session;
+    const stream = await openStream(s.base, s.token, created.id).opened;
+
+    assert.equal(
+      (
+        await request(s.base, {
+          method: "POST",
+          pathname: "/command",
+          token: s.token,
+          body: { type: "steer", text: "  " },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await request(s.base, {
+          method: "POST",
+          pathname: "/command",
+          token: s.token,
+          body: { type: "cancel_queued", id: "" },
+        })
+      ).status,
+      400,
+    );
+
+    const sendRes = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "send", text: "hold first" },
+    });
+    assert.equal(sendRes.status, 202);
+    await waitFor(() => stream.events.some((e) => e.type === "status" && e.state === "running"), "running status");
+
+    const steerRes = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "steer", text: "steered turn" },
+    });
+    assert.equal(steerRes.status, 202);
+    assert.equal(steerRes.json().queued.kind, "steer");
+
+    const cancelFollow = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "follow_up", text: "cancel me" },
+    });
+    assert.equal(cancelFollow.status, 202);
+
+    const keepFollow = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "follow_up", text: "final follow" },
+    });
+    assert.equal(keepFollow.status, 202);
+
+    const cancelRes = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "cancel_queued", id: cancelFollow.json().queued.id },
+    });
+    assert.equal(cancelRes.status, 202);
+    assert.equal(cancelRes.json().removed, true);
+
+    await waitFor(
+      () =>
+        stream.events.some(
+          (e) =>
+            e.type === "queue_changed" &&
+            e.steer.length === 1 &&
+            e.followUp.length === 1 &&
+            e.followUp[0].text === "final follow",
+        ),
+      "queue_changed snapshot",
+    );
+
+    s.provider.release();
+    await waitFor(
+      () => stream.events.filter((e) => e.type === "assistant_end").length === 3,
+      "all non-cancelled turns completed",
+    );
+    const replies = stream.events.filter((e) => e.type === "assistant_end").map((e) => e.text);
+    assert.deepEqual(replies, ["echo: hold first", "echo: steered turn", "echo: final follow"]);
+    stream.close();
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("GET /checkpoints and POST /command compact, clear, branch with history_reset SSE", async () => {
+  const s = await serve();
+  try {
+    assert.equal((await request(s.base, { pathname: "/checkpoints" })).status, 401);
+    const created = (await request(s.base, { method: "POST", pathname: "/sessions", token: s.token })).json().session;
+    const stream = await openStream(s.base, s.token, created.id).opened;
+
+    await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "send", text: "first" },
+    });
+    await waitFor(() => stream.events.filter((e) => e.type === "assistant_end").length === 1, "first reply");
+
+    const cp1 = (await request(s.base, { pathname: `/checkpoints?session=${created.id}`, token: s.token })).json();
+    assert.equal(cp1.checkpoints.length, 2);
+    const head1 = cp1.headId;
+    assert.ok(head1);
+
+    await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "send", text: "second" },
+    });
+    await waitFor(() => stream.events.filter((e) => e.type === "assistant_end").length === 2, "second reply");
+
+    const compactRes = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "compact", keepRecent: 2 },
+    });
+    assert.equal(compactRes.status, 202);
+    assert.equal(compactRes.json().compacted, true);
+
+    const branchRes = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "branch", targetId: head1 },
+    });
+    assert.equal(branchRes.status, 202);
+
+    const clearRes = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "clear" },
+    });
+    assert.equal(clearRes.status, 202);
+
+    await waitFor(
+      () => stream.events.filter((e) => e.type === "history_reset").length === 3,
+      "all history_reset events",
+    );
+    const reasons = stream.events.filter((e) => e.type === "history_reset").map((e) => e.reason);
+    assert.deepEqual(reasons, ["compacted", "branched", "cleared"]);
+
+    const cp2 = (await request(s.base, { pathname: `/checkpoints?session=${created.id}`, token: s.token })).json();
+    assert.equal(cp2.headId, null);
+    assert.ok(cp2.checkpoints.length >= 4);
+    assert.equal(defaultArtifactsDir(path.join("cfg", "albireo")), path.join("cfg", "albireo", "artifacts"));
+    stream.close();
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("SessionManager injects artifacts store and auto-mounts read_artifact", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "albireo-mgr-art-"));
+  const artifacts = new MemoryArtifactStore();
+  const provider = new ScriptedProvider([{ text: "ok" }]);
+  const registry = new ProviderRegistry().register("scripted", () => provider);
+  const manager = new SessionManager({
+    registry,
+    tools: builtinTools,
+    artifacts,
+    provider: "scripted",
+    cwd: root,
+  });
+  try {
+    const managed = await manager.create();
+    assert.ok(managed.session.tools.some((t) => t.name === "read_artifact"));
+    assert.ok(managed.session.tools.some((t) => t.name === "spawn_subagent"));
+    assert.ok(managed.session.tools.some((t) => t.name === "check_tasks"));
+    assert.ok(managed.session.tools.some((t) => t.name === "cancel_task"));
+  } finally {
+    await manager.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("GET /tasks and POST /command cancel_task inspect and abort session background tasks", async () => {
+  const s = await serve();
+  try {
+    assert.equal((await request(s.base, { pathname: "/tasks" })).status, 401);
+    const created = (await request(s.base, { method: "POST", pathname: "/sessions", token: s.token })).json().session;
+    const managed = s.manager.get(created.id);
+    const stream = await openStream(s.base, s.token, created.id).opened;
+
+    const task = managed.session.startBackgroundTask({
+      label: "server-bg-job",
+      deliver: "none",
+      run: ({ signal, reportProgress }) => {
+        reportProgress("running step 1");
+        return new Promise((resolve) => {
+          signal.addEventListener("abort", () => resolve("stopped"), { once: true });
+        });
+      },
+    });
+
+    const list1 = await request(s.base, {
+      pathname: `/tasks?session=${encodeURIComponent(created.id)}`,
+      token: s.token,
+    });
+    assert.equal(list1.status, 200);
+    const body1 = list1.json();
+    assert.equal(body1.tasks.length, 1);
+    assert.equal(body1.tasks[0].id, task.id);
+    assert.equal(body1.tasks[0].status, "running");
+
+    const cancelRes = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "cancel_task", id: task.id },
+    });
+    assert.equal(cancelRes.status, 202);
+    assert.equal(cancelRes.json().cancelled, true);
+
+    await waitFor(
+      () => stream.events.some((e) => e.type === "task_end" && e.task.id === task.id && e.task.status === "cancelled"),
+      "task_end cancelled event",
+    );
+
+    const list2 = await request(s.base, {
+      pathname: `/tasks?session=${encodeURIComponent(created.id)}`,
+      token: s.token,
+    });
+    assert.equal(list2.json().tasks[0].status, "cancelled");
+    stream.close();
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("SessionManager discovers workspace skills and mounts valid MCP servers from mcpConfigFile while tolerating failures", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const root = await mkdtemp(path.join(tmpdir(), "albireo-mgr-ext-"));
+  const cfgFile = path.join(root, "mcp.json");
+  const mcpScript = `
+const rl = require("node:readline").createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "srv", version: "1.0" } } }) + "\\n");
+  } else if (msg.method === "tools/list") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping", description: "pong" }] } }) + "\\n");
+  }
+});
+`;
+  try {
+    await mkdir(path.join(root, ".albireo", "skills", "audit"), { recursive: true });
+    await writeFile(
+      path.join(root, ".albireo", "skills", "audit", "SKILL.md"),
+      "---\ndescription: Codebase audit guide\n---\n# Audit Steps\n",
+    );
+    await writeFile(
+      cfgFile,
+      JSON.stringify({
+        mcpServers: {
+          ok: { transport: "stdio", command: process.execPath, args: ["-e", mcpScript] },
+          broken: { transport: "http", url: "http://127.0.0.1:1/unreachable", timeoutMs: 300 },
+        },
+      }),
+    );
+
+    const packErrors = [];
+    const manager = new SessionManager({
+      registry: new ProviderRegistry().register("scripted", () => new ScriptedProvider([{ text: "hi" }])),
+      tools: builtinTools,
+      provider: "scripted",
+      cwd: root,
+      mcpConfigFile: cfgFile,
+      onPackError: (id, err) => packErrors.push({ id, msg: err.message }),
+    });
+
+    try {
+      const managed = await manager.create();
+      assert.equal(managed.session.skills.length, 1);
+      assert.equal(managed.session.skills[0].name, "audit");
+      assert.equal(managed.session.snapshot().skills[0].description, "Codebase audit guide");
+      assert.ok(managed.session.tools.some((t) => t.name === "read_skill"));
+      assert.ok(managed.session.tools.some((t) => t.name === "mcp__ok__ping"));
+      assert.equal(packErrors.length, 1);
+      assert.equal(packErrors[0].id, "mcp:broken");
+    } finally {
+      await manager.dispose();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("POST /command validates JSON objects, compact.keepRecent, and supports branch(null)", async () => {
+  const s = await serve();
+  try {
+    const created = (await request(s.base, { method: "POST", pathname: "/sessions", token: s.token })).json().session;
+    const stream = await openStream(s.base, s.token, created.id).opened;
+
+    await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "send", text: "hello" },
+    });
+    await waitFor(() => stream.events.filter((e) => e.type === "assistant_end").length === 1, "first reply");
+
+    const badJson = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      raw: "{broken_secret_marker",
+    });
+    assert.equal(badJson.status, 400);
+    assert.equal(badJson.text.includes("broken_secret_marker"), false);
+
+    for (const raw of ["null", "[]"]) {
+      const nonObj = await request(s.base, { method: "POST", pathname: "/command", token: s.token, raw });
+      assert.equal(nonObj.status, 400);
+      assert.match(nonObj.json().error, /must be an object/);
+    }
+
+    for (const keepRecent of [-1, 1.5, "2"]) {
+      const badCompact = await request(s.base, {
+        method: "POST",
+        pathname: "/command",
+        token: s.token,
+        body: { session: created.id, type: "compact", keepRecent },
+      });
+      assert.equal(badCompact.status, 400);
+      assert.match(badCompact.json().error, /non-negative integer/);
+    }
+
+    const badBranch = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "branch", targetId: 123 },
+    });
+    assert.equal(badBranch.status, 400);
+
+    const rootBranch = await request(s.base, {
+      method: "POST",
+      pathname: "/command",
+      token: s.token,
+      body: { session: created.id, type: "branch", targetId: null },
+    });
+    assert.equal(rootBranch.status, 202);
+    const cp = (await request(s.base, { pathname: `/checkpoints?session=${created.id}`, token: s.token })).json();
+    assert.equal(cp.headId, null);
+    stream.close();
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("SessionManager connects MCP servers concurrently while preserving error isolation and pack order", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "albireo-mgr-par-"));
+  const initialized = new Set();
+  let releaseBoth;
+  const bothStarted = new Promise((resolve) => {
+    releaseBoth = resolve;
+  });
+
+  const makeMockFetch = (id, fail) => async (_url, init) => {
+    const msg = JSON.parse(String(init.body));
+    if (msg.method === "initialize") {
+      initialized.add(id);
+      if (initialized.size === 2) releaseBoth();
+      await bothStarted;
+      if (fail) return new Response("boom", { status: 503 });
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: {} } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (msg.method === "notifications/initialized") return new Response("", { status: 202 });
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping" }] } }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  const errors = [];
+  const manager = new SessionManager({
+    registry: new ProviderRegistry().register("scripted", () => new ScriptedProvider([{ text: "ok" }])),
+    tools: builtinTools,
+    provider: "scripted",
+    cwd: root,
+    mcpServers: [
+      { id: "first", transport: "http", url: "https://one.test/mcp", fetch: makeMockFetch("first", false) },
+      { id: "broken", transport: "http", url: "https://bad.test/mcp", fetch: makeMockFetch("broken", true) },
+      { id: "third", transport: "http", url: "https://two.test/mcp", fetch: makeMockFetch("third", false) },
+    ],
+    onPackError: (id, err) => errors.push({ id, msg: err.message }),
+  });
+
+  try {
+    const managed = await manager.create();
+    assert.deepEqual(
+      managed.session.packs.filter((p) => p.startsWith("mcp:")),
+      ["mcp:first", "mcp:third"],
+    );
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].id, "mcp:broken");
+  } finally {
+    await manager.dispose();
+    await rm(root, { recursive: true, force: true });
   }
 });

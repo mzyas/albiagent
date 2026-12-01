@@ -2,8 +2,16 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { builtinTools, type Risk } from "@albireo/core";
-import { ManagerError, resumeChoice, SessionManager, startPanelServer } from "@albireo/server";
-import { type LoadedSession, SessionStore, StoreError, sameDir } from "@albireo/store";
+import {
+  defaultArtifactsDir,
+  defaultMcpConfigFile,
+  defaultSkillsDir,
+  ManagerError,
+  resumeChoice,
+  SessionManager,
+  startPanelServer,
+} from "@albireo/server";
+import { FileArtifactStore, type LoadedSession, SessionStore, StoreError, sameDir } from "@albireo/store";
 import {
   createVaultRegistry,
   ProviderConfigStore,
@@ -11,6 +19,7 @@ import {
   registerVaultProviders,
   SecretManager,
   VaultError,
+  VaultSecretResolver,
   VaultStore,
 } from "@albireo/vault";
 import { processKeysIO, runKeysCommand } from "./keys.js";
@@ -164,6 +173,11 @@ const manager = new SessionManager({
   tools: builtinTools,
   autoApprove,
   store,
+  artifacts: new FileArtifactStore(defaultArtifactsDir()),
+  skillsDir: defaultSkillsDir(),
+  mcpConfigFile: defaultMcpConfigFile(),
+  secrets: new VaultSecretResolver(vault),
+  onPackError: (id, err) => note(`could not load ${id} (${err.message})`),
   save: !values["no-save"],
   provider: providerId,
   cwd,

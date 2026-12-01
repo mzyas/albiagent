@@ -1,13 +1,20 @@
 import { readdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
-import type { Message, Session } from "@albireo/core";
+import {
+  type HistoryNode,
+  type Message,
+  reconstructBranchHistory,
+  type Session,
+  type SessionTreeState,
+} from "@albireo/core";
+import { isMissing } from "./files.js";
 import {
   assertValidId,
   isValidId,
   newSessionId,
   parseHeader,
-  parseMessageRecord,
   parseMeta,
+  parseRecord,
   type SessionMeta,
   StoreError,
   sameDir,
@@ -18,6 +25,7 @@ import { Recording, type RecordingOptions } from "./recording.js";
 export interface LoadedSession {
   meta: SessionMeta;
   messages: Message[];
+  tree?: SessionTreeState;
   /** Lines of the file that could not be read (cut off by a crash, or damaged) and were left out. */
   skipped: number;
 }
@@ -27,13 +35,9 @@ export interface ListFilter {
   cwd?: string;
 }
 
-function isMissing(err: unknown): boolean {
-  return (err as NodeJS.ErrnoException).code === "ENOENT";
-}
-
 /**
- * Sessions on disk, one `<id>.jsonl` (append-only: a header, then one line per message) and one
- * `<id>.json` (title, model, counts, so listing doesn't read whole conversations) per session.
+ * Sessions on disk, one `<id>.jsonl` (append-only: a header, then one line per history event) and
+ * one `<id>.json` (title, model, counts, so listing doesn't read whole conversations) per session.
  *
  * The `.jsonl` file is the truth: the `.json` file is a cache that is rebuilt from it if it is lost
  * or damaged. There is no cross-process lock; two processes recording into one session would
@@ -63,7 +67,7 @@ export class SessionStore {
     return new Recording(this.dir, session, meta, false, opts);
   }
 
-  /** Continues recording a session that was loaded from here: new messages are appended to its file. */
+  /** Continues recording a session that was loaded from here: new events are appended to its file. */
   resume(session: Session, meta: SessionMeta, opts: RecordingOptions = {}): Recording {
     assertValidId(meta.id);
     return new Recording(this.dir, session, meta, true, opts);
@@ -84,35 +88,91 @@ export class SessionStore {
     while (i < lines.length && (lines[i] as string).trim() === "") i++;
     const header = parseHeader(lines[i] ?? "", id);
 
-    const messages: Message[] = [];
+    const nodes = new Map<string, HistoryNode>();
+    const allMessages: Message[] = [];
+    let headId: string | null = null;
+    let seq = 0;
     let skipped = 0;
     let lastAt = header.createdAt;
+
     for (const line of lines.slice(i + 1)) {
       if (line.trim() === "") continue;
-      const record = parseMessageRecord(line);
+      const record = parseRecord(line);
       if (!record) {
         skipped++;
         continue;
       }
-      messages.push(record.message);
       lastAt = record.at;
+      switch (record.type) {
+        case "message": {
+          const nodeId = record.id ?? record.message.id ?? `v1_${++seq}`;
+          const parentId =
+            record.parentId !== undefined
+              ? record.parentId === null || nodes.has(record.parentId)
+                ? record.parentId
+                : headId
+              : headId;
+          nodes.set(nodeId, {
+            id: nodeId,
+            parentId,
+            at: record.at,
+            message: record.message,
+            ...(record.message.kind === "compaction" ? { resetBranch: true } : {}),
+          });
+          headId = nodeId;
+          allMessages.push(record.message);
+          break;
+        }
+        case "compaction": {
+          const parentId = record.parentId === null || nodes.has(record.parentId) ? record.parentId : headId;
+          nodes.set(record.id, {
+            id: record.id,
+            parentId,
+            at: record.at,
+            message: record.message,
+            resetBranch: true,
+          });
+          let prev = record.id;
+          for (const k of record.kept) {
+            nodes.set(k.id, { id: k.id, parentId: prev, at: k.at, message: k.message });
+            prev = k.id;
+          }
+          headId = prev;
+          allMessages.push(record.message);
+          break;
+        }
+        case "clear":
+          headId = null;
+          break;
+        case "branch":
+          if (record.targetId === null || nodes.has(record.targetId)) {
+            headId = record.targetId;
+          }
+          break;
+      }
     }
 
-    // The messages decide counts and times; the cache only knows what they can't: the title and the
-    // provider or model chosen after the last message.
+    const { messages } = reconstructBranchHistory(nodes, headId);
+    const tree: SessionTreeState = { headId, nodes: [...nodes.values()] };
+
+    // The active branch decides counts and times; the cache only knows what they can't: the title
+    // and the provider or model chosen after the last message.
     const cached = await this.readMeta(id);
-    const lastAssistant = messages.findLast((m) => m.role === "assistant");
+    const lastAssistant =
+      messages.findLast((m) => m.role === "assistant") ?? allMessages.findLast((m) => m.role === "assistant");
     const meta: SessionMeta = {
       id,
       createdAt: header.createdAt,
       updatedAt: lastAt,
       cwd: header.cwd,
-      title: cached?.title || (messages.map(titleFromMessage).find(Boolean) ?? ""),
+      title:
+        cached?.title ||
+        (messages.map(titleFromMessage).find(Boolean) ?? allMessages.map(titleFromMessage).find(Boolean) ?? ""),
       provider: cached?.provider ?? lastAssistant?.meta?.provider ?? lastAssistant?.native?.provider ?? "",
       model: cached?.model ?? lastAssistant?.meta?.model ?? lastAssistant?.native?.model ?? "",
       messageCount: messages.length,
     };
-    return { meta, messages, skipped };
+    return { meta, messages, tree, skipped };
   }
 
   /** Newest first. Files that are not sessions, or are too damaged to describe, are left out. */

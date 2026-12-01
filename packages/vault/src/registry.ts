@@ -3,9 +3,17 @@ import {
   type AnthropicCompat,
   type AnthropicModelOverride,
   AnthropicProvider,
+  GOOGLE_GENERATIVE_AI_API,
+  type GoogleCompat,
+  type GoogleModelOverride,
+  GoogleProvider,
+  OPENAI_RESPONSES_API,
   type OpenAICompletionsCompat,
   type OpenAIModelOverride,
   OpenAIProvider,
+  type OpenAIResponsesCompat,
+  type OpenAIResponsesModelOverride,
+  OpenAIResponsesProvider,
   type Provider,
   type ProviderAuthMode,
   type ProviderHeaders,
@@ -179,7 +187,6 @@ export function redactError(err: unknown, secret: string): unknown {
 
 function createProviderFromConfig(config: ResolvedProviderConfig): Provider {
   if (config.api === ANTHROPIC_MESSAGES_API) {
-    const modelOverrides = toAnthropicOverrides(config.models);
     return new AnthropicProvider({
       id: config.id,
       baseURL: config.baseURL,
@@ -192,10 +199,37 @@ function createProviderFromConfig(config: ResolvedProviderConfig): Provider {
           : {}),
       headers: config.headers,
       compat: config.compat as AnthropicCompat,
-      modelOverrides,
+      modelOverrides: toModelOverrides<AnthropicCompat>(config.models) as
+        | Record<string, AnthropicModelOverride>
+        | undefined,
     });
   }
-  const modelOverrides = toOpenAIOverrides(config.models);
+  if (config.api === OPENAI_RESPONSES_API) {
+    return new OpenAIResponsesProvider({
+      id: config.id,
+      baseURL: config.baseURL,
+      model: config.model,
+      auth: config.auth,
+      ...(config.auth !== "none" ? { apiKey: config.apiKey } : {}),
+      headers: config.headers,
+      compat: config.compat as OpenAIResponsesCompat,
+      modelOverrides: toModelOverrides<OpenAIResponsesCompat>(config.models) as
+        | Record<string, OpenAIResponsesModelOverride>
+        | undefined,
+    });
+  }
+  if (config.api === GOOGLE_GENERATIVE_AI_API) {
+    return new GoogleProvider({
+      id: config.id,
+      baseURL: config.baseURL,
+      model: config.model,
+      auth: config.auth,
+      ...(config.auth !== "none" ? { apiKey: config.apiKey } : {}),
+      headers: config.headers,
+      compat: config.compat as GoogleCompat,
+      modelOverrides: toModelOverrides<GoogleCompat>(config.models) as Record<string, GoogleModelOverride> | undefined,
+    });
+  }
   return new OpenAIProvider({
     id: config.id,
     baseURL: config.baseURL,
@@ -204,31 +238,22 @@ function createProviderFromConfig(config: ResolvedProviderConfig): Provider {
     ...(config.auth !== "none" ? { apiKey: config.apiKey } : {}),
     headers: config.headers,
     compat: config.compat as OpenAICompletionsCompat,
-    modelOverrides,
+    modelOverrides: toModelOverrides<OpenAICompletionsCompat>(config.models) as
+      | Record<string, OpenAIModelOverride>
+      | undefined,
   });
 }
 
-function toAnthropicOverrides(models: ProviderModelConfig[]): Record<string, AnthropicModelOverride> | undefined {
-  const out: Record<string, AnthropicModelOverride> = {};
+function toModelOverrides<C extends ProviderCompat>(
+  models: ProviderModelConfig[],
+): Record<string, { maxTokens?: number; headers?: ProviderHeaders; compat?: C }> | undefined {
+  const out: Record<string, { maxTokens?: number; headers?: ProviderHeaders; compat?: C }> = {};
   for (const m of models) {
     if (m.maxTokens === undefined && !m.headers && !m.compat) continue;
     out[m.id] = {
       ...(m.maxTokens !== undefined ? { maxTokens: m.maxTokens } : {}),
       ...(m.headers ? { headers: { ...m.headers } } : {}),
-      ...(m.compat ? { compat: m.compat as AnthropicCompat } : {}),
-    };
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function toOpenAIOverrides(models: ProviderModelConfig[]): Record<string, OpenAIModelOverride> | undefined {
-  const out: Record<string, OpenAIModelOverride> = {};
-  for (const m of models) {
-    if (m.maxTokens === undefined && !m.headers && !m.compat) continue;
-    out[m.id] = {
-      ...(m.maxTokens !== undefined ? { maxTokens: m.maxTokens } : {}),
-      ...(m.headers ? { headers: { ...m.headers } } : {}),
-      ...(m.compat ? { compat: m.compat as OpenAICompletionsCompat } : {}),
+      ...(m.compat ? { compat: m.compat as C } : {}),
     };
   }
   return Object.keys(out).length > 0 ? out : undefined;

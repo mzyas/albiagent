@@ -11,6 +11,7 @@ import type {
   TurnRequest,
   TurnResult,
 } from "../types.js";
+import { extractToolResultImages, validateImagePart } from "./media.js";
 
 type BetaMessageParam = Anthropic.Beta.Messages.BetaMessageParam;
 type BetaContentBlockParam = Anthropic.Beta.Messages.BetaContentBlockParam;
@@ -209,20 +210,56 @@ export function toAnthropicMessages(
   opts: { provider?: string } = {},
 ): BetaMessageParam[] {
   const target: HistoryTarget = { provider: opts.provider ?? "anthropic", model, api: ANTHROPIC_MESSAGES_API };
-  return normalizeHistory(messages, target, { maxIdLength: MAX_TOOL_ID }).map((m): BetaMessageParam => {
+  const mapped = normalizeHistory(messages, target, { maxIdLength: MAX_TOOL_ID }).map((m) => {
     if (m.native && replaysNatively(m, target)) {
-      return { role: "assistant", content: m.native.payload as BetaContentBlockParam[] };
+      return { role: "assistant" as const, content: m.native.payload as BetaContentBlockParam[] };
     }
     const content: BetaContentBlockParam[] = [];
     for (const p of m.content) {
       if (p.type === "text") {
         if (p.text) content.push({ type: "text", text: p.text }); // empty text blocks are rejected
+      } else if (p.type === "image") {
+        const checked = validateImagePart(p);
+        if (checked.ok) {
+          content.push({
+            type: "image",
+            source: { type: "base64", media_type: checked.image.mimeType, data: checked.image.data },
+          });
+        } else {
+          content.push({ type: "text", text: `[omitted image: ${checked.reason}]` });
+        }
       } else if (p.type === "tool_call") {
         content.push({ type: "tool_use", id: p.id, name: p.name, input: p.input });
       } else {
-        content.push({ type: "tool_result", tool_use_id: p.callId, content: p.content, is_error: p.isError });
+        const { images, rejectedNotes } = extractToolResultImages(p.parts);
+        if (images.length === 0 && rejectedNotes.length === 0) {
+          content.push({ type: "tool_result", tool_use_id: p.callId, content: p.content, is_error: p.isError });
+        } else {
+          const blocks: Array<
+            Anthropic.Beta.Messages.BetaTextBlockParam | Anthropic.Beta.Messages.BetaImageBlockParam
+          > = [];
+          const textBody = [p.content, ...rejectedNotes].filter(Boolean).join("\n");
+          if (textBody) blocks.push({ type: "text", text: textBody });
+          for (const img of images) {
+            blocks.push({ type: "image", source: { type: "base64", media_type: img.mimeType, data: img.data } });
+          }
+          content.push({ type: "tool_result", tool_use_id: p.callId, content: blocks, is_error: p.isError });
+        }
       }
     }
     return { role: m.role, content };
   });
+
+  // Merge consecutive user messages (e.g. tool_result followed by steering text) so the wire format
+  // always satisfies Anthropic's user/assistant alternation requirement.
+  const out: BetaMessageParam[] = [];
+  for (const msg of mapped) {
+    const prev = out[out.length - 1];
+    if (prev && prev.role === "user" && msg.role === "user" && Array.isArray(prev.content)) {
+      prev.content = [...prev.content, ...msg.content];
+      continue;
+    }
+    out.push({ role: msg.role, content: [...msg.content] });
+  }
+  return out;
 }

@@ -7,7 +7,7 @@ import { type SecretManager, VaultError, type VaultErrorCode } from "@albireo/va
 import { type ManagedSession, ManagerError, type ManagerErrorCode, SessionManager } from "./manager.js";
 import { Workspace, WorkspaceError } from "./workspace.js";
 
-export { defaultSessionsDir } from "./dirs.js";
+export { defaultArtifactsDir, defaultMcpConfigFile, defaultSessionsDir, defaultSkillsDir } from "./dirs.js";
 export {
   type ManagedSession,
   ManagerError,
@@ -116,6 +116,22 @@ async function handleSecrets(
       replyJson(res, 404, { error: "not found" });
       return;
     }
+    if (req.method === "DELETE" && pathname.startsWith("/secrets/service/")) {
+      const segments = pathname.slice("/secrets/service/".length).split("/");
+      if (segments.length !== 2 || !segments[0] || !segments[1]) {
+        throw new VaultError("invalid", "Expected /secrets/service/<scope>/<name>.");
+      }
+      let scope: string;
+      let name: string;
+      try {
+        scope = decodeURIComponent(segments[0]);
+        name = decodeURIComponent(segments[1]);
+      } catch {
+        throw new VaultError("invalid", "Invalid service secret path.");
+      }
+      replyJson(res, 200, await secrets.deleteServiceSecret(scope, name));
+      return;
+    }
     if (req.method === "DELETE" && pathname.startsWith("/providers/")) {
       const rawId = pathname.slice("/providers/".length);
       let id: string;
@@ -137,6 +153,9 @@ async function handleSecrets(
         return;
       case "/secrets/provider":
         replyJson(res, 200, await secrets.setProvider(await readJsonObject(req)));
+        return;
+      case "/secrets/service":
+        replyJson(res, 200, await secrets.setServiceSecret(await readJsonObject(req)));
         return;
       case "/secrets/lock":
         replyJson(res, 200, await secrets.lock());
@@ -358,6 +377,27 @@ export async function startPanelServer(
         return;
       }
 
+      if (req.method === "GET" && url.pathname === "/checkpoints") {
+        const managed = target(url.searchParams.get("session"));
+        if (!managed) noSuchSession(res);
+        else {
+          replyJson(res, 200, {
+            headId: managed.session.treeState().headId,
+            checkpoints: managed.session.checkpoints(),
+          });
+        }
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/tasks") {
+        const managed = target(url.searchParams.get("session"));
+        if (!managed) noSuchSession(res);
+        else {
+          replyJson(res, 200, { tasks: managed.session.tasks() });
+        }
+        return;
+      }
+
       if (req.method === "GET" && url.pathname.startsWith("/workspace/")) {
         const managed = target(url.searchParams.get("session"));
         if (!managed) noSuchSession(res);
@@ -366,22 +406,41 @@ export async function startPanelServer(
       }
 
       if (req.method === "POST" && url.pathname === "/command") {
-        const cmd = JSON.parse(await readBody(req)) as Record<string, unknown>;
+        const cmd = parseJsonObject(await readBody(req), (msg) => new Error(msg));
         const managed = target(cmd.session);
         if (!managed) {
           noSuchSession(res);
           return;
         }
         const session = managed.session;
+        let replyBody: Record<string, unknown> = {};
         switch (cmd.type) {
           case "send":
             if (typeof cmd.text !== "string" || !cmd.text.trim()) throw new Error("text required");
             void session.send(cmd.text);
             break;
-          case "approve":
-            if (typeof cmd.id !== "string") throw new Error("id required");
-            session.approve(cmd.id, cmd.allow === true);
+          case "steer":
+            if (typeof cmd.text !== "string" || !cmd.text.trim()) throw new Error("text required");
+            replyBody = { queued: session.steer(cmd.text) };
             break;
+          case "follow_up":
+            if (typeof cmd.text !== "string" || !cmd.text.trim()) throw new Error("text required");
+            replyBody = { queued: session.followUp(cmd.text) };
+            break;
+          case "cancel_queued":
+            if (typeof cmd.id !== "string" || !cmd.id) throw new Error("id required");
+            replyBody = { removed: session.cancelQueued(cmd.id) };
+            break;
+          case "cancel_task":
+            if (typeof cmd.id !== "string" || !cmd.id) throw new Error("id required");
+            replyBody = { cancelled: session.cancelTask(cmd.id) };
+            break;
+          case "approve": {
+            if (typeof cmd.id !== "string") throw new Error("id required");
+            const allow = cmd.allow === true;
+            session.approve(cmd.id, cmd.remember === "session" ? { allow, remember: "session" } : allow);
+            break;
+          }
           case "abort":
             session.abort();
             break;
@@ -392,10 +451,33 @@ export async function startPanelServer(
             if (typeof cmd.provider !== "string") throw new Error("provider required");
             session.switchProvider(cmd.provider, typeof cmd.model === "string" && cmd.model ? cmd.model : undefined);
             break;
+          case "compact": {
+            if (cmd.instructions !== undefined && typeof cmd.instructions !== "string") {
+              throw new Error("instructions must be text");
+            }
+            let keepRecent: number | undefined;
+            if (cmd.keepRecent !== undefined) {
+              if (typeof cmd.keepRecent !== "number" || !Number.isInteger(cmd.keepRecent) || cmd.keepRecent < 0) {
+                throw new Error("keepRecent must be a non-negative integer");
+              }
+              keepRecent = cmd.keepRecent;
+            }
+            replyBody = { ...(await session.compact({ instructions: cmd.instructions, keepRecent })) };
+            break;
+          }
+          case "clear":
+            session.clear();
+            break;
+          case "branch":
+            if (cmd.targetId !== null && (typeof cmd.targetId !== "string" || !cmd.targetId)) {
+              throw new Error("targetId must be a checkpoint id or null");
+            }
+            session.branch(cmd.targetId);
+            break;
           default:
             throw new Error(`unknown command: ${String(cmd.type)}`);
         }
-        res.writeHead(202, { "content-type": "application/json" }).end("{}");
+        res.writeHead(202, { "content-type": "application/json" }).end(JSON.stringify(replyBody));
         return;
       }
 

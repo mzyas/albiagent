@@ -4,10 +4,12 @@ import { formatTokens, truncate } from "../src/lib/format.ts";
 import { decodeEntities, safeHref } from "../src/lib/markdown.ts";
 import { approvalBody, toolSummary } from "../src/lib/tools.ts";
 import {
+  activeModelContextWindow,
   addProviderBlock,
   attention,
   buildCustomProviderPayload,
   type CustomProviderInput,
+  formatContextUsage,
   formsUsable,
   modelSuggestions,
   providerBadge,
@@ -175,4 +177,48 @@ test("the custom provider payload is trimmed, de-duplicated, and carries only it
   });
   // The key never travels with the provider definition.
   assert.equal("apiKey" in anthropic, false);
+
+  const google = buildCustomProviderPayload({
+    ...customInput,
+    id: "gem",
+    name: "Gemini",
+    api: "google-generative-ai",
+    baseURL: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "gemini-2.5-pro",
+    extraModels: "",
+    contextWindow: " 1000000 ",
+    google: { includeThoughts: true, thinkingLevel: "high" },
+  });
+  assert.equal(google.api, "google-generative-ai");
+  assert.deepEqual(google.models, [{ id: "gemini-2.5-pro", contextWindow: 1_000_000 }]);
+  assert.deepEqual(google.compat, { includeThoughts: true, thinkingLevel: "high" });
+
+  const responses = buildCustomProviderPayload({
+    ...customInput,
+    id: "resp",
+    api: "openai-responses",
+    responses: { store: false, includeEncryptedReasoning: true, reasoningEffort: "medium" },
+  });
+  assert.equal(responses.api, "openai-responses");
+  assert.deepEqual(responses.compat, {
+    store: false,
+    includeEncryptedReasoning: true,
+    reasoningEffort: "medium",
+  });
+});
+
+test("activeModelContextWindow and formatContextUsage show window percentage when available", () => {
+  const st = status({
+    providers: {
+      gem: view({
+        id: "gem",
+        api: "google-generative-ai",
+        models: [{ id: "gemini-2.5-pro", contextWindow: 200_000 }],
+      }),
+    } as never,
+  });
+  assert.equal(activeModelContextWindow(st, "gem", "gemini-2.5-pro"), 200_000);
+  assert.equal(activeModelContextWindow(st, "gem", "other"), undefined);
+  assert.equal(formatContextUsage(50_000, 200_000), "50k / 200k (25%)");
+  assert.equal(formatContextUsage(50_000, undefined), "50k");
 });

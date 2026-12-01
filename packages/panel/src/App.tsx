@@ -6,6 +6,7 @@ import { KeysDialog } from "./components/KeysDialog.tsx";
 import { NewSessionDialog } from "./components/NewSessionDialog.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { SidePane } from "./components/SidePane.tsx";
+import { TaskTray } from "./components/TaskTray.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { waitingCount } from "./lib/sessions.ts";
 import { sessions } from "./state/sessions.ts";
@@ -46,6 +47,7 @@ export function App() {
       >
         <Conversation />
         <div class="dock">
+          <TaskTray />
           <ApprovalCard />
           <Composer />
         </div>

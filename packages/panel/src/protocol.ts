@@ -1,10 +1,21 @@
 // Wire types shared with @albireo/server. They come straight from the kernel and the vault
 // (type-only imports, erased at build time), so a protocol change breaks `tsc -b` here.
-import type { InstructionInfo, KernelEvent, LoggedEvent, Snapshot } from "@albireo/core";
+import type {
+  BackgroundTaskState,
+  InstructionInfo,
+  KernelEvent,
+  LiveToolState,
+  LoggedEvent,
+  QueuedInput,
+  SkillInfo,
+  Snapshot,
+} from "@albireo/core";
 import type {
   ChangedFile,
   ChangeStatus,
   Changes,
+  CheckpointSummary,
+  CheckpointsResponse,
   CreateSessionBody,
   DesktopBridge,
   FileDiff,
@@ -17,9 +28,12 @@ import type {
 import type { ProviderSecretView, SecretsStatus } from "@albireo/vault";
 
 export type {
+  BackgroundTaskState,
   ChangedFile,
   ChangeStatus,
   Changes,
+  CheckpointSummary,
+  CheckpointsResponse,
   CreateSessionBody,
   DesktopBridge,
   FileDiff,
@@ -27,10 +41,13 @@ export type {
   FilePreview,
   InstructionInfo,
   KernelEvent,
+  LiveToolState,
   ProviderSecretView,
+  QueuedInput,
   SecretsStatus,
   SessionSummary,
   SessionsResponse,
+  SkillInfo,
   WorkspaceFailure,
 };
 
@@ -45,10 +62,17 @@ export type SecretsResponse = SecretsStatus | { enabled: false };
 /** What the page asks of the session it shows; the `session` field is added when it is sent. */
 export type Command =
   | { type: "send"; text: string }
-  | { type: "approve"; id: string; allow: boolean }
+  | { type: "steer"; text: string }
+  | { type: "follow_up"; text: string }
+  | { type: "cancel_queued"; id: string }
+  | { type: "cancel_task"; id: string }
+  | { type: "approve"; id: string; allow: boolean; remember?: "once" | "session" }
   | { type: "abort" }
   | { type: "retry" }
-  | { type: "switch"; provider: string; model?: string };
+  | { type: "switch"; provider: string; model?: string }
+  | { type: "compact"; instructions?: string; keepRecent?: number }
+  | { type: "clear" }
+  | { type: "branch"; targetId: string };
 
 /** Body of `POST /secrets/provider`. Only fields the user actually changed are sent. */
 export interface ProviderPatchBody {

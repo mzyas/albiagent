@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, Show } from "solid-js";
+import { createEffect, createSignal, Match, on, Switch } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import { addProviderBlock, buildCustomProviderPayload, type CustomProviderInput, formsUsable } from "../lib/vault.ts";
@@ -15,6 +15,7 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
   const [baseURL, setBaseURL] = createSignal("");
   const [defaultModel, setDefaultModel] = createSignal("");
   const [extraModels, setExtraModels] = createSignal("");
+  const [contextWindow, setContextWindow] = createSignal("");
   const [maxTokensField, setMaxTokensField] = createSignal("max_completion_tokens");
   const [usageInStreaming, setUsageInStreaming] = createSignal(true);
   const [nonNullContent, setNonNullContent] = createSignal(false);
@@ -22,10 +23,14 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
   const [thinkingMode, setThinkingMode] = createSignal("none");
   const [eagerToolInput, setEagerToolInput] = createSignal(false);
   const [fallbacks, setFallbacks] = createSignal(false);
+  const [respStore, setRespStore] = createSignal(false);
+  const [respEncrypted, setRespEncrypted] = createSignal(false);
+  const [respEffort, setRespEffort] = createSignal("");
+  const [googleThoughts, setGoogleThoughts] = createSignal(true);
+  const [googleThinkingLevel, setGoogleThinkingLevel] = createSignal("");
   const [key, setKey] = createSignal("");
   createEffect(on(clearTick, () => setKey(""), { defer: true }));
 
-  const isAnthropic = () => wire() === "anthropic-messages";
   const blocked = () => addProviderBlock(props.status);
   // The server refuses new providers while the vault is locked or can't be opened: a key stored under
   // the same ID before could not be cleared.
@@ -39,6 +44,7 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
     setBaseURL("");
     setDefaultModel("");
     setExtraModels("");
+    setContextWindow("");
     setMaxTokensField("max_completion_tokens");
     setUsageInStreaming(true);
     setNonNullContent(false);
@@ -46,6 +52,11 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
     setThinkingMode("none");
     setEagerToolInput(false);
     setFallbacks(false);
+    setRespStore(false);
+    setRespEncrypted(false);
+    setRespEffort("");
+    setGoogleThoughts(true);
+    setGoogleThinkingLevel("");
     setKey("");
   }
 
@@ -59,6 +70,7 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
       baseURL: baseURL(),
       defaultModel: defaultModel(),
       extraModels: extraModels(),
+      contextWindow: contextWindow(),
       openai: {
         maxTokensField: maxTokensField(),
         usageInStreaming: usageInStreaming(),
@@ -66,6 +78,8 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
         developerRole: developerRole(),
       },
       anthropic: { thinkingMode: thinkingMode(), eagerToolInput: eagerToolInput(), fallbacks: fallbacks() },
+      responses: { store: respStore(), includeEncryptedReasoning: respEncrypted(), reasoningEffort: respEffort() },
+      google: { includeThoughts: googleThoughts(), thinkingLevel: googleThinkingLevel() },
     });
     const providerId = String(payload.id);
     const initialKey = key().trim();
@@ -127,7 +141,9 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
               onChange={(e) => setWire(e.currentTarget.value as CustomProviderInput["api"])}
             >
               <option value="openai-completions">openai-completions</option>
+              <option value="openai-responses">openai-responses</option>
               <option value="anthropic-messages">anthropic-messages</option>
+              <option value="google-generative-ai">google-generative-ai</option>
             </Select>
           </Field>
           <Field id="cp-auth" label="Authentication">
@@ -168,9 +184,74 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
             placeholder="e.g. deepseek-reasoner"
           />
         </div>
-        <Show
-          when={isAnthropic()}
-          fallback={
+        <Field
+          id="cp-context-window"
+          label="Context window (optional tokens)"
+          value={contextWindow()}
+          onInput={setContextWindow}
+          placeholder="e.g. 200000"
+          pattern="[1-9][0-9]*"
+        />
+        <Switch>
+          <Match when={wire() === "anthropic-messages"}>
+            <div class="stack">
+              <Field id="cp-thinking" label="Thinking mode">
+                <Select
+                  id="cp-thinking"
+                  value={thinkingMode()}
+                  onChange={(e) => setThinkingMode(e.currentTarget.value)}
+                >
+                  <option value="none">none (compatible default)</option>
+                  <option value="adaptive">adaptive</option>
+                </Select>
+              </Field>
+              <Checkbox checked={eagerToolInput()} onChange={setEagerToolInput}>
+                Eager tool input streaming (beta)
+              </Checkbox>
+              <Checkbox checked={fallbacks()} onChange={setFallbacks}>
+                Enable Anthropic fallbacks
+              </Checkbox>
+            </div>
+          </Match>
+          <Match when={wire() === "openai-responses"}>
+            <div class="stack">
+              <Field id="cp-resp-effort" label="Reasoning effort (optional)">
+                <Select id="cp-resp-effort" value={respEffort()} onChange={(e) => setRespEffort(e.currentTarget.value)}>
+                  <option value="">endpoint default</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </Select>
+              </Field>
+              <Checkbox checked={respStore()} onChange={setRespStore}>
+                Persist responses server-side (store)
+              </Checkbox>
+              <Checkbox checked={respEncrypted()} onChange={setRespEncrypted}>
+                Include encrypted reasoning for multi-turn ZDR replay
+              </Checkbox>
+            </div>
+          </Match>
+          <Match when={wire() === "google-generative-ai"}>
+            <div class="stack">
+              <Field id="cp-google-thinking" label="Thinking level (optional)">
+                <Select
+                  id="cp-google-thinking"
+                  value={googleThinkingLevel()}
+                  onChange={(e) => setGoogleThinkingLevel(e.currentTarget.value)}
+                >
+                  <option value="">model default</option>
+                  <option value="minimal">minimal</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                </Select>
+              </Field>
+              <Checkbox checked={googleThoughts()} onChange={setGoogleThoughts}>
+                Include thought summaries
+              </Checkbox>
+            </div>
+          </Match>
+          <Match when={wire() === "openai-completions"}>
             <div class="stack">
               <Field id="cp-max-tokens" label="Max tokens parameter">
                 <Select
@@ -192,23 +273,8 @@ export function CustomProviderForm(props: { status: SecretsStatus }) {
                 Send system prompt as developer role
               </Checkbox>
             </div>
-          }
-        >
-          <div class="stack">
-            <Field id="cp-thinking" label="Thinking mode">
-              <Select id="cp-thinking" value={thinkingMode()} onChange={(e) => setThinkingMode(e.currentTarget.value)}>
-                <option value="none">none (compatible default)</option>
-                <option value="adaptive">adaptive</option>
-              </Select>
-            </Field>
-            <Checkbox checked={eagerToolInput()} onChange={setEagerToolInput}>
-              Eager tool input streaming (beta)
-            </Checkbox>
-            <Checkbox checked={fallbacks()} onChange={setFallbacks}>
-              Enable Anthropic fallbacks
-            </Checkbox>
-          </div>
-        </Show>
+          </Match>
+        </Switch>
         <Field
           id="cp-key"
           label="API key (optional — saved encrypted in vault)"

@@ -7,6 +7,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 // directory under the per-user config dir, never inside a workspace. (These few helpers are not
 // shared with @albireo/vault on purpose: the store has no reason to depend on the credential vault.)
 
+export function isMissing(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException).code === "ENOENT";
+}
+
 export async function ensurePrivateDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   // mkdir leaves an existing directory's mode alone. Windows ignores POSIX modes (the profile ACL applies).
@@ -14,7 +18,7 @@ export async function ensurePrivateDir(dir: string): Promise<void> {
 }
 
 /** Write to a private temp file in the same directory, then rename over the target. */
-export async function writeFileAtomic(file: string, data: string): Promise<void> {
+export async function writeFileAtomic(file: string, data: string | Uint8Array): Promise<void> {
   const dir = path.dirname(file);
   await ensurePrivateDir(dir);
   const tmp = path.join(dir, `.${path.basename(file)}.${randomBytes(6).toString("hex")}.tmp`);

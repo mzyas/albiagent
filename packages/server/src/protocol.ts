@@ -107,6 +107,21 @@ export interface SessionFailure {
   code: "invalid" | "not_found" | "unsupported";
 }
 
+export interface CheckpointSummary {
+  id: string;
+  parentId: string | null;
+  at: number;
+  role: "user" | "assistant";
+  kind: "message" | "compaction" | "notice";
+  preview: string;
+  active: boolean;
+}
+
+export interface CheckpointsResponse {
+  headId: string | null;
+  checkpoints: CheckpointSummary[];
+}
+
 /**
  * What the desktop app's window gives the page as `window.albireo` (the page is also opened in plain
  * browsers, where there is none). Not an HTTP route: the shell and the page agree on this shape, and

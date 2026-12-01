@@ -24,6 +24,8 @@ export const PROVIDER_IDS = BUILTIN_PROVIDER_IDS;
 export type ProviderId = string;
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SERVICE_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+const SERVICE_SECRET_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export function isBuiltinProviderId(v: unknown): v is BuiltinProviderId {
   return typeof v === "string" && (BUILTIN_PROVIDER_IDS as readonly string[]).includes(v);
@@ -31,6 +33,14 @@ export function isBuiltinProviderId(v: unknown): v is BuiltinProviderId {
 
 export function isValidProviderId(v: unknown): v is ProviderId {
   return typeof v === "string" && PROVIDER_ID_PATTERN.test(v);
+}
+
+export function isValidServiceScope(v: unknown): v is string {
+  return typeof v === "string" && SERVICE_SCOPE_PATTERN.test(v);
+}
+
+export function isValidServiceSecretName(v: unknown): v is string {
+  return typeof v === "string" && SERVICE_SECRET_NAME_PATTERN.test(v);
 }
 
 export function isProviderId(v: unknown): v is BuiltinProviderId {
@@ -43,9 +53,12 @@ export interface ProviderSecret {
   model?: string;
 }
 
+export type ServiceSecrets = Record<string, string>;
+
 /** Decrypted payload. Lives only in memory. */
 export interface VaultSecrets {
   providers: Record<string, ProviderSecret>;
+  services?: Record<string, ServiceSecrets>;
   updatedAt: number;
 }
 
@@ -258,7 +271,11 @@ export class VaultStore {
         if (value) entry[field] = value;
         else delete entry[field];
       }
-      const next: VaultSecrets = { providers: { ...current.providers }, updatedAt: Date.now() };
+      const next: VaultSecrets = {
+        providers: { ...current.providers },
+        ...(hasServices(current.services) ? { services: structuredClone(current.services) } : {}),
+        updatedAt: Date.now(),
+      };
       if (Object.keys(entry).length > 0) next.providers[id] = entry;
       else delete next.providers[id];
       // latest() checked that the key is still ours, and nothing awaited since.
@@ -278,9 +295,80 @@ export class VaultStore {
       if (!Object.hasOwn(current.providers, id)) return;
       const providers = { ...current.providers };
       delete providers[id];
-      const next: VaultSecrets = { providers, updatedAt: Date.now() };
+      const next: VaultSecrets = {
+        providers,
+        ...(hasServices(current.services) ? { services: structuredClone(current.services) } : {}),
+        updatedAt: Date.now(),
+      };
       await this.persist(key, kdf, next);
       this.secrets = next;
+    });
+  }
+
+  /** Store or overwrite one service/tool secret inside `scope` without disturbing providers. */
+  setServiceSecret(scope: string, name: string, value: string): Promise<void> {
+    return this.exclusive(async () => {
+      assertServiceScope(scope);
+      assertServiceSecretName(name);
+      const cleanValue = validateServiceSecretValue(value);
+      this.requireUnlocked();
+      const key = this.key as Buffer;
+      const kdf = this.kdf as KdfParams;
+      const current = await this.latest(key, kdf);
+      const services: Record<string, ServiceSecrets> = current.services ? structuredClone(current.services) : {};
+      services[scope] = { ...services[scope], [name]: cleanValue };
+      const next: VaultSecrets = { providers: { ...current.providers }, services, updatedAt: Date.now() };
+      await this.persist(key, kdf, next);
+      this.secrets = next;
+    });
+  }
+
+  /** Delete one service secret from `scope`. Returns true when an entry was removed. */
+  deleteServiceSecret(scope: string, name: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      assertServiceScope(scope);
+      assertServiceSecretName(name);
+      this.requireUnlocked();
+      const key = this.key as Buffer;
+      const kdf = this.kdf as KdfParams;
+      const current = await this.latest(key, kdf);
+      const existingBag = current.services?.[scope];
+      if (!existingBag || !Object.hasOwn(existingBag, name)) return false;
+      const services: Record<string, ServiceSecrets> = structuredClone(current.services ?? {});
+      const bag = { ...services[scope] };
+      delete bag[name];
+      if (Object.keys(bag).length > 0) services[scope] = bag;
+      else delete services[scope];
+      const next: VaultSecrets = {
+        providers: { ...current.providers },
+        ...(hasServices(services) ? { services } : {}),
+        updatedAt: Date.now(),
+      };
+      await this.persist(key, kdf, next);
+      this.secrets = next;
+      return true;
+    });
+  }
+
+  /** Delete all secrets belonging to `scope`. Returns true when the scope existed. */
+  deleteServiceScope(scope: string): Promise<boolean> {
+    return this.exclusive(async () => {
+      assertServiceScope(scope);
+      this.requireUnlocked();
+      const key = this.key as Buffer;
+      const kdf = this.kdf as KdfParams;
+      const current = await this.latest(key, kdf);
+      if (!current.services || !Object.hasOwn(current.services, scope)) return false;
+      const services: Record<string, ServiceSecrets> = structuredClone(current.services);
+      delete services[scope];
+      const next: VaultSecrets = {
+        providers: { ...current.providers },
+        ...(hasServices(services) ? { services } : {}),
+        updatedAt: Date.now(),
+      };
+      await this.persist(key, kdf, next);
+      this.secrets = next;
+      return true;
     });
   }
 
@@ -399,7 +487,49 @@ function parseSecrets(buf: Buffer): VaultSecrets {
     }
     if (Object.keys(clean).length > 0) out.providers[id] = clean;
   }
+  if (typeof obj.services === "object" && obj.services !== null && !Array.isArray(obj.services)) {
+    const servicesOut: Record<string, ServiceSecrets> = {};
+    for (const [scope, bag] of Object.entries(obj.services as Record<string, unknown>)) {
+      if (!isValidServiceScope(scope) || typeof bag !== "object" || bag === null || Array.isArray(bag)) continue;
+      const cleanBag: ServiceSecrets = {};
+      for (const [name, value] of Object.entries(bag as Record<string, unknown>)) {
+        if (isValidServiceSecretName(name) && typeof value === "string" && value.length > 0 && !CONTROL.test(value)) {
+          cleanBag[name] = value;
+        }
+      }
+      if (Object.keys(cleanBag).length > 0) servicesOut[scope] = cleanBag;
+    }
+    if (Object.keys(servicesOut).length > 0) out.services = servicesOut;
+  }
   return out;
+}
+
+function hasServices(services: Record<string, ServiceSecrets> | undefined): services is Record<string, ServiceSecrets> {
+  return services !== undefined && Object.keys(services).length > 0;
+}
+
+function assertServiceScope(scope: unknown): asserts scope is string {
+  if (!isValidServiceScope(scope)) {
+    throw new VaultError(
+      "invalid",
+      `Invalid service scope: ${String(scope)}. Use lowercase letters, digits, '.', '_', ':' or '-'.`,
+    );
+  }
+}
+
+function assertServiceSecretName(name: unknown): asserts name is string {
+  if (!isValidServiceSecretName(name)) {
+    throw new VaultError("invalid", `Invalid secret name: ${String(name)}. Use letters, digits, '.', '_' or '-'.`);
+  }
+}
+
+function validateServiceSecretValue(value: unknown): string {
+  if (typeof value !== "string") throw new VaultError("invalid", "Service secret value must be a string.");
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 8192 || CONTROL.test(trimmed)) {
+    throw new VaultError("invalid", "Service secret value is invalid or empty.");
+  }
+  return trimmed;
 }
 
 function validatePatch(patch: ProviderPatch): ProviderPatch {

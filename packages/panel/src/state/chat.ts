@@ -1,13 +1,21 @@
 // Pure chat state: the page is a function of the server's events. `applyEvent` mutates the state it
 // is given, so the UI runs it inside a store's `produce` and the tests run it on a plain object.
 import type { Risk } from "@albireo/core";
-import type { ApprovalRequest, InstructionInfo, ServerEvent } from "../protocol.ts";
+import type {
+  ApprovalRequest,
+  BackgroundTaskState,
+  InstructionInfo,
+  QueuedInput,
+  ServerEvent,
+  SkillInfo,
+} from "../protocol.ts";
 
 export interface ToolCall {
   id: string;
   name: string;
   input: unknown;
   risk: Risk | "unknown";
+  live?: { text: string; status?: string; progress?: number };
   result?: { content: string; isError: boolean };
 }
 
@@ -31,15 +39,21 @@ export interface ChatState {
   cwd: string;
   /** Instruction files (AGENTS.md) the kernel put in the system prompt. */
   instructions: InstructionInfo[];
+  /** Domain skills loaded into this session (L0 metadata only). */
+  skills: SkillInfo[];
   /** The last turn did not finish, so it can be run again (see Session.canRetry). */
   canRetry: boolean;
   items: Item[];
   pending: ApprovalRequest[];
+  queues: { steer: QueuedInput[]; followUp: QueuedInput[] };
+  tasks: BackgroundTaskState[];
   /** Token totals over the events this view has seen (the server keeps a bounded log). */
   usage: { input: number; output: number; cacheRead: number };
   /** Tokens the model was sent in its latest request: how full the context is. 0 before the first reply. */
   context: number;
 }
+
+const MAX_LIVE_TOOL_CHARS = 30_000;
 
 export function createChatState(): ChatState {
   return {
@@ -51,9 +65,12 @@ export function createChatState(): ChatState {
     providers: [],
     cwd: "",
     instructions: [],
+    skills: [],
     canRetry: false,
     items: [],
     pending: [],
+    queues: { steer: [], followUp: [] },
+    tasks: [],
     usage: { input: 0, output: 0, cacheRead: 0 },
     context: 0,
   };
@@ -95,6 +112,13 @@ function addPending(s: ChatState, req: ApprovalRequest): void {
   if (!s.pending.some((p) => p.id === req.id)) s.pending.push(req);
 }
 
+function upsertTask(s: ChatState, task: BackgroundTaskState): void {
+  const index = s.tasks.findIndex((t) => t.id === task.id);
+  const copy = { ...task };
+  if (index >= 0) s.tasks[index] = copy;
+  else s.tasks.push(copy);
+}
+
 export function applyEvent(s: ChatState, ev: ServerEvent): void {
   switch (ev.type) {
     case "text_delta":
@@ -103,9 +127,49 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
     case "reasoning_delta":
       liveAssistant(s).reasoning += ev.text;
       return;
+    case "tool_update": {
+      const call = findCall(s, ev.id);
+      if (!call || call.result) return;
+      call.live ??= { text: "" };
+      if (ev.text !== undefined) {
+        const next = call.live.text + ev.text;
+        call.live.text = next.length <= MAX_LIVE_TOOL_CHARS ? next : next.slice(-MAX_LIVE_TOOL_CHARS);
+      }
+      if (ev.status !== undefined) call.live.status = ev.status;
+      if (ev.progress !== undefined) call.live.progress = ev.progress;
+      return;
+    }
+    case "queue_changed":
+      s.queues = {
+        steer: ev.steer.map((q) => ({ ...q })),
+        followUp: ev.followUp.map((q) => ({ ...q })),
+      };
+      return;
+    case "task_start":
+      upsertTask(s, ev.task);
+      return;
+    case "task_update": {
+      const task = s.tasks.find((t) => t.id === ev.id);
+      if (task?.status !== "running") return;
+      if (ev.progress !== undefined) {
+        task.progress = ev.progress;
+      } else if (ev.text !== undefined) {
+        const next = `${task.progress ?? ""}${ev.text}`;
+        task.progress = next.length <= 500 ? next : `…${next.slice(-500)}`;
+      }
+      return;
+    }
+    case "task_end":
+      upsertTask(s, ev.task);
+      return;
+    case "history_reset":
+      applyEvent(s, { type: "snapshot", ...ev.snapshot });
+      return;
     case "snapshot": {
       s.items = [];
       s.pending = [];
+      s.queues = { steer: [], followUp: [] };
+      s.tasks = [];
       s.usage = { input: 0, output: 0, cacheRead: 0 };
       s.context = 0;
       for (const e of ev.log) applyEvent(s, e);
@@ -114,6 +178,25 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
         a.reasoning = ev.live.reasoning;
         a.text = ev.live.text;
       }
+      for (const lt of ev.liveTools ?? []) {
+        const call = findCall(s, lt.id);
+        if (call && !call.result) {
+          call.live = {
+            text: lt.text,
+            ...(lt.status !== undefined ? { status: lt.status } : {}),
+            ...(lt.progress !== undefined ? { progress: lt.progress } : {}),
+          };
+        }
+      }
+      if (ev.queues) {
+        s.queues = {
+          steer: ev.queues.steer.map((q) => ({ ...q })),
+          followUp: ev.queues.followUp.map((q) => ({ ...q })),
+        };
+      }
+      if (ev.tasks) {
+        s.tasks = ev.tasks.map((t) => ({ ...t }));
+      }
       for (const p of ev.pending) addPending(s, p);
       s.status = ev.status;
       s.provider = ev.provider;
@@ -121,6 +204,7 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
       s.providers = ev.providers;
       s.cwd = ev.cwd ?? "";
       s.instructions = ev.instructions ?? [];
+      s.skills = ev.skills ?? [];
       s.canRetry = ev.canRetry === true;
       s.ready = true;
       return;
@@ -155,7 +239,10 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
     }
     case "tool_result": {
       const call = findCall(s, ev.id);
-      if (call) call.result = { content: ev.content, isError: ev.isError };
+      if (call) {
+        delete call.live;
+        call.result = { content: ev.content, isError: ev.isError };
+      }
       return;
     }
     case "approval_request":

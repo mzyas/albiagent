@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,6 +20,7 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -28,14 +30,33 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec biome ci .
+      - name: Check test-live syntax
+        run: node --check packages/core/test-live/live-check.mjs
+      - name: Verify LF line endings
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const fs = require("node:fs");
+            const exts = /\.(ts|tsx|cts|mjs|js|json|css|md|yml|yaml|html)$/;
+            const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
+            const bad = files.filter((f) => exts.test(f) && fs.readFileSync(f).includes("\r\n"));
+            if (bad.length > 0) { console.error("CRLF found:", bad.join(", ")); process.exit(1); }
+          '
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # Lowest supported (engines.node) and current LTS.
-        node: [22, 26]
+        include:
+          # Lowest supported (engines.node) and current LTS across Linux and Windows.
+          - os: ubuntu-latest
+            node: 22
+          - os: ubuntu-latest
+            node: 26
+          - os: windows-latest
+            node: 26
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -45,4 +66,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Verify panel bundle
+        run: node -e "const fs = require('node:fs'); if (fs.statSync('packages/panel/dist/index.html').size <= 0) process.exit(1);"
       - run: pnpm test

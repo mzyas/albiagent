@@ -11,7 +11,16 @@ import {
   type ResolvedProviderDefinition,
 } from "./providers.js";
 import { maskApiKey, type ProviderFactory, problemWith, registerVaultProviders } from "./registry.js";
-import { isBuiltinProviderId, isValidProviderId, type ProviderId, type VaultState, type VaultStore } from "./store.js";
+import { VaultSecretResolver, type VaultSecretResolverOptions } from "./resolver.js";
+import {
+  isBuiltinProviderId,
+  isValidProviderId,
+  isValidServiceScope,
+  isValidServiceSecretName,
+  type ProviderId,
+  type VaultState,
+  type VaultStore,
+} from "./store.js";
 
 /** What clients may see about one provider. Never the key itself. */
 export interface ProviderSecretView {
@@ -58,6 +67,8 @@ export interface SecretsStatus {
   /** Ordered list of provider IDs: built-ins first, then custom providers. */
   providerOrder: ProviderId[];
   providers: Record<ProviderId, ProviderSecretView>;
+  /** Scoped service secret key names and masked hints only (never plaintext). */
+  services?: Record<string, Record<string, string>>;
 }
 
 export interface ProviderUpdate {
@@ -66,6 +77,13 @@ export interface ProviderUpdate {
   clearApiKey?: boolean;
   baseURL?: string;
   model?: string;
+}
+
+export interface ServiceSecretUpdate {
+  scope: string;
+  name: string;
+  value?: string;
+  clear?: boolean;
 }
 
 export interface ProviderConfigUpsert extends ProviderConfigEntry {
@@ -208,6 +226,14 @@ export class SecretManager {
         compat: { ...def.compat },
       };
     }
+    const services: Record<string, Record<string, string>> = {};
+    for (const [scope, bag] of Object.entries(secrets?.services ?? {})) {
+      const masked: Record<string, string> = {};
+      for (const [name, value] of Object.entries(bag)) {
+        masked[name] = maskApiKey(value) ?? "••••";
+      }
+      if (Object.keys(masked).length > 0) services[scope] = masked;
+    }
     return {
       enabled: true,
       state: vault.state,
@@ -219,7 +245,68 @@ export class SecretManager {
       refreshPending: this.pendingRefresh,
       providerOrder,
       providers,
+      ...(Object.keys(services).length > 0 ? { services } : {}),
     };
+  }
+
+  /** Returns a scoped secret resolver backed by this vault (never touches LLM keys or `process.env`). */
+  secretResolver(opts?: VaultSecretResolverOptions): VaultSecretResolver {
+    return new VaultSecretResolver(this.vault, opts);
+  }
+
+  /** Store or clear a non-LLM service/tool secret inside `scope`. */
+  async setServiceSecret(input: ServiceSecretUpdate | Record<string, unknown>): Promise<SecretsStatus> {
+    const body: Record<string, unknown> = typeof input === "object" && input !== null ? { ...input } : {};
+    if (!isValidServiceScope(body.scope)) {
+      throw new VaultError("invalid", `Invalid service scope: ${String(body.scope)}.`);
+    }
+    if (!isValidServiceSecretName(body.name)) {
+      throw new VaultError("invalid", `Invalid secret name: ${String(body.name)}.`);
+    }
+    if (body.clear !== undefined && typeof body.clear !== "boolean") {
+      throw new VaultError("invalid", "clear must be a boolean.");
+    }
+    if (body.clear === true) {
+      return this.deleteServiceSecret(body.scope, body.name);
+    }
+    if (typeof body.value !== "string" || !body.value.trim()) {
+      throw new VaultError("invalid", "value must be a non-empty string.");
+    }
+    if (this.vault.error) {
+      throw new VaultError("unavailable", this.vault.error);
+    }
+    if (this.vault.state === "uninitialized") await this.vault.initialize();
+    await this.vault.setServiceSecret(body.scope, body.name, body.value);
+    this.notify();
+    return this.status();
+  }
+
+  /** Remove one service secret from `scope`. No-op when absent and vault is open or uninitialized. */
+  async deleteServiceSecret(scope: unknown, name: unknown): Promise<SecretsStatus> {
+    if (!isValidServiceScope(scope)) {
+      throw new VaultError("invalid", `Invalid service scope: ${String(scope)}.`);
+    }
+    if (!isValidServiceSecretName(name)) {
+      throw new VaultError("invalid", `Invalid secret name: ${String(name)}.`);
+    }
+    if (this.vault.error) {
+      throw new VaultError("unavailable", this.vault.error);
+    }
+    if (this.needsUnlock()) {
+      throw new VaultError("locked", "Unlock the vault before deleting a service secret.");
+    }
+    if (this.vault.state === "uninitialized") {
+      if (await this.vault.existsOnDisk()) {
+        throw new VaultError(
+          "unavailable",
+          "Another Albireo process created the vault meanwhile; restart to access it.",
+        );
+      }
+      return this.status();
+    }
+    const removed = await this.vault.deleteServiceSecret(scope, name);
+    if (removed) this.notify();
+    return this.status();
   }
 
   /** Create a passphrase-protected vault, or unlock an existing one. */

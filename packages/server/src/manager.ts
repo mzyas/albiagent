@@ -1,6 +1,26 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { type AnyTool, loadInstructions, type Message, ProviderRegistry, type Risk, Session } from "@albireo/core";
+import {
+  type AnyTool,
+  type ArtifactStore,
+  type AutoCompactOptions,
+  type CapabilityPack,
+  createArtifactPack,
+  createMcpPack,
+  createSubagentPack,
+  defaultWorkspaceSkillRoots,
+  discoverSkills,
+  loadInstructions,
+  loadMcpConfig,
+  type McpServerConfig,
+  type Message,
+  ProviderRegistry,
+  type Risk,
+  type SecretResolver,
+  Session,
+  type SessionTreeState,
+  type SkillEntry,
+} from "@albireo/core";
 import {
   newSessionId,
   type Recording,
@@ -38,6 +58,24 @@ export interface ManagerOptions {
   provider: string;
   /** The workspace a new session uses unless asked otherwise. */
   cwd: string;
+  /** Artifact store injected into every session (and exposed via `read_artifact`). */
+  artifacts?: ArtifactStore;
+  /** Optional automatic compaction settings applied to every managed session. */
+  autoCompact?: AutoCompactOptions;
+  /** Scoped secret resolver injected into every managed session. */
+  secrets?: SecretResolver;
+  /** Automatically mount the asynchronous subagent pack on every session. Default: true. */
+  subagents?: boolean;
+  /** User-level skills directory; workspace `.albireo/skills` and `.agents/skills` are always checked safely. */
+  skillsDir?: string;
+  /** Automatically discover progressive-disclosure skills for sessions. Default: true. */
+  skills?: boolean;
+  /** Path to user-level `mcp.json` (never auto-loaded from a workspace). */
+  mcpConfigFile?: string;
+  /** Programmatic MCP server definitions to mount on each session. */
+  mcpServers?: readonly McpServerConfig[];
+  /** Called if connecting an optional pack (such as an MCP server) fails; the session still starts. */
+  onPackError?: (packId: string, error: Error) => void;
   /** Called for each failed write to the store; the conversation goes on. */
   onSaveError?: (error: Error) => void;
 }
@@ -200,14 +238,16 @@ export class SessionManager {
     await Promise.all([...this.live.values()].map((m) => m.recording?.flush()));
   }
 
-  /** Stops every session's recording and forgets them all, e.g. when the server shuts down. */
+  /** Stops every session's recording and background tasks and forgets them all, e.g. when the server shuts down. */
   async dispose(): Promise<void> {
-    for (const managed of [...this.live.values()]) {
+    const all = [...this.live.values()];
+    for (const managed of all) {
       managed.session.abort();
       managed.recording?.stop();
     }
     await this.flush();
-    for (const managed of [...this.live.values()]) this.forget(managed);
+    await Promise.allSettled(all.map((managed) => managed.session.dispose()));
+    for (const managed of all) this.forget(managed);
     clearTimeout(this.changeTimer);
     this.changeTimer = undefined;
     this.changeListeners.clear();
@@ -319,19 +359,69 @@ export class SessionManager {
     if (!this.canCreate) throw new ManagerError("unsupported", "This server runs a single session.");
   }
 
-  private async build(opts: { cwd: string; provider: string; model?: string; history?: Message[] }): Promise<Session> {
+  private async build(opts: {
+    cwd: string;
+    provider: string;
+    model?: string;
+    history?: Message[];
+    tree?: SessionTreeState;
+  }): Promise<Session> {
+    const mcpPacks: CapabilityPack[] = [];
     try {
+      const packs: CapabilityPack[] = [];
+      if (this.options.artifacts && !this.options.tools.some((t) => t.name === "read_artifact")) {
+        packs.push(createArtifactPack(this.options.artifacts));
+      }
+      if (this.options.subagents !== false && !this.options.tools.some((t) => t.name === "spawn_subagent")) {
+        packs.push(createSubagentPack());
+      }
+
+      const skills: SkillEntry[] =
+        this.options.skills !== false
+          ? await discoverSkills(defaultWorkspaceSkillRoots(opts.cwd, this.options.skillsDir))
+          : [];
+
+      const mcpConfigs: McpServerConfig[] = [];
+      if (this.options.mcpConfigFile) {
+        try {
+          mcpConfigs.push(...(await loadMcpConfig(this.options.mcpConfigFile)));
+        } catch (err) {
+          this.options.onPackError?.("mcp", err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+      if (this.options.mcpServers) mcpConfigs.push(...this.options.mcpServers);
+      const settled = await Promise.allSettled(
+        mcpConfigs.map((cfg) => createMcpPack(cfg, { secrets: this.options.secrets })),
+      );
+      for (let i = 0; i < settled.length; i++) {
+        const cfg = mcpConfigs[i] as McpServerConfig;
+        const result = settled[i] as PromiseSettledResult<CapabilityPack>;
+        if (result.status === "fulfilled") {
+          mcpPacks.push(result.value);
+        } else {
+          const err = result.reason instanceof Error ? result.reason : new Error(String(result.reason));
+          this.options.onPackError?.(`mcp:${cfg.id}`, err);
+        }
+      }
+
       return new Session({
         providers: this.options.registry,
         provider: opts.provider,
         model: opts.model,
         tools: this.options.tools,
+        packs: [...packs, ...mcpPacks],
         cwd: opts.cwd,
         autoApprove: this.options.autoApprove,
+        artifacts: this.options.artifacts,
+        autoCompact: this.options.autoCompact,
+        ...(this.options.secrets ? { secrets: this.options.secrets } : {}),
         instructions: await loadInstructions(opts.cwd),
+        ...(skills.length > 0 ? { skills } : {}),
         history: opts.history,
+        tree: opts.tree,
       });
     } catch (err) {
+      await Promise.allSettled(mcpPacks.map((p) => p.dispose?.()));
       throw new ManagerError("invalid", err instanceof Error ? err.message : "The session could not be started.");
     }
   }
@@ -368,6 +458,7 @@ export class SessionManager {
       provider: choice.provider,
       model: choice.model,
       history: loaded.messages,
+      tree: loaded.tree,
     });
     const recording = this.save()
       ? store.resume(session, loaded.meta, { onError: this.options.onSaveError })
@@ -391,6 +482,7 @@ export class SessionManager {
         }
       }),
       session.onMessage(() => this.changed()),
+      session.onHistoryEvent(() => this.changed()),
     ];
     this.stops.set(managed.id, () => {
       for (const off of offs) off();
@@ -418,6 +510,7 @@ export class SessionManager {
     }
     managed.recording?.stop();
     await managed.recording?.flush();
+    await session.dispose();
     this.forget(managed);
   }
 

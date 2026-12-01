@@ -31,3 +31,27 @@ export function abortTurn(): void {
 export function switchModel(provider: string, model: string): void {
   void run({ type: "switch", provider, ...(model ? { model } : {}) });
 }
+
+export function steerMessage(text: string): void {
+  void run({ type: "steer", text });
+}
+
+export function followUpMessage(text: string): void {
+  void run({ type: "follow_up", text });
+}
+
+export function cancelQueuedMessage(id: string): void {
+  void run({ type: "cancel_queued", id });
+}
+
+export function cancelTask(id: string): void {
+  void run({ type: "cancel_task", id });
+}
+
+export function compactSession(instructions?: string): void {
+  void run({ type: "compact", ...(instructions ? { instructions } : {}) });
+}
+
+export function clearSession(): void {
+  void run({ type: "clear" });
+}

@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { builtinTools, ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
+import { builtinTools, MemoryArtifactStore, ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
 import {
+  FileArtifactStore,
   isMessage,
   isValidId,
   newSessionId,
@@ -433,4 +434,139 @@ test("isMessage accepts what sessions produce and rejects what they can't", () =
   assert.equal(isMessage(null), false);
   assert.equal(isMessage({ role: "tool", content: [] }), false);
   assert.equal(isMessage({ role: "user", content: [{ type: "tool_call", id: 1, name: "n" }] }), false);
+  assert.equal(isMessage({ role: "user", content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] }), true);
+  assert.equal(isMessage({ role: "user", content: [{ type: "image", mimeType: "image/png", data: 123 }] }), false);
+});
+
+test("reads legacy v1 session files and continues them seamlessly", async () => {
+  const s = await sandbox();
+  try {
+    await mkdir(s.dir, { recursive: true });
+    const id = "legacy-v1-session";
+    const file = path.join(s.dir, `${id}.jsonl`);
+    const v1Lines = [
+      JSON.stringify({ type: "session", v: 1, id, createdAt: 100, cwd: s.cwd }),
+      JSON.stringify({ type: "message", at: 101, message: { role: "user", content: [text("old q")] } }),
+      JSON.stringify({
+        type: "message",
+        at: 102,
+        message: {
+          role: "assistant",
+          content: [text("old a")],
+          meta: {
+            provider: "scripted",
+            model: "m",
+            stopReason: "end_turn",
+            usage: { inputTokens: 1, outputTokens: 1 },
+            at: 102,
+          },
+        },
+      }),
+    ];
+    await writeFile(file, `${v1Lines.join("\n")}\n`);
+
+    const loaded = await s.store.load(id);
+    assert.equal(loaded.messages.length, 2);
+    assert.equal(loaded.tree?.nodes.length, 2);
+
+    const resumed = makeSession([{ text: "new a" }], { history: loaded.messages, tree: loaded.tree });
+    const rec = s.store.resume(resumed, loaded.meta);
+    await resumed.send("new q");
+    await rec.flush();
+
+    const after = await s.store.load(id);
+    assert.deepEqual(
+      after.messages.map((m) => m.content[0].text),
+      ["old q", "old a", "new q", "new a"],
+    );
+  } finally {
+    await s.done();
+  }
+});
+
+test("v2 persists compaction, clear, and branch append-only and restores full branching tree", async () => {
+  const s = await sandbox();
+  try {
+    const session = makeSession([{ text: "a1" }, { text: "a2" }, { text: "a3" }, { text: "forked a2" }]);
+    const rec = s.store.record(session, { cwd: s.cwd });
+
+    await session.send("q1");
+    const preCompactHead = session.treeState().headId;
+    await session.send("q2");
+    await session.compact({ keepRecent: 2, summarizer: () => "Compacted v2 summary" });
+    await session.send("q3");
+    await rec.flush();
+
+    const jsonlPath = path.join(s.dir, `${rec.id}.jsonl`);
+    const beforeClearLines = await lines(jsonlPath);
+    assert.ok(beforeClearLines.some((l) => JSON.parse(l).type === "compaction"));
+
+    session.clear();
+    await rec.flush();
+    const afterClear = await s.store.load(rec.id);
+    assert.equal(afterClear.messages.length, 0);
+
+    session.branch(preCompactHead);
+    await session.send("forked q2");
+    await rec.flush();
+    rec.stop();
+
+    const loaded = await s.store.load(rec.id);
+    assert.deepEqual(
+      loaded.messages.map((m) => m.content[0].text),
+      ["q1", "a1", "forked q2", "forked a2"],
+    );
+
+    const reopened = makeSession([], { history: loaded.messages, tree: loaded.tree });
+    const compactionNode = reopened.checkpoints().find((c) => c.kind === "compaction");
+    assert.ok(compactionNode, "pre-clear compaction checkpoint must remain reachable in restored tree");
+    reopened.branch(compactionNode.id);
+    assert.equal(reopened.history.length, 1);
+    assert.match(reopened.history[0].content[0].text, /Compacted v2 summary/);
+
+    const finalLines = await lines(jsonlPath);
+    assert.deepEqual(
+      finalLines.slice(0, beforeClearLines.length),
+      beforeClearLines,
+      "older lines must never be rewritten",
+    );
+  } finally {
+    await s.done();
+  }
+});
+
+test("FileArtifactStore creates dir lazily, enforces valid ids, and reads text slices safely", async () => {
+  const s = await sandbox();
+  try {
+    const artDir = path.join(s.root, "artifacts");
+    const artifacts = new FileArtifactStore(artDir);
+    await assert.rejects(readdir(artDir), { code: "ENOENT" }, "directory must be created lazily");
+
+    const meta = await artifacts.put({ data: "abcdefghij".repeat(10), mimeType: "text/plain", summary: "100 chars" });
+    assert.equal(meta.bytes, 100);
+    assert.ok((await readdir(artDir)).includes(`${meta.id}.blob`));
+
+    if (process.platform !== "win32") {
+      assert.equal((await stat(artDir)).mode & 0o777, 0o700);
+      assert.equal((await stat(path.join(artDir, `${meta.id}.blob`))).mode & 0o777, 0o600);
+    }
+
+    const slice = await artifacts.readText(meta.id, { offset: 5, limit: 15 });
+    assert.equal(slice.text, "fghijabcdefghij");
+    assert.equal(slice.totalChars, 100);
+    assert.equal(slice.truncated, true);
+
+    assert.equal(await artifacts.readText("missing_art"), undefined);
+    for (const badId of ["../secret", "CON", "a/b"]) {
+      await assert.rejects(artifacts.get(badId), (e) => e instanceof StoreError && e.code === "invalid_id");
+      await assert.rejects(artifacts.readText(badId), (e) => e instanceof StoreError && e.code === "invalid_id");
+    }
+
+    await artifacts.delete(meta.id);
+    assert.equal(await artifacts.get(meta.id), undefined);
+    // Unused import check
+    assert.ok(MemoryArtifactStore);
+  } finally {
+    await s.done();
+  }
 });

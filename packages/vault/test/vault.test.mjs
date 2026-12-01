@@ -14,6 +14,7 @@ import {
   SecretManager,
   UnconfiguredProvider,
   VaultError,
+  VaultSecretResolver,
   VaultStore,
 } from "../dist/index.js";
 
@@ -376,3 +377,62 @@ test("Windows DPAPI protector round-trips a key", { skip: process.platform !== "
     assert.equal(await protector.load(), null);
   }),
 );
+
+test("service secrets persist encrypted alongside providers and isolate per scope via VaultSecretResolver", () =>
+  withDir(async (dir) => {
+    const store = await VaultStore.open({ dir, protector: null });
+    await store.initialize(PASS);
+    await store.updateProvider("anthropic", { apiKey: KEY });
+
+    const GH_SECRET = "ghp_service_secret_0123456789abcd";
+    const SLACK_SECRET = "xoxb_slack_secret_9876543210wxyz";
+    await store.setServiceSecret("mcp:github", "token", GH_SECRET);
+    await store.setServiceSecret("mcp:slack", "bot_token", SLACK_SECRET);
+
+    // Updating or deleting provider keys must preserve service secrets.
+    await store.updateProvider("openai", { apiKey: "sk-openai-0123456789abcdef" });
+    await store.deleteProvider("openai");
+
+    const rawFile = await readFile(store.file, "utf8");
+    assert.equal(rawFile.includes(GH_SECRET), false);
+    assert.equal(rawFile.includes("mcp:github"), false);
+
+    // Reopen locked -> VaultSecretResolver rejects cleanly, never reading process.env.
+    const savedEnv = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = "ghp_env_should_not_be_used";
+    try {
+      const reopened = await VaultStore.open({ dir, protector: null });
+      const lockedResolver = new VaultSecretResolver(reopened);
+      await assert.rejects(lockedResolver.forScope("mcp:github").get("token"), isVaultError("locked"));
+
+      await reopened.unlock(PASS);
+      const resolver = new VaultSecretResolver(reopened, { allowedScopes: ["mcp:github"] });
+      const gh = resolver.forScope("mcp:github");
+      assert.equal(gh.scope, "mcp:github");
+      assert.equal(await gh.get("token"), GH_SECRET);
+      assert.deepEqual(await gh.keys(), ["token"]);
+      assert.equal(await gh.get("missing"), undefined);
+      await assert.rejects(gh.require("missing"), isVaultError("invalid"));
+
+      // Disallowed scope or cross-scope access is blocked; provider keys are unreachable.
+      assert.throws(() => resolver.forScope("mcp:slack"), isVaultError("invalid"));
+      assert.throws(() => resolver.forScope("providers"), isVaultError("invalid"));
+      assert.equal(await resolver.get("mcp:github", "apiKey"), undefined);
+
+      // SecretManager exposes masked hints only and supports delete/update.
+      const manager = new SecretManager({
+        vault: reopened,
+        registry: createVaultRegistry(reopened, {}, undefined),
+      });
+      await manager.setServiceSecret({ scope: "mcp:github", name: "extra", value: "abcd_1234_5678_9012" });
+      const st = manager.status();
+      assert.equal(st.services?.["mcp:github"]?.token.includes(GH_SECRET), false);
+      assert.match(st.services?.["mcp:github"]?.token ?? "", /••••/);
+
+      await manager.deleteServiceSecret("mcp:github", "token");
+      assert.equal(await gh.get("token"), undefined);
+    } finally {
+      if (savedEnv === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = savedEnv;
+    }
+  }));

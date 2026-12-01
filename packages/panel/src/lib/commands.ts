@@ -16,6 +16,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: "files", summary: "Browse the workspace's files" },
   { name: "context", summary: "Show token use and the loaded instructions" },
   { name: "keys", summary: "Manage API keys" },
+  { name: "compact", usage: "/compact [instructions]", summary: "Compact earlier conversation history" },
+  { name: "clear", summary: "Clear the active conversation branch" },
   { name: "help", summary: "List the commands" },
 ];
 

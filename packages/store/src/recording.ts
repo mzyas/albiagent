@@ -1,8 +1,19 @@
 import { appendFile, open } from "node:fs/promises";
 import path from "node:path";
-import type { Message, Session } from "@albireo/core";
+import type { HistoryEvent, Session } from "@albireo/core";
 import { ensurePrivateDir, writeFileAtomic } from "./files.js";
-import { encodeRecord, FORMAT_VERSION, type HeaderRecord, type SessionMeta, titleFromMessage } from "./format.js";
+import {
+  type BranchRecord,
+  type ClearRecord,
+  type CompactionRecord,
+  encodeRecord,
+  FORMAT_VERSION,
+  type HeaderRecord,
+  type MessageRecord,
+  type SessionMeta,
+  type SessionRecord,
+  titleFromMessage,
+} from "./format.js";
 
 export interface RecordingOptions {
   /** Called for each failed write. Recording keeps going; the conversation is never interrupted. */
@@ -10,10 +21,9 @@ export interface RecordingOptions {
 }
 
 /**
- * Writes a live session to disk as it happens: each message is appended to `<id>.jsonl` the moment
- * the session commits it, and `<id>.json` (title, model, counts) follows. Writes run one after
- * another in order; `flush()` waits for them. Nothing is created until the first message exists, so
- * starting and quitting leaves no empty sessions behind.
+ * Writes a live session to disk as it happens: each history event (message, compaction, clear, or
+ * branch) is appended to `<id>.jsonl` in order, and `<id>.json` follows. Nothing is created until
+ * the first message exists, so starting and quitting leaves no empty sessions behind.
  */
 export class Recording {
   readonly id: string;
@@ -27,7 +37,7 @@ export class Recording {
 
   constructor(
     private readonly dir: string,
-    session: Session,
+    private readonly session: Session,
     meta: SessionMeta,
     headerWritten: boolean,
     private readonly options: RecordingOptions = {},
@@ -36,13 +46,13 @@ export class Recording {
     this.meta = { ...meta, provider: session.providerId, model: session.model };
     this.headerWritten = headerWritten;
     this.lineStartChecked = !headerWritten;
-    this.stops.push(session.onMessage((m) => this.add(m)));
+    this.stops.push(session.onHistoryEvent((ev) => this.handleEvent(ev)));
     this.stops.push(
       session.on((e) => {
         if (e.type !== "provider_changed") return;
         this.meta.provider = e.provider;
         this.meta.model = e.model;
-        if (this.meta.messageCount > 0) this.queueMeta();
+        if (this.meta.messageCount > 0 || this.headerWritten) this.queueMeta();
       }),
     );
   }
@@ -65,24 +75,82 @@ export class Recording {
     for (const off of this.stops.splice(0)) off();
   }
 
-  private add(message: Message): void {
-    const now = Date.now();
+  private handleEvent(ev: HistoryEvent): void {
+    switch (ev.type) {
+      case "message": {
+        const record: MessageRecord = {
+          type: "message",
+          at: ev.node.at,
+          id: ev.node.id,
+          parentId: ev.node.parentId,
+          message: ev.node.message,
+        };
+        this.meta.messageCount++;
+        this.meta.updatedAt = ev.node.at;
+        if (!this.meta.title) this.meta.title = titleFromMessage(ev.node.message);
+        this.appendRecord(record);
+        this.queueMeta();
+        return;
+      }
+      case "compaction": {
+        const record: CompactionRecord = {
+          type: "compaction",
+          at: ev.node.at,
+          id: ev.node.id,
+          parentId: ev.node.parentId,
+          summary: ev.summary,
+          message: ev.node.message,
+          kept: ev.kept.map((k) => ({ id: k.id, at: k.at, message: k.message })),
+        };
+        this.meta.messageCount = 1 + ev.kept.length;
+        this.meta.updatedAt = ev.node.at;
+        this.appendRecord(record);
+        this.queueMeta();
+        return;
+      }
+      case "clear": {
+        if (!this.headerWritten && ev.parentId === null) return;
+        const record: ClearRecord = {
+          type: "clear",
+          at: ev.at,
+          id: ev.id,
+          parentId: ev.parentId,
+        };
+        this.meta.messageCount = 0;
+        this.meta.updatedAt = ev.at;
+        this.appendRecord(record);
+        this.queueMeta();
+        return;
+      }
+      case "branch": {
+        if (!this.headerWritten) return;
+        const record: BranchRecord = {
+          type: "branch",
+          at: ev.at,
+          targetId: ev.targetId,
+        };
+        this.meta.messageCount = this.session.history.length;
+        this.meta.updatedAt = ev.at;
+        this.appendRecord(record);
+        this.queueMeta();
+        return;
+      }
+    }
+  }
+
+  private appendRecord(record: Exclude<SessionRecord, HeaderRecord>): void {
     let line: string;
     try {
-      line = encodeRecord({ type: "message", at: now, message });
+      line = encodeRecord(record);
     } catch (err) {
       this.fail(err);
       return;
     }
-    this.meta.messageCount++;
-    this.meta.updatedAt = now;
-    if (!this.meta.title) this.meta.title = titleFromMessage(message);
     this.enqueue(async () => {
       await this.ensureHeader();
       await this.ensureLineStart();
       await appendFile(this.file("jsonl"), line, { mode: 0o600 });
     });
-    this.queueMeta();
   }
 
   /** Ends a line left unfinished by a crash, so the next record starts on its own line. */

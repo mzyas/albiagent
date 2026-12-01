@@ -1,6 +1,8 @@
 import { For, Show } from "solid-js";
 import { formatTokens } from "../lib/format.ts";
+import { activeModelContextWindow, formatContextUsage } from "../lib/vault.ts";
 import { formatBytes } from "../lib/workspace.ts";
+import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { openPane } from "../state/ui.ts";
 import { changes, dataOf, openFile } from "../state/workspace.ts";
@@ -9,6 +11,7 @@ import { Button } from "../ui/index.ts";
 /** What the model is working with: the workspace, the instructions it was given, and how much it has used. */
 export function ContextTab() {
   const git = () => dataOf(changes());
+  const contextWindow = () => activeModelContextWindow(vault(), chat.provider, chat.model);
   return (
     <div class="context">
       <section>
@@ -54,14 +57,39 @@ export function ContextTab() {
         </Show>
       </section>
 
+      <Show when={chat.skills.length > 0}>
+        <section>
+          <h3>Skills</h3>
+          <ul class="plain">
+            <For each={chat.skills}>
+              {(skill) => (
+                <li>
+                  <strong>{skill.name}</strong>
+                  <span class="muted"> · {skill.source}</span>
+                  <p class="muted">{skill.description}</p>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+
       <section>
         <h3>Tokens</h3>
         <Show when={chat.usage.input + chat.usage.output > 0} fallback={<p class="muted">Nothing used yet.</p>}>
           <dl class="stats">
             <dt>Last request</dt>
             <dd title="Tokens the model was sent in its latest request, cached ones included">
-              {formatTokens(chat.context)}
+              {formatContextUsage(chat.context, contextWindow())}
             </dd>
+            <Show when={contextWindow()}>
+              {(win) => (
+                <>
+                  <dt>Context window</dt>
+                  <dd>{formatTokens(win())}</dd>
+                </>
+              )}
+            </Show>
             <dt>Sent, in all</dt>
             <dd>{formatTokens(chat.usage.input)}</dd>
             <dt>Received, in all</dt>

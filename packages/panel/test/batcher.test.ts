@@ -107,3 +107,57 @@ test("dispose cancels scheduled frames and ignores subsequent pushes", () => {
   assert.equal(s.stats().cancelCount, 1);
   assert.equal(batches.length, 0);
 });
+
+test("coalesces consecutive tool_update events per id and flushes before tool_result", () => {
+  const s = fakeScheduler();
+  const batches: ServerEvent[][] = [];
+  const batcher = createEventBatcher((evs) => batches.push(evs), s.schedule);
+
+  batcher.push({ type: "tool_update", id: "t1", name: "run_command", text: "a", status: "s1", seq: 1 } as never);
+  batcher.push({ type: "tool_update", id: "t1", name: "run_command", text: "b", progress: 0.5, seq: 2 } as never);
+  batcher.push({ type: "tool_update", id: "t2", name: "grep", text: "hit", seq: 3 } as never);
+  assert.equal(batches.length, 0);
+
+  s.runFrame();
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0]?.length, 2);
+  assert.deepEqual(batches[0]?.[0], {
+    type: "tool_update",
+    id: "t1",
+    name: "run_command",
+    text: "ab",
+    status: "s1",
+    progress: 0.5,
+    seq: 1,
+  });
+
+  batcher.push({ type: "tool_update", id: "t1", name: "run_command", text: "c", seq: 4 } as never);
+  batcher.push({ type: "tool_result", id: "t1", name: "run_command", content: "abc", isError: false, seq: 5 } as never);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(
+    batches[1]?.map((e) => e.type),
+    ["tool_update", "tool_result"],
+  );
+});
+
+test("coalesces consecutive task_update events per id within a frame", () => {
+  const s = fakeScheduler();
+  const batches: ServerEvent[][] = [];
+  const batcher = createEventBatcher((evs) => batches.push(evs), s.schedule);
+
+  batcher.push({ type: "task_update", id: "bg1", progress: "step 1", text: "a", seq: 1 } as never);
+  batcher.push({ type: "task_update", id: "bg1", progress: "step 2", text: "b", seq: 2 } as never);
+  batcher.push({ type: "task_update", id: "bg2", progress: "other", seq: 3 } as never);
+  assert.equal(batches.length, 0);
+
+  s.runFrame();
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0]?.length, 2);
+  assert.deepEqual(batches[0]?.[0], {
+    type: "task_update",
+    id: "bg1",
+    progress: "step 2",
+    text: "ab",
+    seq: 1,
+  });
+});

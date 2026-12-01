@@ -457,6 +457,73 @@
     font-size: var(--al-text-xs);
     color: var(--al-fg-muted);
   }
+  .queued-tag-steer {
+    color: var(--al-accent-working);
+  }
+
+  /* ---- background task tray ---- */
+
+  .task-tray {
+    max-width: 780px;
+    margin: 0 auto var(--al-space-1);
+    padding: 4px var(--al-space-2);
+    background: var(--al-bg-surface);
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-md);
+  }
+  .task-summary {
+    font-size: var(--al-text-sm);
+    font-weight: 600;
+    color: var(--al-fg-muted);
+  }
+  .task-list {
+    list-style: none;
+    margin: var(--al-space-1) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--al-space-1);
+  }
+  .task-row {
+    padding: 6px var(--al-space-2);
+    background: var(--al-bg-sunken);
+    border-radius: var(--al-radius-md);
+  }
+  .task-head {
+    display: flex;
+    align-items: center;
+    gap: var(--al-space-2);
+    flex-wrap: wrap;
+    font-size: var(--al-text-base);
+  }
+  .task-kind,
+  .task-model {
+    font: 11.5px var(--al-font-mono);
+    color: var(--al-fg-muted);
+  }
+  .task-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .task-detail,
+  .task-output {
+    margin: 4px 0 0;
+    font: 12px var(--al-font-mono);
+    color: var(--al-fg-muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .task-error {
+    color: var(--al-status-danger);
+  }
+  .composer-actions {
+    display: flex;
+    gap: var(--al-space-1);
+    align-items: center;
+  }
 
   .composer {
     display: flex;

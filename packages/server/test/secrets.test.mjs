@@ -321,3 +321,39 @@ test("GET /secrets picks up external providers.json edits", async () => {
     await s.cleanup();
   }
 });
+
+test("POST /secrets/service and DELETE /secrets/service/:scope/:name store masked service hints without leaking plaintext", async () => {
+  const s = await setup();
+  const SERVICE_VAL = "svc_secret_value_0123456789abcdef";
+  try {
+    const saved = await request(s.base, {
+      method: "POST",
+      pathname: "/secrets/service",
+      token: s.token,
+      body: { scope: "mcp:github", name: "pat", value: SERVICE_VAL },
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.headers["cache-control"], "no-store");
+    assert.equal(saved.text.includes(SERVICE_VAL), false);
+    const view = JSON.parse(saved.text);
+    assert.match(view.services?.["mcp:github"]?.pat ?? "", /^svc••••cdef$/);
+
+    const invalid = await request(s.base, {
+      method: "POST",
+      pathname: "/secrets/service",
+      token: s.token,
+      body: { scope: "BAD SCOPE", name: "pat", value: "123456789" },
+    });
+    assert.equal(invalid.status, 400);
+
+    const removed = await request(s.base, {
+      method: "DELETE",
+      pathname: "/secrets/service/mcp%3Agithub/pat",
+      token: s.token,
+    });
+    assert.equal(removed.status, 200);
+    assert.equal(JSON.parse(removed.text).services, undefined);
+  } finally {
+    await s.cleanup();
+  }
+});

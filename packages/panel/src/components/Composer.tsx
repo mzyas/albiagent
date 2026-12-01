@@ -3,7 +3,7 @@ import { matchCommands, parseCommand } from "../lib/commands.ts";
 import { activeTrigger, applyCompletion, formatMention, type Trigger } from "../lib/composer.ts";
 import { formatTokens } from "../lib/format.ts";
 import { splitPath } from "../lib/workspace.ts";
-import { abortTurn, sendMessage } from "../state/actions.ts";
+import { abortTurn, cancelQueuedMessage, followUpMessage, sendMessage, steerMessage } from "../state/actions.ts";
 import { runSlashCommand } from "../state/commands.ts";
 import { recall, remember } from "../state/composerMemory.ts";
 import { activeId } from "../state/sessions.ts";
@@ -29,8 +29,6 @@ export function Composer() {
   let input!: HTMLTextAreaElement;
   const [text, setText] = createSignal("");
   const [caret, setCaret] = createSignal(0);
-  /** Messages typed while a turn runs; each goes out when the turn before it ends. */
-  const [queue, setQueue] = createSignal<string[]>([]);
 
   // ---- the `@file` and `/command` menu ----
   const [files, setFiles] = createSignal<string[]>([]);
@@ -56,6 +54,7 @@ export function Composer() {
     }));
   });
   const menuOpen = () => items().length > 0 && triggerKey() !== dismissed();
+  const queuedItems = createMemo(() => [...chat.queues.steer, ...chat.queues.followUp]);
 
   // File suggestions follow what is typed after the `@`; quick typing makes one request, and an
   // answer to an older query never replaces the answer to the current one.
@@ -152,7 +151,7 @@ export function Composer() {
     resize();
   }
 
-  function submit() {
+  function submit(kind: "steer" | "follow_up" = "steer") {
     const value = text().trim();
     if (!value) return;
     clear();
@@ -162,36 +161,25 @@ export function Composer() {
       return;
     }
     setStickToBottom(true);
-    if (chat.status === "running" || queue().length > 0) setQueue((q) => [...q, value]);
-    else void sendMessage(value);
+    if (chat.status === "running") {
+      if (kind === "follow_up") followUpMessage(value);
+      else steerMessage(value);
+    } else {
+      void sendMessage(value);
+    }
   }
 
-  // Each session keeps its own half-written message and its own queue.
+  // Each session keeps its own half-written draft; active queues live in the kernel.
   createEffect(
     on(activeId, (id, previous) => {
-      if (previous) remember(previous, { text: text(), queue: queue() });
+      if (previous) remember(previous, { text: text() });
       const saved = recall(id);
       setText(saved.text);
       input.value = saved.text;
       setCaret(saved.text.length);
-      setQueue(saved.queue);
       // Not on the first run: the box may have no width yet, and would measure itself far too tall.
       if (previous !== undefined) resize();
     }),
-  );
-
-  // Queued messages go out when their session is shown, has been heard from, and is idle: a session
-  // that has not said whether it is running yet (just switched to) must not be sent to blind.
-  createEffect(
-    on(
-      () => [chat.ready, chat.status] as const,
-      ([ready, status]) => {
-        const [next, ...rest] = queue();
-        if (!ready || status !== "idle" || next === undefined) return;
-        setQueue(rest);
-        void sendMessage(next);
-      },
-    ),
   );
 
   const stopping = () => chat.status === "running" && text().trim() === "";
@@ -218,23 +206,21 @@ export function Composer() {
     const composing = e.isComposing || e.keyCode === 229;
     if (e.key !== "Enter" || e.shiftKey || composing) return;
     e.preventDefault();
-    if (!stopping()) submit();
+    if (!stopping()) submit(e.altKey ? "follow_up" : "steer");
   }
 
   return (
     <div class="composer-wrap">
-      <Show when={queue().length > 0}>
+      <Show when={queuedItems().length > 0}>
         <ul class="queue" aria-label="Queued messages">
-          <For each={queue()}>
-            {(q, i) => (
+          <For each={queuedItems()}>
+            {(q) => (
               <li>
-                <span class="queued-text">{q}</span>
-                <span class="queued-tag">queued</span>
-                <Button
-                  variant="ghost"
-                  aria-label="Remove queued message"
-                  onClick={() => setQueue((all) => all.filter((_, j) => j !== i()))}
-                >
+                <span class="queued-text">{q.text}</span>
+                <span class={q.kind === "steer" ? "queued-tag queued-tag-steer" : "queued-tag"}>
+                  {q.kind === "steer" ? "steer" : "follow-up"}
+                </span>
+                <Button variant="ghost" aria-label="Remove queued message" onClick={() => cancelQueuedMessage(q.id)}>
                   ×
                 </Button>
               </li>
@@ -266,7 +252,7 @@ export function Composer() {
           onSubmit={(e) => {
             e.preventDefault();
             if (stopping()) abortTurn();
-            else submit();
+            else submit("steer");
           }}
         >
           <textarea
@@ -278,7 +264,9 @@ export function Composer() {
             aria-autocomplete="list"
             aria-activedescendant={menuOpen() ? `composer-opt-${selected()}` : undefined}
             placeholder={
-              chat.status === "running" ? "Albireo is working — type to queue a message" : "Message Albireo…"
+              chat.status === "running"
+                ? "Albireo is working — Enter to steer · Alt+Enter to queue"
+                : "Message Albireo…"
             }
             aria-label="Message"
             value={text()}
@@ -291,17 +279,35 @@ export function Composer() {
             onClick={(e) => setCaret(e.currentTarget.selectionStart)}
             onKeyDown={onKeyDown}
           />
-          <Button
-            type="submit"
-            variant={stopping() ? "stop" : "primary"}
-            disabled={!stopping() && (text().trim() === "" || !chat.connected)}
+          <Show
+            when={!stopping() && chat.status === "running"}
+            fallback={
+              <Button
+                type="submit"
+                variant={stopping() ? "stop" : "primary"}
+                disabled={!stopping() && (text().trim() === "" || !chat.connected)}
+              >
+                {stopping() ? "Stop" : "Send"}
+              </Button>
+            }
           >
-            {stopping() ? "Stop" : chat.status === "running" ? "Queue" : "Send"}
-          </Button>
+            <div class="composer-actions">
+              <Button type="button" variant="ghost" disabled={!chat.connected} onClick={() => submit("follow_up")}>
+                Queue
+              </Button>
+              <Button type="submit" variant="primary" disabled={!chat.connected}>
+                Steer
+              </Button>
+            </div>
+          </Show>
         </form>
       </div>
       <p class="footnote">
-        <span>Enter to send · Shift+Enter for a new line · @ for files · / for commands</span>
+        <span>
+          {chat.status === "running"
+            ? "Enter to steer · Alt+Enter to queue · Shift+Enter for a new line"
+            : "Enter to send · Shift+Enter for a new line · @ for files · / for commands"}
+        </span>
         <Show when={usage().input + usage().output > 0}>
           <span title="Tokens used in this conversation">
             ↑ {formatTokens(usage().input)} ↓ {formatTokens(usage().output)}

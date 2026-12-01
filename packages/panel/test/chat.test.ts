@@ -234,3 +234,167 @@ test("lastUserText finds the most recent user message", () => {
   ]);
   assert.equal(lastUserText(s.items), "second");
 });
+
+test("tool_update accumulates into live tool state and clears when tool_result arrives", () => {
+  const s = feed([
+    { type: "tool_call", id: "c1", name: "run_command", input: { command: "echo hi" }, risk: "exec" },
+    { type: "tool_update", id: "c1", name: "run_command", text: "line 1\n", status: "running", progress: 0.5 },
+    { type: "tool_update", id: "c1", name: "run_command", text: "line 2\n", progress: 1 },
+  ] as never);
+  const block = s.items[0];
+  assert.ok(block?.kind === "tools");
+  assert.deepEqual(block.calls[0]?.live, { text: "line 1\nline 2\n", status: "running", progress: 1 });
+
+  feed([{ type: "tool_result", id: "c1", name: "run_command", content: "exit 0", isError: false }], s);
+  assert.equal(block.calls[0]?.live, undefined);
+  assert.deepEqual(block.calls[0]?.result, { content: "exit 0", isError: false });
+});
+
+test("snapshot restores liveTools and queues, and queue_changed preserves streaming assistant bubble", () => {
+  const s = feed([
+    {
+      type: "snapshot",
+      log: [
+        { type: "user", text: "run", seq: 1 },
+        { type: "tool_call", id: "t1", name: "run_command", input: {}, risk: "exec", seq: 2 },
+      ],
+      live: { text: "still ", reasoning: "" },
+      liveTools: [{ id: "t1", name: "run_command", text: "partial", status: "step 1", progress: 0.4 }],
+      queues: {
+        steer: [{ id: "q1", kind: "steer", text: "stop that", at: 1 }],
+        followUp: [{ id: "q2", kind: "follow_up", text: "next task", at: 2 }],
+      },
+      pending: [],
+      status: "running",
+      provider: "p",
+      model: "m",
+      providers: ["p"],
+    },
+  ] as never);
+
+  const block = s.items[1];
+  assert.ok(block?.kind === "tools");
+  assert.deepEqual(block.calls[0]?.live, { text: "partial", status: "step 1", progress: 0.4 });
+  assert.equal(s.queues.steer[0]?.text, "stop that");
+  assert.equal(s.queues.followUp[0]?.text, "next task");
+
+  feed(
+    [
+      {
+        type: "queue_changed",
+        steer: [{ id: "q1", kind: "steer", text: "stop that", at: 1 }],
+        followUp: [],
+      },
+      { type: "text_delta", text: "working" },
+    ] as never,
+    s,
+  );
+
+  const last = s.items.at(-1);
+  assert.equal(last?.kind, "assistant");
+  assert.equal(last?.kind === "assistant" && last.text, "still working");
+  assert.equal(last?.kind === "assistant" && last.live, true);
+  assert.equal(s.queues.followUp.length, 0);
+});
+
+test("history_reset replaces chat items and resets usage and context from snapshot", () => {
+  const s = feed([
+    { type: "user", text: "old question" },
+    {
+      type: "assistant_end",
+      text: "old answer",
+      usage: { inputTokens: 500, outputTokens: 20 },
+      provider: "p",
+      model: "m",
+    },
+  ]);
+  assert.equal(s.context, 500);
+  assert.equal(s.usage.input, 500);
+
+  feed(
+    [
+      {
+        type: "history_reset",
+        reason: "compacted",
+        snapshot: {
+          log: [{ type: "notice", text: "Compacted 2 earlier message(s).", seq: 3 }],
+          live: null,
+          pending: [],
+          status: "idle",
+          provider: "p",
+          model: "m",
+          providers: ["p"],
+          cwd: "",
+          instructions: [],
+          canRetry: false,
+        },
+      },
+    ] as never,
+    s,
+  );
+
+  assert.deepEqual(s.items, [{ kind: "notice", text: "Compacted 2 earlier message(s)." }]);
+  assert.equal(s.context, 0);
+  assert.equal(s.usage.input, 0);
+  assert.equal(s.canRetry, false);
+});
+
+test("task_start, task_update, task_end, and snapshot.tasks track background tasks without cutting off streaming replies", () => {
+  const s = feed([
+    { type: "text_delta", text: "Streaming reply " },
+    {
+      type: "task_start",
+      task: { id: "bg1", kind: "subagent", label: "audit", status: "running", startedAt: 1, model: "m-fast" },
+    },
+    { type: "task_update", id: "bg1", progress: "reading files" },
+    { type: "text_delta", text: "continues" },
+  ] as never);
+
+  const last = s.items.at(-1);
+  assert.equal(last?.kind, "assistant");
+  assert.equal(last?.kind === "assistant" && last.text, "Streaming reply continues");
+  assert.equal(last?.kind === "assistant" && last.live, true);
+  assert.equal(s.tasks.length, 1);
+  assert.equal(s.tasks[0]?.progress, "reading files");
+
+  feed(
+    [
+      {
+        type: "task_end",
+        task: {
+          id: "bg1",
+          kind: "subagent",
+          label: "audit",
+          status: "completed",
+          startedAt: 1,
+          endedAt: 5,
+          output: "done",
+        },
+      },
+    ] as never,
+    s,
+  );
+  assert.equal(s.tasks[0]?.status, "completed");
+  assert.equal(s.tasks[0]?.output, "done");
+
+  feed(
+    [
+      {
+        type: "snapshot",
+        log: [],
+        live: null,
+        pending: [],
+        tasks: [{ id: "bg2", kind: "background", label: "sync", status: "running", startedAt: 10 }],
+        skills: [{ name: "audit", description: "Audit code", source: "workspace", bytes: 42 }],
+        status: "running",
+        provider: "p",
+        model: "m",
+        providers: ["p"],
+      },
+    ] as never,
+    s,
+  );
+  assert.equal(s.tasks.length, 1);
+  assert.equal(s.tasks[0]?.id, "bg2");
+  assert.deepEqual(s.skills, [{ name: "audit", description: "Audit code", source: "workspace", bytes: 42 }]);
+});

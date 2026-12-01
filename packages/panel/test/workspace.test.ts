@@ -140,6 +140,11 @@ test("parseCommand only knows the commands it has; anything else is an ordinary 
   assert.deepEqual(parseCommand("/retry"), { name: "retry", args: [] });
   assert.deepEqual(parseCommand("  /RETRY  "), { name: "retry", args: [] });
   assert.deepEqual(parseCommand("/model openai gpt-x"), { name: "model", args: ["openai", "gpt-x"] });
+  assert.deepEqual(parseCommand("/compact keep auth choices"), {
+    name: "compact",
+    args: ["keep", "auth", "choices"],
+  });
+  assert.deepEqual(parseCommand("/clear"), { name: "clear", args: [] });
   assert.equal(parseCommand("/usr/bin/env is missing"), null);
   assert.equal(parseCommand("/nosuchcommand"), null);
   assert.equal(parseCommand("please /retry"), null);
@@ -151,7 +156,7 @@ test("matchCommands lists prefix matches before the others", () => {
   assert.equal(matchCommands("")?.length, COMMANDS.length);
   assert.deepEqual(
     matchCommands("c").map((c) => c.name),
-    ["changes", "context"],
+    ["changes", "context", "compact", "clear"],
   );
   assert.ok(
     matchCommands("e")

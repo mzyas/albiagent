@@ -6,10 +6,14 @@ import {
   ANTHROPIC_DEFAULT_MODEL,
   ANTHROPIC_MESSAGES_API,
   type AnthropicCompat,
+  GOOGLE_GENERATIVE_AI_API,
+  type GoogleCompat,
   OPENAI_COMPLETIONS_API,
   OPENAI_DEFAULT_BASE_URL,
   OPENAI_DEFAULT_MODEL,
+  OPENAI_RESPONSES_API,
   type OpenAICompletionsCompat,
+  type OpenAIResponsesCompat,
   type ProviderAuthMode,
   type ProviderHeaders,
   type WireApi,
@@ -29,12 +33,14 @@ export const PROVIDERS_FILE = "providers.json";
 /** How long a missing `providers.json` gets to reappear before it counts as deleted. */
 const MISSING_FILE_RECHECK_MS = 150;
 
-export type ProviderCompat = AnthropicCompat | OpenAICompletionsCompat;
+export type ProviderCompat = AnthropicCompat | OpenAICompletionsCompat | OpenAIResponsesCompat | GoogleCompat;
 
 export interface ProviderModelConfig {
   id: string;
   name?: string;
   maxTokens?: number;
+  /** Maximum context window size (tokens), used by panels and context heuristics. */
+  contextWindow?: number;
   headers?: ProviderHeaders;
   compat?: ProviderCompat;
 }
@@ -109,6 +115,18 @@ export const DEFAULT_OPENAI_COMPAT: Required<OpenAICompletionsCompat> = {
   requiresNonNullAssistantContent: false,
 };
 
+export const DEFAULT_OPENAI_RESPONSES_COMPAT: Required<
+  Pick<OpenAIResponsesCompat, "store" | "includeEncryptedReasoning">
+> = {
+  store: false,
+  includeEncryptedReasoning: false,
+};
+
+export const DEFAULT_GOOGLE_COMPAT: Required<Pick<GoogleCompat, "schemaField" | "includeThoughts">> = {
+  schemaField: "parametersJsonSchema",
+  includeThoughts: true,
+};
+
 const BUILTIN_DEFAULTS: Record<BuiltinProviderId, ResolvedProviderDefinition> = {
   anthropic: {
     id: "anthropic",
@@ -134,7 +152,12 @@ const BUILTIN_DEFAULTS: Record<BuiltinProviderId, ResolvedProviderDefinition> = 
   },
 };
 
-const VALID_WIRE_APIS = new Set<string>([ANTHROPIC_MESSAGES_API, OPENAI_COMPLETIONS_API]);
+const VALID_WIRE_APIS = new Set<string>([
+  ANTHROPIC_MESSAGES_API,
+  OPENAI_COMPLETIONS_API,
+  OPENAI_RESPONSES_API,
+  GOOGLE_GENERATIVE_AI_API,
+]);
 const VALID_AUTH_MODES = new Set<string>(["api-key", "bearer", "none"]);
 const ALLOWED_PROVIDER_KEYS = new Set([
   "name",
@@ -146,7 +169,7 @@ const ALLOWED_PROVIDER_KEYS = new Set([
   "compat",
   "models",
 ]);
-const ALLOWED_MODEL_KEYS = new Set(["id", "name", "maxTokens", "headers", "compat"]);
+const ALLOWED_MODEL_KEYS = new Set(["id", "name", "maxTokens", "contextWindow", "headers", "compat"]);
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -586,13 +609,25 @@ function resolveDefinitions(entries: Record<string, ProviderConfigEntry>): Resol
   return out;
 }
 
+function defaultCompatFor(api: WireApi): ProviderCompat {
+  switch (api) {
+    case ANTHROPIC_MESSAGES_API:
+      return CUSTOM_ANTHROPIC_COMPAT;
+    case OPENAI_RESPONSES_API:
+      return DEFAULT_OPENAI_RESPONSES_COMPAT;
+    case GOOGLE_GENERATIVE_AI_API:
+      return DEFAULT_GOOGLE_COMPAT;
+    case OPENAI_COMPLETIONS_API:
+      return DEFAULT_OPENAI_COMPAT;
+  }
+}
+
 function resolveOne(id: ProviderId, entry?: ProviderConfigEntry): ResolvedProviderDefinition {
   if (isBuiltinProviderId(id)) {
     const base = BUILTIN_DEFAULTS[id];
     if (!entry) return structuredClone(base);
     const api = entry.api ?? base.api;
-    const baseCompat =
-      api === base.api ? base.compat : api === ANTHROPIC_MESSAGES_API ? CUSTOM_ANTHROPIC_COMPAT : DEFAULT_OPENAI_COMPAT;
+    const baseCompat = api === base.api ? base.compat : defaultCompatFor(api);
     const models = entry.models ? structuredClone(entry.models) : [];
     const defaultModel = entry.defaultModel ?? base.defaultModel;
     return {
@@ -616,7 +651,7 @@ function resolveOne(id: ProviderId, entry?: ProviderConfigEntry): ResolvedProvid
   if (!defaultModel) {
     throw new VaultError("invalid", `Custom provider "${id}" has no defaultModel.`);
   }
-  const baseCompat = entry.api === ANTHROPIC_MESSAGES_API ? CUSTOM_ANTHROPIC_COMPAT : DEFAULT_OPENAI_COMPAT;
+  const baseCompat = defaultCompatFor(entry.api);
   return {
     id,
     name: entry.name ?? id,
@@ -698,6 +733,67 @@ function validateCompat(v: unknown, api: WireApi, label: string): ProviderCompat
     return out;
   }
 
+  if (api === OPENAI_RESPONSES_API) {
+    const out: OpenAIResponsesCompat = {};
+    for (const [key, val] of Object.entries(v)) {
+      if (key === "reasoningEffort") {
+        if (
+          val !== "none" &&
+          val !== "minimal" &&
+          val !== "low" &&
+          val !== "medium" &&
+          val !== "high" &&
+          val !== "xhigh"
+        ) {
+          throw new VaultError(
+            "invalid",
+            `${label}.reasoningEffort must be one of: none, minimal, low, medium, high, xhigh.`,
+          );
+        }
+        out.reasoningEffort = val;
+      } else if (key === "reasoningSummary") {
+        if (val !== "auto" && val !== "concise" && val !== "detailed") {
+          throw new VaultError("invalid", `${label}.reasoningSummary must be "auto", "concise", or "detailed".`);
+        }
+        out.reasoningSummary = val;
+      } else if (key === "store" || key === "includeEncryptedReasoning") {
+        if (typeof val !== "boolean") throw new VaultError("invalid", `${label}.${key} must be a boolean.`);
+        out[key] = val;
+      } else {
+        throw new VaultError("invalid", `Unknown OpenAI Responses compat field "${key}" in ${label}.`);
+      }
+    }
+    return out;
+  }
+
+  if (api === GOOGLE_GENERATIVE_AI_API) {
+    const out: GoogleCompat = {};
+    for (const [key, val] of Object.entries(v)) {
+      if (key === "schemaField") {
+        if (val !== "parametersJsonSchema" && val !== "parameters") {
+          throw new VaultError("invalid", `${label}.schemaField must be "parametersJsonSchema" or "parameters".`);
+        }
+        out.schemaField = val;
+      } else if (key === "includeThoughts") {
+        if (typeof val !== "boolean") throw new VaultError("invalid", `${label}.includeThoughts must be a boolean.`);
+        out.includeThoughts = val;
+      } else if (key === "thinkingBudget") {
+        if (typeof val !== "number" || !Number.isInteger(val) || val < 0 || val > 1_000_000) {
+          throw new VaultError("invalid", `${label}.thinkingBudget must be a non-negative integer.`);
+        }
+        out.thinkingBudget = val;
+      } else if (key === "thinkingLevel") {
+        if (val !== "minimal" && val !== "low" && val !== "medium" && val !== "high") {
+          throw new VaultError("invalid", `${label}.thinkingLevel must be one of: minimal, low, medium, high.`);
+        }
+        out.thinkingLevel = val;
+      } else {
+        throw new VaultError("invalid", `Unknown Google compat field "${key}" in ${label}.`);
+      }
+    }
+    return out;
+  }
+
   const out: OpenAICompletionsCompat = {};
   for (const [key, val] of Object.entries(v)) {
     if (key === "maxTokensField") {
@@ -753,6 +849,17 @@ function validateModels(v: unknown, api: WireApi, label: string): ProviderModelC
         throw new VaultError("invalid", `${itemLabel}.maxTokens must be a positive integer.`);
       }
       clean.maxTokens = item.maxTokens;
+    }
+    if (item.contextWindow !== undefined) {
+      if (
+        typeof item.contextWindow !== "number" ||
+        !Number.isInteger(item.contextWindow) ||
+        item.contextWindow <= 0 ||
+        item.contextWindow > 10_000_000
+      ) {
+        throw new VaultError("invalid", `${itemLabel}.contextWindow must be a positive integer.`);
+      }
+      clean.contextWindow = item.contextWindow;
     }
     if (item.headers !== undefined) {
       clean.headers = validateHeaders(item.headers, `${itemLabel}.headers`);

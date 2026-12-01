@@ -1,13 +1,21 @@
 import { stat } from "node:fs/promises";
 import { builtinTools, type ProviderRegistry, type Risk } from "@albireo/core";
-import { defaultSessionsDir, SessionManager, startPanelServer } from "@albireo/server";
-import { SessionStore } from "@albireo/store";
+import {
+  defaultArtifactsDir,
+  defaultMcpConfigFile,
+  defaultSessionsDir,
+  defaultSkillsDir,
+  SessionManager,
+  startPanelServer,
+} from "@albireo/server";
+import { FileArtifactStore, SessionStore } from "@albireo/store";
 import {
   createVaultRegistry,
   defaultVaultDir,
   type KeyProtector,
   ProviderConfigStore,
   SecretManager,
+  VaultSecretResolver,
   VaultStore,
 } from "@albireo/vault";
 
@@ -116,6 +124,10 @@ export async function startKernel(stores: Stores, opts: KernelOptions): Promise<
     tools: builtinTools,
     autoApprove: opts.autoApprove ?? ["read"],
     store: stores.store,
+    artifacts: new FileArtifactStore(defaultArtifactsDir(stores.dir)),
+    skillsDir: defaultSkillsDir(stores.dir),
+    mcpConfigFile: defaultMcpConfigFile(stores.dir),
+    secrets: new VaultSecretResolver(stores.vault),
     provider: opts.provider ?? DEFAULT_PROVIDER,
     cwd: opts.cwd,
     onSaveError: (err) => {

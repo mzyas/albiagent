@@ -19,6 +19,17 @@ const PHASE_LABEL: Record<Phase, string> = {
   failed: "failed",
 };
 
+function phaseLabel(call: ToolCall, phase: Phase): string {
+  if (phase !== "running" || !call.live) return PHASE_LABEL[phase];
+  const parts: string[] = [];
+  if (call.live.status) parts.push(call.live.status);
+  if (call.live.progress !== undefined) {
+    const pct = call.live.progress <= 1 ? Math.round(call.live.progress * 100) : Math.round(call.live.progress);
+    parts.push(`${pct}%`);
+  }
+  return parts.length > 0 ? `running · ${parts.join(" · ")}` : PHASE_LABEL.running;
+}
+
 function ToolRow(props: { call: ToolCall }) {
   const phase = () => phaseOf(props.call);
   return (
@@ -32,12 +43,22 @@ function ToolRow(props: { call: ToolCall }) {
         <>
           <span class="tool-name">{props.call.name}</span>
           <span class="tool-arg">{toolSummary(props.call.input)}</span>
-          <span class="tool-phase">{PHASE_LABEL[phase()]}</span>
+          <span class="tool-phase">{phaseLabel(props.call, phase())}</span>
         </>
       }
     >
       <div class="label">Input</div>
       <pre>{toJson(props.call.input)}</pre>
+      <Show
+        when={!props.call.result && (props.call.live?.text || props.call.live?.status) ? props.call.live : undefined}
+      >
+        {(live) => (
+          <>
+            <div class="label">Live output</div>
+            <pre>{live().text || live().status}</pre>
+          </>
+        )}
+      </Show>
       <Show when={props.call.result}>
         {(r) => (
           <>

@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import { normalizeHistory } from "../history.js";
+import { parseToolArgs } from "../internal.js";
 import type {
   ContentPart,
   Message,
@@ -11,6 +12,7 @@ import type {
   TurnRequest,
   TurnResult,
 } from "../types.js";
+import { extractToolResultImages, type ValidatedImage, validateImagePart } from "./media.js";
 
 type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
 type ChatStreamParams = OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming;
@@ -134,7 +136,7 @@ export class OpenAIProvider implements Provider {
     const content: ContentPart[] = [];
     if (text) content.push({ type: "text", text });
     for (const c of calls.filter(Boolean)) {
-      content.push({ type: "tool_call", id: c.id, name: c.name, input: parseArgs(c.args) });
+      content.push({ type: "tool_call", id: c.id, name: c.name, input: parseToolArgs(c.args) });
     }
 
     return {
@@ -174,16 +176,6 @@ export function buildOpenAIParams(
         : { max_completion_tokens: maxTokens }
       : {}),
   };
-}
-
-/** Unparseable arguments become a marker object that fails schema validation downstream. */
-function parseArgs(raw: string): unknown {
-  if (!raw.trim()) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return { __invalid_json: raw };
-  }
 }
 
 function mapFinish(reason: string | null): StopReason {
@@ -234,12 +226,38 @@ export function toOpenAIMessages(
         ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
       });
     } else {
-      const text = m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("");
+      const textParts: string[] = [];
+      const images: ValidatedImage[] = [];
+      const userNotes: string[] = [];
       // tool results must directly follow the assistant tool_calls message
       for (const p of m.content) {
-        if (p.type === "tool_result") out.push({ role: "tool", tool_call_id: p.callId, content: p.content });
+        if (p.type === "tool_result") {
+          const extracted = extractToolResultImages(p.parts);
+          const content =
+            extracted.rejectedNotes.length > 0
+              ? [p.content, ...extracted.rejectedNotes].filter(Boolean).join("\n")
+              : p.content;
+          out.push({ role: "tool", tool_call_id: p.callId, content });
+          images.push(...extracted.images);
+        } else if (p.type === "text") {
+          textParts.push(p.text);
+        } else if (p.type === "image") {
+          const checked = validateImagePart(p);
+          if (checked.ok) images.push(checked.image);
+          else userNotes.push(`[omitted image: ${checked.reason}]`);
+        }
       }
-      if (text) out.push({ role: "user", content: text });
+      const combinedText = [textParts.join(""), ...userNotes].filter(Boolean).join("\n");
+      if (images.length > 0) {
+        const userContent: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [];
+        if (combinedText) userContent.push({ type: "text", text: combinedText });
+        for (const img of images) {
+          userContent.push({ type: "image_url", image_url: { url: `data:${img.mimeType};base64,${img.data}` } });
+        }
+        out.push({ role: "user", content: userContent });
+      } else if (combinedText) {
+        out.push({ role: "user", content: combinedText });
+      }
     }
   }
   return out;

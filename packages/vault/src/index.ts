@@ -8,6 +8,7 @@ export {
   SecretManager,
   type SecretManagerOptions,
   type SecretsStatus,
+  type ServiceSecretUpdate,
 } from "./manager.js";
 export {
   DpapiProtector,
@@ -20,7 +21,9 @@ export {
 export {
   CUSTOM_ANTHROPIC_COMPAT,
   DEFAULT_ANTHROPIC_COMPAT,
+  DEFAULT_GOOGLE_COMPAT,
   DEFAULT_OPENAI_COMPAT,
+  DEFAULT_OPENAI_RESPONSES_COMPAT,
   defaultProviderDefinitions,
   PROVIDERS_FILE,
   type ProviderCompat,
@@ -46,17 +49,21 @@ export {
   registerVaultProviders,
   UnconfiguredProvider,
 } from "./registry.js";
+export { VaultSecretResolver, type VaultSecretResolverOptions } from "./resolver.js";
 export {
   BUILTIN_PROVIDER_IDS,
   type BuiltinProviderId,
   isBuiltinProviderId,
   isProviderId,
   isValidProviderId,
+  isValidServiceScope,
+  isValidServiceSecretName,
   MIN_PASSPHRASE,
   PROVIDER_IDS,
   type ProviderId,
   type ProviderPatch,
   type ProviderSecret,
+  type ServiceSecrets,
   VAULT_FILE,
   type VaultSecrets,
   type VaultState,

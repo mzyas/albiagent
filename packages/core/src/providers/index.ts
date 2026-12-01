@@ -1,5 +1,6 @@
 import type { Provider } from "../types.js";
 import { AnthropicProvider } from "./anthropic.js";
+import { GoogleProvider } from "./google.js";
 import { OpenAIProvider } from "./openai.js";
 
 export {
@@ -15,6 +16,29 @@ export {
   toAnthropicMessages,
 } from "./anthropic.js";
 export {
+  type BuildGoogleParamsOptions,
+  buildGoogleParams,
+  buildGoogleStreamURL,
+  GOOGLE_DEFAULT_BASE_URL,
+  GOOGLE_DEFAULT_MODEL,
+  GOOGLE_GENERATIVE_AI_API,
+  type GoogleCompat,
+  type GoogleContent,
+  type GoogleModelOverride,
+  type GoogleOptions,
+  GoogleProvider,
+  type GoogleWirePart,
+  toGoogleContents,
+} from "./google.js";
+export {
+  ALLOWED_IMAGE_MIME_TYPES,
+  type AllowedImageMimeType,
+  extractToolResultImages,
+  MAX_IMAGE_BYTES,
+  type ValidatedImage,
+  validateImagePart,
+} from "./media.js";
+export {
   type BuildOpenAIParamsOptions,
   buildOpenAIParams,
   OPENAI_COMPLETIONS_API,
@@ -27,6 +51,18 @@ export {
   type ToOpenAIMessagesOptions,
   toOpenAIMessages,
 } from "./openai.js";
+export {
+  type BuildOpenAIResponsesParamsOptions,
+  buildOpenAIResponsesParams,
+  OPENAI_RESPONSES_API,
+  OPENAI_RESPONSES_DEFAULT_BASE_URL,
+  OPENAI_RESPONSES_DEFAULT_MODEL,
+  type OpenAIResponsesCompat,
+  type OpenAIResponsesModelOverride,
+  type OpenAIResponsesOptions,
+  OpenAIResponsesProvider,
+  toOpenAIResponsesInput,
+} from "./openai-responses.js";
 export { ScriptedProvider, type ScriptStep } from "./scripted.js";
 
 /** Lazily constructs providers so a missing key for one vendor doesn't block the other. */
@@ -77,6 +113,15 @@ export function defaultRegistry(env: NodeJS.ProcessEnv = process.env): ProviderR
         apiKey: env.OPENAI_API_KEY,
         baseURL: env.OPENAI_BASE_URL,
         model: env.ALBIREO_OPENAI_MODEL,
+      });
+    })
+    .register("google", () => {
+      const apiKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY;
+      if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
+      return new GoogleProvider({
+        apiKey,
+        baseURL: env.GOOGLE_GEMINI_BASE_URL,
+        model: env.ALBIREO_GOOGLE_MODEL,
       });
     });
 }

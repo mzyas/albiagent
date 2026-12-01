@@ -1,4 +1,5 @@
 import type { ProviderSecretView, SecretsStatus } from "../protocol.ts";
+import { formatTokens } from "./format.ts";
 
 export function describeVault(s: SecretsStatus): string {
   if (s.error) return s.error;
@@ -65,13 +66,33 @@ export function modelSuggestions(view: ProviderSecretView | undefined): string[]
 export interface CustomProviderInput {
   id: string;
   name: string;
-  api: "openai-completions" | "anthropic-messages";
+  api: "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai";
   auth: "api-key" | "bearer" | "none";
   baseURL: string;
   defaultModel: string;
   extraModels: string;
+  contextWindow?: string;
   openai: { maxTokensField: string; usageInStreaming: boolean; nonNullContent: boolean; developerRole: boolean };
   anthropic: { thinkingMode: string; eagerToolInput: boolean; fallbacks: boolean };
+  responses?: { store: boolean; includeEncryptedReasoning: boolean; reasoningEffort: string };
+  google?: { includeThoughts: boolean; thinkingLevel: string };
+}
+
+/** Looks up the configured `contextWindow` for `modelId` on `providerId`, if declared. */
+export function activeModelContextWindow(
+  status: SecretsStatus | null | undefined,
+  providerId: string,
+  modelId: string,
+): number | undefined {
+  if (!status || !providerId || !modelId) return undefined;
+  return status.providers[providerId]?.models.find((m) => m.id === modelId)?.contextWindow;
+}
+
+/** Formats token usage, adding window limit and percentage when `contextWindow` is known. */
+export function formatContextUsage(contextTokens: number, contextWindow: number | undefined): string {
+  if (!contextWindow || contextWindow <= 0) return formatTokens(contextTokens);
+  const pct = Math.min(999, Math.round((contextTokens / contextWindow) * 100));
+  return `${formatTokens(contextTokens)} / ${formatTokens(contextWindow)} (${pct}%)`;
 }
 
 /** Body of `POST /providers`. The key is not part of it: it goes to `/secrets/provider` afterwards. */
@@ -84,19 +105,42 @@ export function buildCustomProviderPayload(f: CustomProviderInput): Record<strin
     .map((m) => m.trim())
     .filter(Boolean);
   const modelIds = [...new Set([defaultModel, ...extra].filter(Boolean))];
-  const compat =
-    f.api === "anthropic-messages"
-      ? {
-          thinkingMode: f.anthropic.thinkingMode,
-          supportsEagerToolInputStreaming: f.anthropic.eagerToolInput,
-          supportsFallbacks: f.anthropic.fallbacks,
-        }
-      : {
-          maxTokensField: f.openai.maxTokensField,
-          supportsUsageInStreaming: f.openai.usageInStreaming,
-          requiresNonNullAssistantContent: f.openai.nonNullContent,
-          supportsDeveloperRole: f.openai.developerRole,
-        };
+  const cwRaw = f.contextWindow?.trim() ?? "";
+  const cwNum = cwRaw ? Number(cwRaw) : undefined;
+  const contextWindow = cwNum !== undefined && Number.isInteger(cwNum) && cwNum > 0 ? cwNum : undefined;
+
+  let compat: Record<string, unknown>;
+  switch (f.api) {
+    case "anthropic-messages":
+      compat = {
+        thinkingMode: f.anthropic.thinkingMode,
+        supportsEagerToolInputStreaming: f.anthropic.eagerToolInput,
+        supportsFallbacks: f.anthropic.fallbacks,
+      };
+      break;
+    case "openai-responses":
+      compat = {
+        store: f.responses?.store ?? false,
+        includeEncryptedReasoning: f.responses?.includeEncryptedReasoning ?? false,
+        ...(f.responses?.reasoningEffort ? { reasoningEffort: f.responses.reasoningEffort } : {}),
+      };
+      break;
+    case "google-generative-ai":
+      compat = {
+        includeThoughts: f.google?.includeThoughts ?? true,
+        ...(f.google?.thinkingLevel ? { thinkingLevel: f.google.thinkingLevel } : {}),
+      };
+      break;
+    case "openai-completions":
+      compat = {
+        maxTokensField: f.openai.maxTokensField,
+        supportsUsageInStreaming: f.openai.usageInStreaming,
+        requiresNonNullAssistantContent: f.openai.nonNullContent,
+        supportsDeveloperRole: f.openai.developerRole,
+      };
+      break;
+  }
+
   return {
     id,
     ...(name ? { name } : {}),
@@ -104,7 +148,14 @@ export function buildCustomProviderPayload(f: CustomProviderInput): Record<strin
     auth: f.auth,
     baseURL: f.baseURL.trim(),
     defaultModel,
-    ...(modelIds.length > 0 ? { models: modelIds.map((m) => ({ id: m })) } : {}),
+    ...(modelIds.length > 0
+      ? {
+          models: modelIds.map((m) => ({
+            id: m,
+            ...(contextWindow !== undefined ? { contextWindow } : {}),
+          })),
+        }
+      : {}),
     compat,
   };
 }

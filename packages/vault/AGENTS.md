@@ -4,16 +4,17 @@
 
 ## 模块
 
-| 文件                 | 内容                                                                                                                           |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `src/credentials.ts` | 唯一一套 baseURL 规则（`parseBaseURL`）、像凭据的 header 名的识别规则、baseURL 显示掩码；配置、vault、manager 和 registry 共用 |
-| `src/crypto.ts`      | 信封格式（`VaultEnvelope`）、AES-256-GCM `seal`/`unseal`、HKDF / scrypt 派生、`parseEnvelope` 严格校验                         |
-| `src/protector.ts`   | `KeyProtector` 接口与实现：Windows DPAPI、macOS Keychain、Linux Secret Service、`MemoryKeyProtector`（测试）                   |
-| `src/store.ts`       | `VaultStore`：状态机（uninitialized / locked / unlocked）、串行化写入、provider ID（内置 + 自定义）与凭据输入校验              |
-| `src/providers.ts`   | `ProviderConfigStore`：读取、严格校验并原子写入同目录下的 `providers.json`（非敏感端点、线协议、认证模式、`compat`、模型清单） |
-| `src/registry.ts`    | `createVaultRegistry` / `registerVaultProviders`、`providerProblem`、`UnconfiguredProvider`、`maskApiKey`、`redactError`       |
-| `src/manager.ts`     | `SecretManager`：把 vault、`ProviderConfigStore`、`ProviderRegistry` 和所有 `Session` 绑在一起，供 server 路由调用             |
-| `src/fs.ts`          | 默认目录（`defaultVaultDir`，按平台取用户级配置目录）、私有目录与原子写入                                                      |
+| 文件                 | 内容                                                                                                                                                                                  |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/credentials.ts` | 唯一一套 baseURL 规则（`parseBaseURL`）、像凭据的 header 名的识别规则、baseURL 显示掩码；配置、vault、manager 和 registry 共用                                                        |
+| `src/crypto.ts`      | 信封格式（`VaultEnvelope`）、AES-256-GCM `seal`/`unseal`、HKDF / scrypt 派生、`parseEnvelope` 严格校验                                                                                |
+| `src/protector.ts`   | `KeyProtector` 接口与实现：Windows DPAPI、macOS Keychain、Linux Secret Service、`MemoryKeyProtector`（测试）                                                                          |
+| `src/store.ts`       | `VaultStore`：状态机（uninitialized / locked / unlocked）、串行化写入、provider ID（内置 + 自定义）与 `services` 作用域密钥存储（`setServiceSecret`/`deleteServiceSecret`）与输入校验 |
+| `src/providers.ts`   | `ProviderConfigStore`：读取、严格校验并原子写入同目录下的 `providers.json`（非敏感端点、线协议、认证模式、`compat`、含 `contextWindow` 的模型清单）                                   |
+| `src/registry.ts`    | `createVaultRegistry` / `registerVaultProviders`、`providerProblem`、`UnconfiguredProvider`、`maskApiKey`、`redactError`                                                              |
+| `src/resolver.ts`    | `VaultSecretResolver`：实现 core `SecretResolver`，按 `scope` 与可选 `allowedScopes` 白名单隔离访问 `services`，严禁跨作用域或回退环境变量                                            |
+| `src/manager.ts`     | `SecretManager`：把 vault、`ProviderConfigStore`、`ProviderRegistry` 和所有 `Session` 绑在一起，供 server 路由调用                                                                    |
+| `src/fs.ts`          | 默认目录（`defaultVaultDir`，按平台取用户级配置目录）、私有目录与原子写入                                                                                                             |
 
 ## 两种保护模式
 
@@ -26,7 +27,7 @@
 
 - **绝不碰 `process.env` 里的凭据**。需要凭据的 provider（`auth: "api-key" | "bearer"`）没有 key 时注册 `UnconfiguredProvider`，不构造 SDK 客户端（SDK 会自己去读环境变量）；免鉴权本地端点（`auth: "none"`）直接可用且通过无害占位 + 屏蔽认证头防止 SDK 回退环境变量。`baseURL` 总是显式传入。
 - **非敏感配置与凭据分离**：`providers.json` 与 `vault.enc.json` 同目录（永不进工作区），严禁出现 `apiKey` / `authToken`。URL query 只允许版本类参数，不允许 fragment；`anthropic-messages` 的 baseURL 连空的 `?` 都不能带（Anthropic SDK 会把请求路径拼在 `?` 后面）。registry 构建 provider 前会对最终的 baseURL（vault override 或定义里的）再查一遍，过不了就注册 `UnconfiguredProvider`，所以按旧规则存的 override、或者改了线协议之后不再适用的 override 都发不出请求。这个判断和缺 key 的判断都在 `providerProblem` 里，状态里的 `configured` / `problem` 和 CLI 的就绪检查也用它，所以不会出现显示可用、一发请求就失败的情况。header 名看起来像凭据（key、token、密码、签名、cookie 一类）就拒绝，其余元数据头照收，因为网关各有自己的头，白名单跟不上；规则都在 `credentials.ts`。`null` 抑制头仍允许。网关额外要求的凭据头（不是 provider 的那一个 API key）目前没有地方存。损坏的 `providers.json` 不会阻断启动：整个文件读不了或不是合法 JSON 时，首次打开回退到内置 provider，运行中重载则保留上次有效的定义；加载过条目的文件突然不存在时，隔一小会儿再看一次（编辑器改名保存时会短暂缺失），仍不存在才当作删除；单个条目无效时只跳过该条目（运行中重载保留它上次的有效版本），其余条目照常加载。两种情况都记录 `error`。写入前仍要求整个文件有效，避免悄悄丢掉用户手写的条目。vault 里的 baseURL override 也走同一套 URL 校验。
-- **密钥不出现在任何响应或事件里**。对外只给 `ProviderSecretView`（`hasKey`、`maskApiKey` 的提示、配置元信息）；自定义 header（含 `models[].headers`）只暴露名字，值一律替换为掩码，`null` 抑制头保持 `null`。vault 里的 baseURL override 显示时，版本参数以外的 query 值、内嵌的用户信息和 fragment 也打码（旧数据可能带凭据）；是打码而不是删掉，这样用户看得出它为什么被拒。Provider 抛出的错误经 `redactError` 去掉 key。
+- **密钥不出现在任何响应或事件里**。对外只给 `ProviderSecretView`（`hasKey`、`maskApiKey` 的提示、配置元信息）与按作用域分发的 `services` 掩码提示；自定义 header（含 `models[].headers`）只暴露名字，值一律替换为掩码，`null` 抑制头保持 `null`。`VaultSecretResolver` 只读取解密后的 `services` 命名空间且受 `allowedScopes` 与单作用域封装限制，绝不向工具暴露 `providers` 或环境变量。vault 里的 baseURL override 显示时，版本参数以外的 query 值、内嵌的用户信息和 fragment 也打码（旧数据可能带凭据）；是打码而不是删掉，这样用户看得出它为什么被拒。Provider 抛出的错误经 `redactError` 去掉 key。
 - **密钥不进 argv**。和系统凭据库交互的子进程，数据只走 stdin/stdout；可执行文件用绝对路径（Linux 的 `secret-tool` 除外）。
 - **文件头进 AAD**，每次写入换新 IV；`parseEnvelope` 在派生密钥之前就拒绝不认识的版本或 scrypt 参数（防止篡改文件触发昂贵计算）。改格式就升 `VAULT_VERSION`。
 - **写入是原子的**：同目录临时文件 + rename，POSIX 下目录 `0700`、文件 `0600`。`VaultStore` 和 `ProviderConfigStore` 的写操作均经内部队列串行执行。

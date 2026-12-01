@@ -1168,3 +1168,57 @@ test("a change reaches every idle session at once and a running one after its tu
     assert.equal(manager.status().refreshPending, false);
     manager.dispose();
   }));
+
+test("supports openai-responses and google-generative-ai wire APIs with compat and contextWindow metadata", () =>
+  withDir(async (dir) => {
+    const stores = await openStores(dir, {
+      providers: {
+        oai_resp: {
+          api: "openai-responses",
+          baseURL: "https://api.openai.com/v1",
+          defaultModel: "gpt-5",
+          compat: { reasoningEffort: "high", store: false, includeEncryptedReasoning: true },
+          models: [{ id: "gpt-5", contextWindow: 400_000, maxTokens: 32_000 }],
+        },
+        gem: {
+          api: "google-generative-ai",
+          baseURL: "https://generativelanguage.googleapis.com/v1beta",
+          defaultModel: "gemini-2.5-pro",
+          compat: { thinkingLevel: "medium", thinkingBudget: 8192, includeThoughts: true },
+          models: [{ id: "gemini-2.5-pro", contextWindow: 1_000_000 }],
+        },
+      },
+      keys: {
+        oai_resp: { apiKey: KEY },
+        gem: { apiKey: KEY },
+      },
+    });
+    const manager = new SecretManager(stores);
+    const status = manager.status();
+    assert.equal(status.providers.oai_resp.api, "openai-responses");
+    assert.equal(status.providers.oai_resp.models[0].contextWindow, 400_000);
+    assert.equal(status.providers.gem.api, "google-generative-ai");
+    assert.equal(status.providers.gem.models[0].contextWindow, 1_000_000);
+    assert.equal(stores.registry.get("oai_resp").defaultModel, "gpt-5");
+    assert.equal(stores.registry.get("gem").defaultModel, "gemini-2.5-pro");
+
+    await assert.rejects(
+      stores.config.upsert("bad_cw", {
+        api: "google-generative-ai",
+        baseURL: "https://generativelanguage.googleapis.com/v1beta",
+        defaultModel: "m1",
+        models: [{ id: "m1", contextWindow: 0 }],
+      }),
+      isVaultError("invalid"),
+    );
+    await assert.rejects(
+      stores.config.upsert("bad_compat", {
+        api: "openai-responses",
+        baseURL: "https://api.openai.com/v1",
+        defaultModel: "m1",
+        compat: { unknownFlag: true },
+      }),
+      isVaultError("invalid"),
+    );
+    manager.dispose();
+  }));

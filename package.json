@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "Albireo — a provider-neutral coding agent: headless kernel + GUI panel (OpenAI / Anthropic).",
+  "description": "Albireo — a provider-neutral coding & multi-purpose agent: headless kernel + GUI panel.",
   "scripts": {
     "build": "tsc -b && pnpm -r --if-present build",
     "dev": "tsc -b -w",
@@ -13,7 +13,7 @@
     "start": "node packages/cli/dist/cli.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "packageManager": "pnpm@12.18.0",
   "devDependencies": {

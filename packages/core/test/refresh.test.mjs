@@ -63,7 +63,14 @@ test("refreshProvider is rejected while a turn is running", async () => {
 });
 
 test("commandEnv drops LLM credentials regardless of name casing", () => {
-  const env = commandEnv({ PATH: "/bin", OPENAI_API_KEY: "a", anthropic_api_key: "b", ANTHROPIC_AUTH_TOKEN: "c" });
+  const env = commandEnv({
+    PATH: "/bin",
+    OPENAI_API_KEY: "a",
+    anthropic_api_key: "b",
+    ANTHROPIC_AUTH_TOKEN: "c",
+    GEMINI_API_KEY: "d",
+    google_api_key: "e",
+  });
   assert.deepEqual(env, { PATH: "/bin" });
 });
 

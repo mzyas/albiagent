@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import type { ContentPart, Message } from "@albireo/core";
+import type { ContentPart, Message, ToolResultPart } from "@albireo/core";
 
 /** Version of the file format. Bump it when the records change in a way old readers can't handle. */
-export const FORMAT_VERSION = 1;
+export const FORMAT_VERSION = 2;
 
 /** What is known about a stored session without reading its messages. */
 export interface SessionMeta {
@@ -70,15 +70,61 @@ export interface HeaderRecord {
 export interface MessageRecord {
   type: "message";
   at: number;
+  id?: string;
+  parentId?: string | null;
   message: Message;
 }
 
-export function encodeRecord(record: HeaderRecord | MessageRecord): string {
+export interface CompactionRecord {
+  type: "compaction";
+  at: number;
+  id: string;
+  parentId: string | null;
+  summary: string;
+  message: Message;
+  kept: Array<{ id: string; at: number; message: Message }>;
+}
+
+export interface ClearRecord {
+  type: "clear";
+  at: number;
+  id: string;
+  parentId: string | null;
+}
+
+export interface BranchRecord {
+  type: "branch";
+  at: number;
+  targetId: string | null;
+}
+
+export type SessionRecord = HeaderRecord | MessageRecord | CompactionRecord | ClearRecord | BranchRecord;
+
+export function encodeRecord(record: SessionRecord): string {
   return `${JSON.stringify(record)}\n`;
 }
 
-function isObject(v: unknown): v is Record<string, unknown> {
+export function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isToolResultPart(p: unknown): p is ToolResultPart {
+  if (!isObject(p)) return false;
+  switch (p.type) {
+    case "text":
+      return typeof p.text === "string";
+    case "image":
+      return typeof p.mimeType === "string" && typeof p.data === "string";
+    case "artifact_ref":
+      return (
+        typeof p.id === "string" &&
+        typeof p.mimeType === "string" &&
+        typeof p.summary === "string" &&
+        (p.bytes === undefined || typeof p.bytes === "number")
+      );
+    default:
+      return false;
+  }
 }
 
 function isPart(p: unknown): p is ContentPart {
@@ -86,10 +132,17 @@ function isPart(p: unknown): p is ContentPart {
   switch (p.type) {
     case "text":
       return typeof p.text === "string";
+    case "image":
+      return typeof p.mimeType === "string" && typeof p.data === "string";
     case "tool_call":
       return typeof p.id === "string" && typeof p.name === "string";
     case "tool_result":
-      return typeof p.callId === "string" && typeof p.content === "string";
+      return (
+        typeof p.callId === "string" &&
+        typeof p.content === "string" &&
+        (p.isError === undefined || typeof p.isError === "boolean") &&
+        (p.parts === undefined || (Array.isArray(p.parts) && p.parts.every(isToolResultPart)))
+      );
     default:
       return false;
   }
@@ -101,6 +154,8 @@ function isPart(p: unknown): p is ContentPart {
  */
 export function isMessage(m: unknown): m is Message {
   if (!isObject(m)) return false;
+  if (m.id !== undefined && typeof m.id !== "string") return false;
+  if (m.kind !== undefined && m.kind !== "message" && m.kind !== "compaction" && m.kind !== "notice") return false;
   if (m.role !== "user" && m.role !== "assistant") return false;
   if (!Array.isArray(m.content) || !m.content.every(isPart)) return false;
   if (m.native !== undefined) {
@@ -118,7 +173,10 @@ export function parseHeader(line: string, expectedId: string): HeaderRecord {
   } catch {
     throw new StoreError("corrupt", "The session file does not start with a valid header.");
   }
-  if (!isObject(value) || value.type !== "session" || typeof value.v !== "number") {
+  if (!isObject(value) || value.type !== "session" || typeof value.v !== "number" || !Number.isInteger(value.v)) {
+    throw new StoreError("corrupt", "The session file does not start with a valid header.");
+  }
+  if (value.v < 1) {
     throw new StoreError("corrupt", "The session file does not start with a valid header.");
   }
   if (value.v > FORMAT_VERSION) {
@@ -131,10 +189,73 @@ export function parseHeader(line: string, expectedId: string): HeaderRecord {
 }
 
 export function parseMessageRecord(line: string): MessageRecord | undefined {
+  const parsed = parseRecord(line);
+  return parsed?.type === "message" ? parsed : undefined;
+}
+
+export function parseRecord(line: string): Exclude<SessionRecord, HeaderRecord> | undefined {
   try {
     const value: unknown = JSON.parse(line);
-    if (isObject(value) && value.type === "message" && typeof value.at === "number" && isMessage(value.message)) {
-      return { type: "message", at: value.at, message: value.message };
+    if (!isObject(value) || typeof value.at !== "number") return undefined;
+    switch (value.type) {
+      case "message": {
+        if (!isMessage(value.message)) return undefined;
+        if (value.id !== undefined && typeof value.id !== "string") return undefined;
+        if (value.parentId !== undefined && value.parentId !== null && typeof value.parentId !== "string") {
+          return undefined;
+        }
+        return {
+          type: "message",
+          at: value.at,
+          ...(value.id !== undefined ? { id: value.id } : {}),
+          ...(value.parentId !== undefined ? { parentId: value.parentId } : {}),
+          message: value.message,
+        };
+      }
+      case "compaction": {
+        if (
+          typeof value.id !== "string" ||
+          (value.parentId !== null && typeof value.parentId !== "string") ||
+          typeof value.summary !== "string" ||
+          !isMessage(value.message) ||
+          !Array.isArray(value.kept)
+        ) {
+          return undefined;
+        }
+        const kept: Array<{ id: string; at: number; message: Message }> = [];
+        for (const item of value.kept) {
+          if (
+            !isObject(item) ||
+            typeof item.id !== "string" ||
+            typeof item.at !== "number" ||
+            !isMessage(item.message)
+          ) {
+            return undefined;
+          }
+          kept.push({ id: item.id, at: item.at, message: item.message });
+        }
+        return {
+          type: "compaction",
+          at: value.at,
+          id: value.id,
+          parentId: value.parentId,
+          summary: value.summary,
+          message: value.message,
+          kept,
+        };
+      }
+      case "clear": {
+        if (typeof value.id !== "string" || (value.parentId !== null && typeof value.parentId !== "string")) {
+          return undefined;
+        }
+        return { type: "clear", at: value.at, id: value.id, parentId: value.parentId };
+      }
+      case "branch": {
+        if (value.targetId !== null && typeof value.targetId !== "string") return undefined;
+        return { type: "branch", at: value.at, targetId: value.targetId };
+      }
+      default:
+        return undefined;
     }
   } catch {
     // A line cut off by a crash, or garbage: the caller counts it as skipped.
@@ -179,7 +300,7 @@ const TITLE_MAX = 80;
 
 /** The first non-empty line of what the user wrote, squeezed to one short line. */
 export function titleFromMessage(message: Message): string {
-  if (message.role !== "user") return "";
+  if (message.role !== "user" || message.kind === "compaction" || message.kind === "notice") return "";
   const text = message.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
   const line = text.split("\n").find((l) => l.trim() !== "") ?? "";
   const squeezed = line.replace(/\s+/g, " ").trim();

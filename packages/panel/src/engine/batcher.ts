@@ -59,6 +59,35 @@ export function createEventBatcher(
       return;
     }
 
+    if (ev.type === "tool_update") {
+      const last = buffer[buffer.length - 1];
+      if (last && last.type === "tool_update" && last.id === ev.id) {
+        if (ev.text !== undefined) last.text = (last.text ?? "") + ev.text;
+        if (ev.status !== undefined) last.status = ev.status;
+        if (ev.progress !== undefined) last.progress = ev.progress;
+      } else {
+        buffer.push({ ...ev });
+      }
+      if (!cancelScheduled) {
+        cancelScheduled = schedule(flush);
+      }
+      return;
+    }
+
+    if (ev.type === "task_update") {
+      const last = buffer[buffer.length - 1];
+      if (last && last.type === "task_update" && last.id === ev.id) {
+        if (ev.progress !== undefined) last.progress = ev.progress;
+        if (ev.text !== undefined) last.text = (last.text ?? "") + ev.text;
+      } else {
+        buffer.push({ ...ev });
+      }
+      if (!cancelScheduled) {
+        cancelScheduled = schedule(flush);
+      }
+      return;
+    }
+
     buffer.push(ev);
     flush();
   }

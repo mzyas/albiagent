@@ -3,13 +3,74 @@
  * from these types, so a session can switch providers between turns.
  */
 
+export interface ImagePart {
+  type: "image";
+  mimeType: string;
+  data: string;
+}
+
+export type ToolResultPart =
+  | { type: "text"; text: string }
+  | ImagePart
+  | { type: "artifact_ref"; id: string; mimeType: string; summary: string; bytes?: number };
+
+export interface ToolOutput {
+  text: string;
+  parts?: ToolResultPart[];
+  details?: unknown;
+}
+
+export interface ToolUpdate {
+  text?: string;
+  status?: string;
+  progress?: number;
+}
+
+export type QueueKind = "steer" | "follow_up";
+
+export interface QueuedInput {
+  id: string;
+  kind: QueueKind;
+  text: string;
+  at: number;
+}
+
+export interface LiveToolState {
+  id: string;
+  name: string;
+  text: string;
+  status?: string;
+  progress?: number;
+}
+
+export type BackgroundTaskKind = "subagent" | "background";
+export type BackgroundTaskStatus = "running" | "completed" | "failed" | "cancelled";
+export type TaskDeliveryMode = "follow_up" | "steer" | "none";
+
+export interface BackgroundTaskState {
+  id: string;
+  kind: BackgroundTaskKind;
+  label: string;
+  status: BackgroundTaskStatus;
+  startedAt: number;
+  endedAt?: number;
+  progress?: string;
+  output?: string;
+  error?: string;
+  provider?: string;
+  model?: string;
+}
+
 export type ContentPart =
   | { type: "text"; text: string }
+  | ImagePart
   | { type: "tool_call"; id: string; name: string; input: unknown }
-  | { type: "tool_result"; callId: string; content: string; isError?: boolean };
+  | { type: "tool_result"; callId: string; content: string; isError?: boolean; parts?: ToolResultPart[] };
 
 export interface Message {
+  id?: string;
   role: "user" | "assistant";
+  kind?: "message" | "compaction" | "notice";
   content: ContentPart[];
   /**
    * Provider-native replay payload (e.g. Anthropic content blocks including
@@ -21,6 +82,36 @@ export interface Message {
   /** Who produced an assistant message and how it ended. Set by the session. */
   meta?: MessageMeta;
 }
+
+export interface HistoryNode {
+  id: string;
+  parentId: string | null;
+  at: number;
+  message: Message;
+  /** True for a compaction root node: active-branch reconstruction stops here instead of walking older ancestors. */
+  resetBranch?: boolean;
+}
+
+export interface SessionTreeState {
+  headId: string | null;
+  nodes: HistoryNode[];
+}
+
+export interface CheckpointInfo {
+  id: string;
+  parentId: string | null;
+  at: number;
+  role: Message["role"];
+  kind: NonNullable<Message["kind"]>;
+  preview: string;
+  active: boolean;
+}
+
+export type HistoryEvent =
+  | { type: "message"; node: HistoryNode }
+  | { type: "compaction"; node: HistoryNode; summary: string; kept: HistoryNode[] }
+  | { type: "clear"; id: string; parentId: string | null; at: number }
+  | { type: "branch"; targetId: string | null; at: number };
 
 export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "other";
 
@@ -64,7 +155,7 @@ export interface TurnResult {
 }
 
 /** Supported wire protocols that provider adapters implement. */
-export type WireApi = "anthropic-messages" | "openai-completions";
+export type WireApi = "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
 
 /** How a provider endpoint authenticates HTTP requests. */
 export type ProviderAuthMode = "api-key" | "bearer" | "none";

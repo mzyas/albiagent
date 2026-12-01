@@ -23,8 +23,18 @@ export function eventsFromHistory(
     const content = m.content ?? [];
     const text = content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("");
 
+    if (m.kind === "compaction" || m.kind === "notice") {
+      if (text) out.push({ type: "notice", text });
+      continue;
+    }
+
     if (m.role === "user") {
-      if (text) out.push({ type: "user", text });
+      if (text) {
+        out.push({ type: "user", text });
+      } else {
+        const imageSummary = content.flatMap((p) => (p.type === "image" ? [`[image: ${p.mimeType}]`] : [])).join(" ");
+        if (imageSummary) out.push({ type: "user", text: imageSummary });
+      }
       for (const p of content) {
         if (p.type !== "tool_result") continue;
         const name = open.get(p.callId) ?? "";

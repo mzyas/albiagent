@@ -1,5 +1,5 @@
 import { COMMANDS, type ParsedCommand, resolveModelArgs } from "../lib/commands.ts";
-import { retryTurn, switchModel } from "./actions.ts";
+import { clearSession, compactSession, retryTurn, switchModel } from "./actions.ts";
 import { sessions } from "./sessions.ts";
 import { chat, pushLocalError, pushLocalNotice } from "./store.ts";
 import { openPane, setKeysOpen, setNewSessionOpen, setSwitcherOpen } from "./ui.ts";
@@ -37,6 +37,15 @@ export function runSlashCommand(cmd: ParsedCommand): void {
       return;
     case "keys":
       setKeysOpen(true);
+      return;
+    case "compact":
+      if (chat.status === "running") pushLocalNotice("Cannot compact while a turn is running.");
+      else compactSession(cmd.args.length > 0 ? cmd.args.join(" ") : undefined);
+      return;
+    case "clear":
+      if (chat.status === "running") pushLocalNotice("Cannot clear while a turn is running.");
+      else if (cmd.args.length > 0) pushLocalError("Usage: /clear");
+      else clearSession();
       return;
     case "help":
       pushLocalNotice(helpText());
