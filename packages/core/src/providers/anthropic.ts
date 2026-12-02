@@ -23,7 +23,7 @@ export const ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5";
 export const ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com";
 const MAX_TOOL_ID = 64;
 const SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
-const NO_AUTH_PLACEHOLDER_KEY = "albireo-none";
+const NO_AUTH_PLACEHOLDER_KEY = "albiagent-none";
 
 /** Compatibility toggles for Anthropic-messages endpoints. */
 export interface AnthropicCompat {

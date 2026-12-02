@@ -1,4 +1,4 @@
-import { ANTHROPIC_MESSAGES_API, type WireApi } from "@albireo/core";
+import { ANTHROPIC_MESSAGES_API, type WireApi } from "@albiagent/core";
 import { VaultError } from "./errors.js";
 
 // Only version selectors are allowed in a base URL. Everything else (api_key, token, sig, ...)

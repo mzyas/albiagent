@@ -33,8 +33,8 @@ export function requestComposerText(text: string): void {
 
 // ---- sessions sidebar and the "new session" dialog -----------------------------------------------
 
-const SIDEBAR_PREF = "albireo.sidebar";
-const SIDEBAR_WIDTH_PREF = "albireo.sidebar.width";
+const SIDEBAR_PREF = "albiagent.sidebar";
+const SIDEBAR_WIDTH_PREF = "albiagent.sidebar.width";
 
 function readWidthPref(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -94,8 +94,8 @@ export const [switcherOpen, setSwitcherOpen] = createSignal(false);
 
 export type PaneTab = "changes" | "files" | "context";
 
-const PREF = "albireo.pane";
-const PANE_WIDTH_PREF = "albireo.pane.width";
+const PREF = "albiagent.pane";
+const PANE_WIDTH_PREF = "albiagent.pane.width";
 
 function readPref(): { open?: boolean; wide?: boolean } {
   try {

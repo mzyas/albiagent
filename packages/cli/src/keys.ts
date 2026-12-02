@@ -10,25 +10,25 @@ import {
   type SecretsStatus,
   VaultError,
   VaultStore,
-} from "@albireo/vault";
+} from "@albiagent/vault";
 import { CancelledError, promptHidden, readStdin } from "./tty.js";
 
 const BUILTIN_IDS = BUILTIN_PROVIDER_IDS.join(" | ");
 
-export const KEYS_HELP = `albireo keys — manage the API keys in the encrypted vault without the panel
+export const KEYS_HELP = `albiagent keys — manage the API keys in the encrypted vault without the panel
 
 Usage:
-  albireo keys [status]            show the vault and what is stored per provider
-  albireo keys set <provider>      store the API key for ${BUILTIN_IDS} or any custom provider in providers.json
+  albiagent keys [status]            show the vault and what is stored per provider
+  albiagent keys set <provider>      store the API key for ${BUILTIN_IDS} or any custom provider in providers.json
       --base-url <url>             custom endpoint ("" goes back to the default)
       --model <id>                 default model ("" goes back to the provider default)
       --keep-key                   leave the key alone; change only --base-url / --model
-  albireo keys clear <provider>    remove the stored key (base URL and model stay)
-  albireo keys --help
+  albiagent keys clear <provider>    remove the stored key (base URL and model stay)
+  albiagent keys --help
 
 The key is never taken as an argument, which would leave it in shell history and the
 process list: \`set\` asks for it without echo, or reads it from stdin when stdin is not
-a terminal (albireo keys set openai < key.txt). A passphrase-protected vault needs a
+a terminal (albiagent keys set openai < key.txt). A passphrase-protected vault needs a
 terminal to enter the passphrase. A kernel that is already running picks up changes
 after a restart.
 `;
@@ -58,7 +58,7 @@ class UsageError extends Error {}
 /** Expected runtime failure: exit code 1. */
 class Failure extends Error {}
 
-/** Run `albireo keys …` and return the exit code. */
+/** Run `albiagent keys …` and return the exit code. */
 export async function runKeysCommand(
   argv: string[],
   io: KeysIO,
@@ -108,15 +108,15 @@ export async function runKeysCommand(
       : await clear(manager, io, provider);
   } catch (err) {
     if (err instanceof UsageError) {
-      io.stderr(`albireo keys: ${err.message}\nRun "albireo keys --help" for usage.\n`);
+      io.stderr(`albiagent keys: ${err.message}\nRun "albiagent keys --help" for usage.\n`);
       return 2;
     }
     if (err instanceof CancelledError) {
-      io.stderr("albireo keys: cancelled\n");
+      io.stderr("albiagent keys: cancelled\n");
       return 130;
     }
     if (err instanceof Failure || err instanceof VaultError) {
-      io.stderr(`albireo keys: ${err.message}\n`);
+      io.stderr(`albiagent keys: ${err.message}\n`);
       return 1;
     }
     throw err;
@@ -208,7 +208,7 @@ async function prepareWrite(manager: SecretManager, io: KeysIO): Promise<void> {
 async function unlock(manager: SecretManager, io: KeysIO): Promise<void> {
   if (manager.vault.state === "uninitialized") {
     io.stderr(
-      `No OS credential store is available here, so the vault will be encrypted with a passphrase (at least ${MIN_PASSPHRASE} characters). Albireo cannot recover it if you forget it.\n`,
+      `No OS credential store is available here, so the vault will be encrypted with a passphrase (at least ${MIN_PASSPHRASE} characters). Albiagent cannot recover it if you forget it.\n`,
     );
     const passphrase = await io.promptHidden("New vault passphrase: ");
     if (passphrase !== (await io.promptHidden("Repeat the passphrase: "))) {
@@ -249,7 +249,7 @@ function describeVault(s: SecretsStatus): string {
     s.protection === "os-keychain"
       ? `master key held by ${s.keychain ?? "the OS credential store"}`
       : "encrypted with a passphrase";
-  if (s.state === "uninitialized") return `not created yet; \`albireo keys set <provider>\` creates it (${holder})`;
+  if (s.state === "uninitialized") return `not created yet; \`albiagent keys set <provider>\` creates it (${holder})`;
   if (s.state === "locked") return `locked, ${holder}`;
   return `unlocked, ${holder}`;
 }

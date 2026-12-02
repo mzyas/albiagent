@@ -102,17 +102,17 @@ export class ProviderRegistry {
 
 /**
  * Reads keys, endpoints and models from the environment. The CLI does not use this (its registry
- * comes from the encrypted vault in @albireo/vault); test-live does.
+ * comes from the encrypted vault in @albiagent/vault); test-live does.
  */
 export function defaultRegistry(env: NodeJS.ProcessEnv = process.env): ProviderRegistry {
   return new ProviderRegistry()
-    .register("anthropic", () => new AnthropicProvider({ model: env.ALBIREO_ANTHROPIC_MODEL }))
+    .register("anthropic", () => new AnthropicProvider({ model: env.ALBIAGENT_ANTHROPIC_MODEL }))
     .register("openai", () => {
       if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
       return new OpenAIProvider({
         apiKey: env.OPENAI_API_KEY,
         baseURL: env.OPENAI_BASE_URL,
-        model: env.ALBIREO_OPENAI_MODEL,
+        model: env.ALBIAGENT_OPENAI_MODEL,
       });
     })
     .register("google", () => {
@@ -121,7 +121,7 @@ export function defaultRegistry(env: NodeJS.ProcessEnv = process.env): ProviderR
       return new GoogleProvider({
         apiKey,
         baseURL: env.GOOGLE_GEMINI_BASE_URL,
-        model: env.ALBIREO_GOOGLE_MODEL,
+        model: env.ALBIAGENT_GOOGLE_MODEL,
       });
     });
 }

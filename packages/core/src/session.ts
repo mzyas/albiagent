@@ -362,9 +362,9 @@ export class Session {
     this.baseSystem =
       opts.system ??
       (this.cwd
-        ? `You are Albireo, a careful coding agent working in ${this.cwd} (platform: ${process.platform}). ` +
+        ? `You are Albiagent, a careful coding agent working in ${this.cwd} (platform: ${process.platform}). ` +
           `Use the provided tools to inspect and change files. Be concise.`
-        : `You are Albireo, a careful general-purpose agent (platform: ${process.platform}). ` +
+        : `You are Albiagent, a careful general-purpose agent (platform: ${process.platform}). ` +
           `Use the provided tools when helpful. Be concise.`);
 
     if (opts.tree) {
@@ -557,8 +557,8 @@ export class Session {
     const childSystem =
       opts.system ??
       (this.cwd
-        ? `You are an isolated Albireo subagent handling "${opts.label}" in ${this.cwd} (platform: ${process.platform}). Be thorough, accurate, and return a clear final answer.`
-        : `You are an isolated Albireo subagent handling "${opts.label}" (platform: ${process.platform}). Be thorough, accurate, and return a clear final answer.`);
+        ? `You are an isolated Albiagent subagent handling "${opts.label}" in ${this.cwd} (platform: ${process.platform}). Be thorough, accurate, and return a clear final answer.`
+        : `You are an isolated Albiagent subagent handling "${opts.label}" (platform: ${process.platform}). Be thorough, accurate, and return a clear final answer.`);
     const childMaxSteps = Math.min(opts.maxSteps ?? DEFAULT_SUBAGENT_MAX_STEPS, this.maxSteps);
 
     return this.taskManager.start({

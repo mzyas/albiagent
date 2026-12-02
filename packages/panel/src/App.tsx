@@ -29,7 +29,7 @@ export function App() {
   // A session in the background that needs an answer shows in the tab's title.
   createEffect(() => {
     const waiting = waitingCount(sessions()?.sessions ?? []);
-    document.title = waiting > 0 ? `(${waiting}) Albireo: needs your answer` : "Albireo";
+    document.title = waiting > 0 ? `(${waiting}) Albiagent: needs your answer` : "Albiagent";
   });
   return (
     <div class="app">

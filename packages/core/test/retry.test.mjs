@@ -22,7 +22,7 @@ class FlakyProvider extends ScriptedProvider {
 }
 
 async function setup(provider) {
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-retry-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-retry-"));
   const registry = new ProviderRegistry().register("scripted", () => provider);
   const session = new Session({ providers: registry, provider: "scripted", tools: builtinTools, cwd });
   return { cwd, session };
@@ -61,7 +61,7 @@ test("a failed turn can be retried without adding a second user message", async 
 test("retry after a model switch uses the new model", async () => {
   const first = new FlakyProvider([], 1);
   const second = new ScriptedProvider([{ text: "from the second" }], "other");
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-retry-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-retry-"));
   const registry = new ProviderRegistry().register("scripted", () => first).register("other", () => second);
   const session = new Session({ providers: registry, provider: "scripted", tools: builtinTools, cwd });
   try {

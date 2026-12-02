@@ -1,5 +1,5 @@
 /**
- * The folder named on the command line (`electron . <dir>` while developing, `albireo-desktop <dir>`
+ * The folder named on the command line (`electron . <dir>` while developing, `albiagent-desktop <dir>`
  * once packaged). Flags are skipped, Chromium's own included.
  */
 export function workspaceArg(argv: readonly string[], defaultApp: boolean): string | undefined {

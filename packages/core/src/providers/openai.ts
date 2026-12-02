@@ -23,7 +23,7 @@ export const OPENAI_DEFAULT_MODEL = "gpt-5";
 export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
 /** Chat Completions rejects tool_call ids longer than 40 characters. */
 const MAX_TOOL_ID = 40;
-const NO_AUTH_PLACEHOLDER_KEY = "albireo-none";
+const NO_AUTH_PLACEHOLDER_KEY = "albiagent-none";
 
 /** Compatibility toggles for OpenAI Chat Completions endpoints. */
 export interface OpenAICompletionsCompat {

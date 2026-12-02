@@ -1,14 +1,14 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { type ListFilter, type LoadedSession, type SessionMeta, type SessionStore, StoreError } from "@albireo/store";
+import { type ListFilter, type LoadedSession, type SessionMeta, type SessionStore, StoreError } from "@albiagent/store";
 
-export const SESSIONS_HELP = `albireo sessions — list and delete saved conversations
+export const SESSIONS_HELP = `albiagent sessions — list and delete saved conversations
 
-Usage: albireo sessions [list] [--all] [--cwd <dir>]
-       albireo sessions delete <id>
+Usage: albiagent sessions [list] [--all] [--cwd <dir>]
+       albiagent sessions delete <id>
 
 Conversations are saved automatically, in your user config dir (outside every workspace).
-Continue one with \`albireo --continue\` (the latest of this workspace) or \`albireo --resume <id>\`.
+Continue one with \`albiagent --continue\` (the latest of this workspace) or \`albiagent --resume <id>\`.
 
   list              show saved sessions of this workspace, newest first (the default command)
       --all         show the sessions of every workspace
@@ -18,7 +18,7 @@ Continue one with \`albireo --continue\` (the latest of this workspace) or \`alb
 `;
 
 // Where conversations are kept (beside the vault, never inside a workspace) is shared with the desktop app.
-export { defaultSessionsDir } from "@albireo/server";
+export { defaultSessionsDir } from "@albiagent/server";
 
 export interface SessionsIO {
   stdout(text: string): void;
@@ -88,7 +88,7 @@ function parseSessionsArgs(argv: string[]) {
   });
 }
 
-/** `albireo sessions …`. Returns the exit code. */
+/** `albiagent sessions …`. Returns the exit code. */
 export async function runSessionsCommand(
   argv: string[],
   io: SessionsIO,
@@ -99,7 +99,7 @@ export async function runSessionsCommand(
   try {
     parsed = parseSessionsArgs(argv);
   } catch (err) {
-    io.stderr(`albireo: ${err instanceof Error ? err.message : String(err)}\n`);
+    io.stderr(`albiagent: ${err instanceof Error ? err.message : String(err)}\n`);
     return 2;
   }
   const { values } = parsed;
@@ -113,7 +113,7 @@ export async function runSessionsCommand(
   try {
     if (command === "list") {
       if (rest.length > 0) {
-        io.stderr("albireo: sessions list takes no arguments\n");
+        io.stderr("albiagent: sessions list takes no arguments\n");
         return 2;
       }
       const cwd = path.resolve(values.cwd ?? defaultCwd);
@@ -131,7 +131,7 @@ export async function runSessionsCommand(
     if (command === "delete") {
       const [id, ...extra] = rest;
       if (id === undefined || extra.length > 0) {
-        io.stderr("albireo: usage: albireo sessions delete <id>\n");
+        io.stderr("albiagent: usage: albiagent sessions delete <id>\n");
         return 2;
       }
       await store.delete(id);
@@ -140,9 +140,9 @@ export async function runSessionsCommand(
     }
   } catch (err) {
     // StoreError messages are written for users; anything else may carry paths, so keep it generic.
-    io.stderr(`albireo: ${err instanceof StoreError ? err.message : "could not read the saved sessions"}\n`);
+    io.stderr(`albiagent: ${err instanceof StoreError ? err.message : "could not read the saved sessions"}\n`);
     return 1;
   }
-  io.stderr(`albireo: unknown sessions command "${command}" (see albireo sessions --help)\n`);
+  io.stderr(`albiagent: unknown sessions command "${command}" (see albiagent sessions --help)\n`);
   return 2;
 }

@@ -8,11 +8,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 export function defaultVaultDir(): string {
   const home = os.homedir();
   if (process.platform === "win32") {
-    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "albireo");
+    return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "albiagent");
   }
-  if (process.platform === "darwin") return path.join(home, "Library", "Application Support", "albireo");
+  if (process.platform === "darwin") return path.join(home, "Library", "Application Support", "albiagent");
   const xdg = process.env.XDG_CONFIG_HOME;
-  return path.join(xdg && path.isAbsolute(xdg) ? xdg : path.join(home, ".config"), "albireo");
+  return path.join(xdg && path.isAbsolute(xdg) ? xdg : path.join(home, ".config"), "albiagent");
 }
 
 export async function ensurePrivateDir(dir: string): Promise<void> {

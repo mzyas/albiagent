@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 // Conversations hold source code and command output, so they get the vault's treatment: a private
 // directory under the per-user config dir, never inside a workspace. (These few helpers are not
-// shared with @albireo/vault on purpose: the store has no reason to depend on the credential vault.)
+// shared with @albiagent/vault on purpose: the store has no reason to depend on the credential vault.)
 
 export function isMissing(err: unknown): boolean {
   return (err as NodeJS.ErrnoException).code === "ENOENT";

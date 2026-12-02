@@ -2,8 +2,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Session } from "@albireo/core";
-import { type SecretManager, VaultError, type VaultErrorCode } from "@albireo/vault";
+import type { Session } from "@albiagent/core";
+import { type SecretManager, VaultError, type VaultErrorCode } from "@albiagent/vault";
 import { type ManagedSession, ManagerError, type ManagerErrorCode, SessionManager } from "./manager.js";
 import { Workspace, WorkspaceError } from "./workspace.js";
 
@@ -23,7 +23,7 @@ export type * from "./protocol.js";
 export interface PanelServerOptions {
   /** 0 (default) picks a free port. */
   port?: number;
-  /** Directory holding the built index.html. Defaults to the sibling @albireo/panel package's `dist/`. */
+  /** Directory holding the built index.html. Defaults to the sibling @albiagent/panel package's `dist/`. */
   publicDir?: URL;
   /** Enables the /secrets routes. Without it, GET /secrets answers `{ enabled: false }`. */
   secrets?: SecretManager;
@@ -315,7 +315,7 @@ export async function startPanelServer(
         return;
       }
       const url = new URL(req.url ?? "/", `http://${host}`);
-      const provided = url.searchParams.get("token") ?? String(req.headers["x-albireo-token"] ?? "");
+      const provided = url.searchParams.get("token") ?? String(req.headers["x-albiagent-token"] ?? "");
       if (!safeEqual(provided, token)) {
         res.writeHead(401).end("unauthorized");
         return;

@@ -12,7 +12,7 @@ import { commandEnv } from "./tools/coding.js";
 import type { ImagePart, ToolOutput, ToolResultPart } from "./types.js";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
-export const MCP_CLIENT_INFO = { name: "albireo", version: "0.0.1" } as const;
+export const MCP_CLIENT_INFO = { name: "albiagent", version: "0.0.1" } as const;
 export const MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024;
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -29,7 +29,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 
 export interface McpServerCommon {
   id: string;
-  /** Service secret scope inside `@albireo/vault` (`services.<scope>`); required when using `secretEnv` or `secretHeaders`. */
+  /** Service secret scope inside `@albiagent/vault` (`services.<scope>`); required when using `secretEnv` or `secretHeaders`. */
   secretScope?: string;
   /** Tool name prefix. Defaults to `mcp__<id>__`. */
   toolPrefix?: string;

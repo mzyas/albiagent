@@ -142,7 +142,7 @@ test("the history passed in is copied, not shared", () => {
 });
 
 test("onMessage hears every message of a turn, in order, and not the restored ones", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "albireo-resume-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "albiagent-resume-"));
   try {
     const restored = [{ role: "user", content: [text("old")] }];
     const { session } = makeSession([{ toolCalls: [{ name: "list_dir", input: { path: "." } }] }, { text: "done" }], {
@@ -189,7 +189,7 @@ test("a listener can be removed, and one that throws does not break the turn", a
 });
 
 test("resuming from a finished session gives the same view as the original", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "albireo-resume-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "albiagent-resume-"));
   try {
     const steps = [
       { text: "Let me look.", toolCalls: [{ name: "list_dir", input: { path: "." } }] },

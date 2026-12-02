@@ -4,7 +4,7 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultVaultDir } from "@albireo/vault";
+import { defaultVaultDir } from "@albiagent/vault";
 import {
   app,
   BrowserWindow,
@@ -23,13 +23,13 @@ import { type Kernel, openStores, recentUse, startKernel } from "./kernel.js";
 import { externalLink, grantsPermission, isPanelUrl, mayUseShell } from "./policy.js";
 import { type DesktopState, isReachable, readState, type WindowState, writeState } from "./state.js";
 
-const TITLE = "Albireo";
+const TITLE = "Albiagent";
 
 // Electron keeps its own files (caches, the page's local storage) in a folder of the config dir, apart
 // from the vault and the sessions beside it. Must be set before the app is ready.
 app.setPath("userData", path.join(defaultVaultDir(), "desktop"));
 app.setName(TITLE);
-if (process.platform === "win32") app.setAppUserModelId("com.albireo.desktop");
+if (process.platform === "win32") app.setAppUserModelId("com.albiagent.desktop");
 
 /** The origin of the panel; set once the kernel is up. Nothing else may be shown or use the shell. */
 let panelOrigin = "";
@@ -112,7 +112,7 @@ async function main(): Promise<void> {
           (options) =>
             dialog.showOpenDialog({
               ...options,
-              title: "Choose the folder Albireo works in",
+              title: "Choose the folder Albiagent works in",
               properties: ["openDirectory", "createDirectory"],
             }),
           undefined,
@@ -132,7 +132,7 @@ async function main(): Promise<void> {
   } catch (err) {
     // Messages from the manager and the vault are written for users; anything else may carry paths.
     const known = err instanceof Error && ["ManagerError", "VaultError", "StoreError"].includes(err.name);
-    dialog.showErrorBox(TITLE, known ? (err as Error).message : "Albireo could not start.");
+    dialog.showErrorBox(TITLE, known ? (err as Error).message : "Albiagent could not start.");
     app.exit(1);
     return;
   }

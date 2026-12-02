@@ -1,6 +1,6 @@
-# @albireo/server
+# @albiagent/server
 
-`src/index.ts` 导出 `startPanelServer(source, opts)`，把运行中的会话暴露给 GUI 面板：`source` 是 `SessionManager`（多个会话），或者一个 `Session`（当作唯一的会话，用 `SessionManager.single` 包起来）。`src/manager.ts` 是 `SessionManager`。`src/workspace.ts` 是工作区的只读视图（git 变更、diff、文件列表、预览）；`src/dirs.ts` 是用户配置目录下的持久化路径（`defaultSessionsDir` / `defaultArtifactsDir` / `defaultSkillsDir` / `defaultMcpConfigFile`，命令行和桌面应用共用）；`src/protocol.ts` 只放面板和宿主之间约定的类型（无任何导入）：这些路由的响应，以及 Electron 外壳注入给页面的 `DesktopBridge`（不是 HTTP 路由），经 `@albireo/server/protocol` 子路径导出给面板和外壳做类型导入。
+`src/index.ts` 导出 `startPanelServer(source, opts)`，把运行中的会话暴露给 GUI 面板：`source` 是 `SessionManager`（多个会话），或者一个 `Session`（当作唯一的会话，用 `SessionManager.single` 包起来）。`src/manager.ts` 是 `SessionManager`。`src/workspace.ts` 是工作区的只读视图（git 变更、diff、文件列表、预览）；`src/dirs.ts` 是用户配置目录下的持久化路径（`defaultSessionsDir` / `defaultArtifactsDir` / `defaultSkillsDir` / `defaultMcpConfigFile`，命令行和桌面应用共用）；`src/protocol.ts` 只放面板和宿主之间约定的类型（无任何导入）：这些路由的响应，以及 Electron 外壳注入给页面的 `DesktopBridge`（不是 HTTP 路由），经 `@albiagent/server/protocol` 子路径导出给面板和外壳做类型导入。
 
 ## 协议
 
@@ -12,7 +12,7 @@
 - `GET /sessions`（列表：运行中的和磁盘上保存的，加上用过的工作区）、`POST /sessions`（起一个新会话，body 可空）、`POST /sessions/:id/open`（把保存的会话恢复进内存）、`DELETE /sessions/:id`（中止并删掉）。字段以 `src/protocol.ts` 为准；错误是 `{ error, code }`（`invalid` 400、`not_found` 404、`unsupported` 409）。只有一个固定会话（传入 `Session`）时后三个返回 409。
 - 会话列表和 vault 一样不是 `Session` 事件：列表变化（增删、开始或结束一轮、审批请求出现或被回答、收到消息、切换模型）时 server 向**所有** SSE 连接推 `{ type: "sessions_changed" }`，面板收到后重新 `GET /sessions`；管理器把一阵连续的变化合并成一次通知。
 - `GET /workspace/{changes,diff,files,file}`：面板右侧栏用的**只读**路由，都可带 `session` 参数，以那个会话的工作区为根（每个目录一个 `Workspace`）。参数和响应字段以 `src/protocol.ts` 为准；错误是 `{ error, code }`（路径越界 400、不存在 404），消息里不回显路径，也不透出 git 的输出，其余失败一律 `internal error`。其他方法打到 `/workspace/*` 都是 404。
-- `/secrets`（`GET`）、`/secrets/{unlock,provider,service,lock}`（`POST`）、`/secrets/service/:scope/:name`（`DELETE`）以及 `/providers`（`POST`）、`/providers/:id`（`DELETE`）：管理加密 vault、按作用域隔离的工具服务密钥与 `providers.json` 自定义 provider，全部交给 `opts.secrets`（`@albireo/vault` 的 `SecretManager`）处理；没传时 `GET /secrets` 返回 `{ enabled: false }`。请求和响应的字段以 `SecretManager` 的类型为准，错误码映射见 `VAULT_STATUS`。`SessionManager` 可选接收 `secrets`（`VaultSecretResolver`）并透传给每个会话。
+- `/secrets`（`GET`）、`/secrets/{unlock,provider,service,lock}`（`POST`）、`/secrets/service/:scope/:name`（`DELETE`）以及 `/providers`（`POST`）、`/providers/:id`（`DELETE`）：管理加密 vault、按作用域隔离的工具服务密钥与 `providers.json` 自定义 provider，全部交给 `opts.secrets`（`@albiagent/vault` 的 `SecretManager`）处理；没传时 `GET /secrets` 返回 `{ enabled: false }`。请求和响应的字段以 `SecretManager` 的类型为准，错误码映射见 `VAULT_STATUS`。`SessionManager` 可选接收 `secrets`（`VaultSecretResolver`）并透传给每个会话。
 - vault 或 provider 定义变化不是 Session 事件：server 会向所有 SSE 连接推一条 `{ type: "secrets_changed" }`，面板收到后重新 `GET /secrets`。`GET /secrets` 也会先调用 `SecretManager.reloadProviderConfig()`，因此外部进程修改 `providers.json` 后，下次面板刷新即可看到（只有内容真的变化时才广播，不会自激循环）。重载失败不影响返回状态。`POST /providers` 不收 key（带 `apiKey` 会被拒绝），key 只走 `POST /secrets/provider`。
 
 ## 安全（这是硬性要求，不是可选项）
@@ -21,7 +21,7 @@ Agent 能执行任意命令，所以这个服务必须锁死：
 
 - 只绑定 `127.0.0.1`。
 - 校验 `Host` 头，只接受回环地址加实际端口，防 DNS rebinding。
-- 每次启动生成随机 token。所有请求都要带上，可以放在 `?token=` 或 `x-albireo-token` 头里，用常量时间比较。
+- 每次启动生成随机 token。所有请求都要带上，可以放在 `?token=` 或 `x-albiagent-token` 头里，用常量时间比较。
 - body 有大小上限。
 
 新增路由时，它必须经过同一套检查（检查写在 handler 开头，别在它前面插路由）。要做远程访问是另一件事，需要单独设计，不要放宽现有检查。

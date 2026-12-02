@@ -1,4 +1,4 @@
-import type { ScopedSecretResolver, SecretResolver } from "@albireo/core";
+import type { ScopedSecretResolver, SecretResolver } from "@albiagent/core";
 import { VaultError } from "./errors.js";
 import { isValidServiceScope, isValidServiceSecretName, type VaultStore } from "./store.js";
 
@@ -51,10 +51,10 @@ export class VaultSecretResolver implements SecretResolver {
       throw new VaultError("invalid", `Invalid secret name "${String(name)}".`);
     }
     if (this.vault.error) {
-      throw new VaultError("unavailable", `The Albireo vault could not be opened: ${this.vault.error}`);
+      throw new VaultError("unavailable", `The Albiagent vault could not be opened: ${this.vault.error}`);
     }
     if (this.vault.state === "locked") {
-      throw new VaultError("locked", "The Albireo vault is locked; unlock it to access service secrets.");
+      throw new VaultError("locked", "The Albiagent vault is locked; unlock it to access service secrets.");
     }
     if (this.vault.state === "uninitialized") return undefined;
     return this.vault.read().services?.[scope]?.[name];
@@ -63,10 +63,10 @@ export class VaultSecretResolver implements SecretResolver {
   async keys(scope: string): Promise<string[]> {
     this.assertPermittedScope(scope);
     if (this.vault.error) {
-      throw new VaultError("unavailable", `The Albireo vault could not be opened: ${this.vault.error}`);
+      throw new VaultError("unavailable", `The Albiagent vault could not be opened: ${this.vault.error}`);
     }
     if (this.vault.state === "locked") {
-      throw new VaultError("locked", "The Albireo vault is locked; unlock it to access service secrets.");
+      throw new VaultError("locked", "The Albiagent vault is locked; unlock it to access service secrets.");
     }
     if (this.vault.state === "uninitialized") return [];
     return Object.keys(this.vault.read().services?.[scope] ?? {}).sort();

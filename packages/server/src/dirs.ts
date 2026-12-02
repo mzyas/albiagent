@@ -1,5 +1,5 @@
 import path from "node:path";
-import { defaultVaultDir } from "@albireo/vault";
+import { defaultVaultDir } from "@albiagent/vault";
 
 /**
  * Where conversations are kept: beside the vault (in `dir`, the per-user config dir by default), never

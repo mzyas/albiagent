@@ -178,16 +178,16 @@ importers:
 
   packages/cli:
     dependencies:
-      '@albireo/core':
+      '@albiagent/core':
         specifier: workspace:*
         version: link:../core
-      '@albireo/server':
+      '@albiagent/server':
         specifier: workspace:*
         version: link:../server
-      '@albireo/store':
+      '@albiagent/store':
         specifier: workspace:*
         version: link:../store
-      '@albireo/vault':
+      '@albiagent/vault':
         specifier: workspace:*
         version: link:../vault
 
@@ -205,16 +205,16 @@ importers:
 
   packages/desktop:
     dependencies:
-      '@albireo/core':
+      '@albiagent/core':
         specifier: workspace:*
         version: link:../core
-      '@albireo/server':
+      '@albiagent/server':
         specifier: workspace:*
         version: link:../server
-      '@albireo/store':
+      '@albiagent/store':
         specifier: workspace:*
         version: link:../store
-      '@albireo/vault':
+      '@albiagent/vault':
         specifier: workspace:*
         version: link:../vault
     devDependencies:
@@ -231,13 +231,13 @@ importers:
         specifier: ^1.9.20
         version: 1.9.20
     devDependencies:
-      '@albireo/core':
+      '@albiagent/core':
         specifier: workspace:*
         version: link:../core
-      '@albireo/server':
+      '@albiagent/server':
         specifier: workspace:*
         version: link:../server
-      '@albireo/vault':
+      '@albiagent/vault':
         specifier: workspace:*
         version: link:../vault
       vite:
@@ -252,25 +252,25 @@ importers:
 
   packages/server:
     dependencies:
-      '@albireo/core':
+      '@albiagent/core':
         specifier: workspace:*
         version: link:../core
-      '@albireo/store':
+      '@albiagent/store':
         specifier: workspace:*
         version: link:../store
-      '@albireo/vault':
+      '@albiagent/vault':
         specifier: workspace:*
         version: link:../vault
 
   packages/store:
     dependencies:
-      '@albireo/core':
+      '@albiagent/core':
         specifier: workspace:*
         version: link:../core
 
   packages/vault:
     dependencies:
-      '@albireo/core':
+      '@albiagent/core':
         specifier: workspace:*
         version: link:../core
 

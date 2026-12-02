@@ -17,7 +17,7 @@ import {
   type ProviderAuthMode,
   type ProviderHeaders,
   type WireApi,
-} from "@albireo/core";
+} from "@albiagent/core";
 import { isCredentialHeader, parseBaseURL } from "./credentials.js";
 import { VaultError } from "./errors.js";
 import { defaultVaultDir, writeFileAtomic } from "./fs.js";
@@ -527,7 +527,7 @@ export function validateProviderEntry(id: unknown, raw: unknown): ProviderConfig
   if ("apiKey" in raw || "authToken" in raw) {
     throw new VaultError(
       "invalid",
-      `Provider "${id}" must not contain apiKey or authToken in ${PROVIDERS_FILE}. Store credentials in the Albireo vault via the panel or \`albireo keys set ${id}\`.`,
+      `Provider "${id}" must not contain apiKey or authToken in ${PROVIDERS_FILE}. Store credentials in the Albiagent vault via the panel or \`albiagent keys set ${id}\`.`,
     );
   }
   for (const key of Object.keys(raw)) {

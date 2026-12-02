@@ -1,6 +1,6 @@
-# @albireo/vault
+# @albiagent/vault
 
-本地加密凭据库。CLI 和 server 的 API 凭据**只**从这里来，不读环境变量。依赖 `@albireo/core`（构建 Provider），只用 Node 内置模块，没有第三方运行时依赖。公开 API 从 `src/index.ts` 导出。
+本地加密凭据库。CLI 和 server 的 API 凭据**只**从这里来，不读环境变量。依赖 `@albiagent/core`（构建 Provider），只用 Node 内置模块，没有第三方运行时依赖。公开 API 从 `src/index.ts` 导出。
 
 ## 模块
 
@@ -29,9 +29,10 @@
 - **非敏感配置与凭据分离**：`providers.json` 与 `vault.enc.json` 同目录（永不进工作区），严禁出现 `apiKey` / `authToken`。URL query 只允许版本类参数，不允许 fragment；`anthropic-messages` 的 baseURL 连空的 `?` 都不能带（Anthropic SDK 会把请求路径拼在 `?` 后面）。registry 构建 provider 前会对最终的 baseURL（vault override 或定义里的）再查一遍，过不了就注册 `UnconfiguredProvider`，所以按旧规则存的 override、或者改了线协议之后不再适用的 override 都发不出请求。这个判断和缺 key 的判断都在 `providerProblem` 里，状态里的 `configured` / `problem` 和 CLI 的就绪检查也用它，所以不会出现显示可用、一发请求就失败的情况。header 名看起来像凭据（key、token、密码、签名、cookie 一类）就拒绝，其余元数据头照收，因为网关各有自己的头，白名单跟不上；规则都在 `credentials.ts`。`null` 抑制头仍允许。网关额外要求的凭据头（不是 provider 的那一个 API key）目前没有地方存。损坏的 `providers.json` 不会阻断启动：整个文件读不了或不是合法 JSON 时，首次打开回退到内置 provider，运行中重载则保留上次有效的定义；加载过条目的文件突然不存在时，隔一小会儿再看一次（编辑器改名保存时会短暂缺失），仍不存在才当作删除；单个条目无效时只跳过该条目（运行中重载保留它上次的有效版本），其余条目照常加载。两种情况都记录 `error`。写入前仍要求整个文件有效，避免悄悄丢掉用户手写的条目。vault 里的 baseURL override 也走同一套 URL 校验。
 - **密钥不出现在任何响应或事件里**。对外只给 `ProviderSecretView`（`hasKey`、`maskApiKey` 的提示、配置元信息）与按作用域分发的 `services` 掩码提示；自定义 header（含 `models[].headers`）只暴露名字，值一律替换为掩码，`null` 抑制头保持 `null`。`VaultSecretResolver` 只读取解密后的 `services` 命名空间且受 `allowedScopes` 与单作用域封装限制，绝不向工具暴露 `providers` 或环境变量。vault 里的 baseURL override 显示时，版本参数以外的 query 值、内嵌的用户信息和 fragment 也打码（旧数据可能带凭据）；是打码而不是删掉，这样用户看得出它为什么被拒。Provider 抛出的错误经 `redactError` 去掉 key。
 - **密钥不进 argv**。和系统凭据库交互的子进程，数据只走 stdin/stdout；可执行文件用绝对路径（Linux 的 `secret-tool` 除外）。
+- **三个标识是和磁盘、系统凭据库之间的约定，不能随手改**：`crypto.ts` 的 `HKDF_INFO`、`protector.ts` 的 `DPAPI_ENTROPY` 和系统凭据库的 `SERVICE`。前两个参与密钥派生和 DPAPI 解封，第三个用来找到已存的主密钥；改了其中任何一个，已有的 vault 就打不开。它们随产品改名（`albireo` → `albiagent`）改过一次，那时项目还没发布，所以没做迁移，改名前建的 vault 打不开；以后再改就要升 `VAULT_VERSION` 并做迁移，批量改名时也要先想清楚它们。
 - **文件头进 AAD**，每次写入换新 IV；`parseEnvelope` 在派生密钥之前就拒绝不认识的版本或 scrypt 参数（防止篡改文件触发昂贵计算）。改格式就升 `VAULT_VERSION`。
 - **写入是原子的**：同目录临时文件 + rename，POSIX 下目录 `0700`、文件 `0600`。`VaultStore` 和 `ProviderConfigStore` 的写操作均经内部队列串行执行。
-- **多个进程可能同时打开同一个 vault**，例如运行中的内核和 `albireo keys`。`updateProvider` 先重新读取并解密磁盘上的文件，在它的基础上修改，不会丢掉另一个进程写入的内容。`initialize` 在磁盘上已有 vault 时拒绝执行，不会覆盖它，也不会覆盖它的主密钥。文件被换成另一个 vault（salt 不同）时，写入直接报错。没有跨进程锁：两个进程在同一毫秒级窗口里写入时，仍可能丢失其中一次。只读的内存副本不会自动刷新。
+- **多个进程可能同时打开同一个 vault**，例如运行中的内核和 `albiagent keys`。`updateProvider` 先重新读取并解密磁盘上的文件，在它的基础上修改，不会丢掉另一个进程写入的内容。`initialize` 在磁盘上已有 vault 时拒绝执行，不会覆盖它，也不会覆盖它的主密钥。文件被换成另一个 vault（salt 不同）时，写入直接报错。没有跨进程锁：两个进程在同一毫秒级窗口里写入时，仍可能丢失其中一次。只读的内存副本不会自动刷新。
 - 锁定时把内存中的密钥 `Buffer` 清零。JS 字符串（解密后的 API key）无法清零，这是已知限制。
 - **vault 条目按 provider ID 存，不能被同 ID 的新 provider 继承**。`POST /providers`（`upsertProviderConfig`）不收 key，key 只走 `setProvider`。新建自定义 provider（磁盘上的文件没有这个 ID；内存里还有也算，比如手工删掉后还没重载，或者只因正在使用而保留）时，`ProviderConfigStore.upsert` 在严格读到文件可写之后、写入之前调用 `beforeCreate`，由 `SecretManager` 清掉 vault 里同 ID 的残留；文件有无效条目时直接失败，不碰 vault。内置 provider 的覆写不算新建。口令 vault 锁定时拒绝新建和删除（解锁就能继续，状态里的 `needsUnlock` 为 true）；vault 根本打不开（`vault.error`）时拒绝新建、允许删除：这时残留清不掉，等 vault 恢复就会被新 provider 继承；删除留下的 key 则会在下次新建时清掉。如果本进程认为 vault 尚处于 `uninitialized`、但磁盘上已有其他进程创建的 `vault.enc.json`，新建和删除也会一并拒绝直到重启。删除先删配置再删 key（完成后再刷新一次 registry 和会话）：配置写不进去时什么都没丢，key 没删掉的残留由下次新建清掉。手工从文件里删掉再手工加回同一个 ID，会沿用 vault 里的旧 key，这是已知行为。
 - `ProviderConfigStore` 的 `reload`、`upsert`、`remove` 都在同一个队列段里完成读盘和提交，不会被并发写入夹在中间，用旧内容覆盖新内容。**会话用的 provider 一定已注册**：`SecretManager` 跟踪所有会话（`track` 加一个、返回的函数去掉它；`attach` 是只跟一个的旧写法），用 `watch` 订阅 store，每次提交时同步做两件事，中间不留空档。一是问每个会话当前的 provider（`keep`，返回它们的列表，任何一个会话在用的都保留；会话被去掉后再重载一次，不再被用的就清掉），文件里没有它就保留上次的定义并在 `configError` 里提示，其余改动照常生效；二是重新注册 registry 并刷新会话（`committed`）。所以提交之前切过去的 provider 会被保留，提交之后它已经注销，切换本身就会失败。会话切走后自动重载把保留的定义去掉。正在使用的 provider 删不掉：`remove` 开始前检查一次，写完文件提交前再检查一次；写文件期间被切成当前 provider 时，把文件原来的文本逐字写回（不是重新序列化）并报“正在使用”，配置、注册和 key 都不变；写回也失败时，内存跟着文件走，它变成“因正在使用而保留”（`configError` 会提示），删除照样报“正在使用”。`dispose()` 取消订阅。活跃 provider 的配置修改照常生效：空闲时立即生效，运行中则等本轮结束。`reloadProviderConfig()` 只在定义、错误或保留状态真的变化时才通知，因此可被 `GET /secrets` 反复调用。

@@ -1,5 +1,5 @@
 // Wire types of the workspace routes. Types only, no imports: the panel reads them through the
-// `@albireo/server/protocol` export, so a change here breaks its build instead of its runtime.
+// `@albiagent/server/protocol` export, so a change here breaks its build instead of its runtime.
 
 export type ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
@@ -123,7 +123,7 @@ export interface CheckpointsResponse {
 }
 
 /**
- * What the desktop app's window gives the page as `window.albireo` (the page is also opened in plain
+ * What the desktop app's window gives the page as `window.albiagent` (the page is also opened in plain
  * browsers, where there is none). Not an HTTP route: the shell and the page agree on this shape, and
  * nothing here reaches the file system except through the shell's own checks.
  */

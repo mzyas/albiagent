@@ -22,7 +22,7 @@ import {
   type TurnRequest,
   type TurnResult,
   type WireApi,
-} from "@albireo/core";
+} from "@albiagent/core";
 import { baseURLProblem } from "./credentials.js";
 import {
   defaultProviderDefinitions,
@@ -157,15 +157,15 @@ export function problemWith(
   if (urlProblem) {
     return {
       cause: "base-url",
-      message: `${def.name} cannot be used: ${urlProblem} Change or clear the base URL under "API Keys" in the panel, or with \`albireo keys set ${def.id} --keep-key --base-url ""\`.`,
+      message: `${def.name} cannot be used: ${urlProblem} Change or clear the base URL under "API Keys" in the panel, or with \`albiagent keys set ${def.id} --keep-key --base-url ""\`.`,
     };
   }
   if (def.auth === "none" || entry?.apiKey) return undefined;
   const message = vault.error
-    ? `The Albireo vault could not be opened, so the ${def.name} API key is unavailable: ${vault.error}`
+    ? `The Albiagent vault could not be opened, so the ${def.name} API key is unavailable: ${vault.error}`
     : vault.state === "locked"
-      ? `The Albireo vault is locked, so the ${def.name} API key is unavailable. Unlock it under "API Keys" in the panel.`
-      : `The ${def.name} API key is not configured in the Albireo vault. Add it under "API Keys" in the panel, or with \`albireo keys set ${def.id}\`.`;
+      ? `The Albiagent vault is locked, so the ${def.name} API key is unavailable. Unlock it under "API Keys" in the panel.`
+      : `The ${def.name} API key is not configured in the Albiagent vault. Add it under "API Keys" in the panel, or with \`albiagent keys set ${def.id}\`.`;
   return { cause: "key", message };
 }
 

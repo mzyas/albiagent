@@ -1,4 +1,4 @@
-# @albireo/core
+# @albiagent/core
 
 无头内核。不依赖任何界面，也不依赖其他 workspace 包。公开 API 全部从 `src/index.ts` 导出：新增导出要在那里加上。
 
@@ -30,7 +30,7 @@
 | `src/tools/glob.ts`    | 小型 glob → `RegExp`，给 `grep` 的 `include` 用                                                                                                                                                                                                                                                                                                                                 |
 | `src/providers/`       | `anthropic.ts`（`anthropic-messages`）、`openai.ts`（`openai-completions`）、`openai-responses.ts`（`openai-responses`）、`google.ts`（`google-generative-ai`）、`media.ts`（图片 MIME / base64 / 大小校验）、`scripted.ts`（测试用）、`index.ts`（`ProviderRegistry`、`defaultRegistry`）                                                                                      |
 
-各适配器按线协议复用：接收自定义 `id`、`auth`（`api-key | bearer | none`）、`headers`、`compat`（`AnthropicCompat` / `OpenAICompletionsCompat` / `OpenAIResponsesCompat` / `GoogleCompat`）与模型级覆写（`modelOverrides`），同时导出默认模型和默认 `baseURL` 常量（`*_DEFAULT_MODEL`、`*_DEFAULT_BASE_URL`），vault 用它们显式构造客户端；图片统一经 `media.ts` 校验后按厂商格式原生透传（拒绝 SVG、远程 URL、data URI 与超限载荷，非法图片降级为省略说明）。`defaultRegistry` 从环境变量读配置，只给 `test-live` 用；CLI 的 registry 来自 `@albireo/vault`。
+各适配器按线协议复用：接收自定义 `id`、`auth`（`api-key | bearer | none`）、`headers`、`compat`（`AnthropicCompat` / `OpenAICompletionsCompat` / `OpenAIResponsesCompat` / `GoogleCompat`）与模型级覆写（`modelOverrides`），同时导出默认模型和默认 `baseURL` 常量（`*_DEFAULT_MODEL`、`*_DEFAULT_BASE_URL`），vault 用它们显式构造客户端；图片统一经 `media.ts` 校验后按厂商格式原生透传（拒绝 SVG、远程 URL、data URI 与超限载荷，非法图片降级为省略说明）。`defaultRegistry` 从环境变量读配置，只给 `test-live` 用；CLI 的 registry 来自 `@albiagent/vault`。
 
 ## 不变量（改动时别破坏）
 
@@ -59,7 +59,7 @@
 
 ## 加一个线协议适配器
 
-新增兼容现有线协议（`anthropic-messages` / `openai-completions` / `openai-responses` / `google-generative-ai`）的端点不需要改 `@albireo/core`，直接在 `providers.json` 或面板中声明即可。只有新增全新的线协议时才需要加适配器：
+新增兼容现有线协议（`anthropic-messages` / `openai-completions` / `openai-responses` / `google-generative-ai`）的端点不需要改 `@albiagent/core`，直接在 `providers.json` 或面板中声明即可。只有新增全新的线协议时才需要加适配器：
 
 1. 在 `src/providers/` 新建适配器，实现 `Provider.runTurn`：流式输出 `StreamEvent`，最后返回中立的 `TurnResult`，并支持自定义 `id`、`auth`、`headers`、`compat`。
 2. 在 `types.ts` 扩展 `WireApi` 并定义 wire API 常量（参照 `ANTHROPIC_MESSAGES_API` / `OPENAI_COMPLETIONS_API`），写进 `native.api`。
@@ -69,4 +69,5 @@
 ## 测试
 
 - `test/*.test.mjs`：`node --test`，导入 `../dist/index.js`，所以要先 `pnpm build`。用 `ScriptedProvider` 把模型输出脚本化，不会访问网络。
-- `test-live/live-check.mjs`：真实 API 冒烟检查，没有密钥的厂商会跳过。命令是 `pnpm build && pnpm --filter @albireo/core test:live`，不进 CI。
+- `test/compat-matrix.test.mjs`：根 README 里「兼容矩阵」的依据。同一段中立历史分别重建成四种线协议，检查哪些内容保留、变形或丢失。**改了适配器或 `normalizeHistory` 的行为，要同时改这个测试和 README 里的表**，否则公开的说法就和代码对不上了。
+- `test-live/live-check.mjs`：真实 API 冒烟检查，没有密钥的厂商会跳过。命令是 `pnpm build && pnpm --filter @albiagent/core test:live`，不进 CI。

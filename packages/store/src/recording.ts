@@ -1,6 +1,6 @@
 import { appendFile, open } from "node:fs/promises";
 import path from "node:path";
-import type { HistoryEvent, Session } from "@albireo/core";
+import type { HistoryEvent, Session } from "@albiagent/core";
 import { ensurePrivateDir, writeFileAtomic } from "./files.js";
 import {
   type BranchRecord,

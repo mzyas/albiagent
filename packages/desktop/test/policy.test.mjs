@@ -84,10 +84,10 @@ test("the workspace comes from the first argument that is not a flag", () => {
   assert.equal(workspaceArg(["electron.exe", ".", "--remote-debugging-port=9333", "D:\\work"], true), "D:\\work");
   assert.equal(workspaceArg(["electron.exe", "."], true), undefined);
   // Packaged: [app, ...args].
-  assert.equal(workspaceArg(["Albireo.exe", "/home/me/project"], false), "/home/me/project");
-  assert.equal(workspaceArg(["Albireo.exe", "--no-sandbox"], false), undefined);
-  assert.equal(workspaceArg(["Albireo.exe"], false), undefined);
-  assert.equal(workspaceArg(["Albireo.exe", "", "x"], false), "x");
+  assert.equal(workspaceArg(["Albiagent.exe", "/home/me/project"], false), "/home/me/project");
+  assert.equal(workspaceArg(["Albiagent.exe", "--no-sandbox"], false), undefined);
+  assert.equal(workspaceArg(["Albiagent.exe"], false), undefined);
+  assert.equal(workspaceArg(["Albiagent.exe", "", "x"], false), "x");
 });
 
 test("the preload script uses the same message name as the main process", async () => {

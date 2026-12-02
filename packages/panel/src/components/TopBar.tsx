@@ -39,7 +39,7 @@ export function TopBar() {
       </Button>
       <div class="brand">
         <Logo />
-        <span>Albireo</span>
+        <span>Albiagent</span>
       </div>
       <Badge variant="pill" tone={statusTone()} data-state={state()} role="status">
         {state()}

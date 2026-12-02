@@ -43,7 +43,7 @@ test("domain-agnostic session runs without cwd or tools and uses generic prompt"
 });
 
 test("createCodingPack mounts onto a cwd-less session, enforces workspace bounds, and disposes cleanly", async () => {
-  const w = await mkdtemp(path.join(tmpdir(), "albireo-pack-"));
+  const w = await mkdtemp(path.join(tmpdir(), "albiagent-pack-"));
   try {
     await writeFile(path.join(w, "note.txt"), "inside workspace");
     const { provider, registry } = makeProvider([
@@ -209,7 +209,7 @@ test("builtinTools declare expected capabilities and concurrency and require cwd
   const readTool = builtinTools.find((t) => t.name === "read_file");
   await assert.rejects(readTool.run({ path: "a.txt" }, {}), /requires a workspace directory/);
 
-  const w = await mkdtemp(path.join(tmpdir(), "albireo-bound-"));
+  const w = await mkdtemp(path.join(tmpdir(), "albiagent-bound-"));
   try {
     await writeFile(path.join(w, "a.txt"), "bound");
     const boundRead = createCodingTools({ cwd: w }).find((t) => t.name === "read_file");

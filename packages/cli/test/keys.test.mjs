@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { MemoryKeyProtector, VaultStore } from "@albireo/vault";
+import { MemoryKeyProtector, VaultStore } from "@albiagent/vault";
 import { runKeysCommand } from "../dist/keys.js";
 import { CancelledError } from "../dist/tty.js";
 
@@ -12,7 +12,7 @@ const OPENAI_KEY = "sk-openai-0123456789abcdef";
 const PASS = "correct horse battery staple";
 
 async function withDir(fn) {
-  const dir = await mkdtemp(path.join(tmpdir(), "albireo-keys-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "albiagent-keys-"));
   try {
     await fn(dir);
   } finally {
@@ -194,7 +194,7 @@ test("usage errors exit with 2, read nothing and never echo stray arguments", ()
 
     const help = fakeIO();
     assert.equal(await keys(dir, protector, ["--help"], help), 0);
-    assert.match(help.out, /albireo keys set <provider>/);
+    assert.match(help.out, /albiagent keys set <provider>/);
   }));
 
 test("cancelling a prompt exits with 130 and changes nothing", () =>

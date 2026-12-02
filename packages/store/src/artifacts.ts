@@ -7,7 +7,7 @@ import {
   type ArtifactStore,
   newArtifactId,
   sliceArtifactText,
-} from "@albireo/core";
+} from "@albiagent/core";
 import { ensurePrivateDir, isMissing, writeFileAtomic } from "./files.js";
 import { assertValidId, isObject } from "./format.js";
 

@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { builtinTools, ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
-import { SessionStore } from "@albireo/store";
+import { builtinTools, ProviderRegistry, ScriptedProvider, Session } from "@albiagent/core";
+import { SessionStore } from "@albiagent/store";
 import {
   chooseSession,
   defaultSessionsDir,
@@ -19,7 +19,7 @@ import {
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
 async function sandbox() {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-cli-sessions-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-cli-sessions-"));
   const cwd = path.join(root, "work");
   await mkdir(cwd);
   return { root, cwd, done: () => rm(root, { recursive: true, force: true }) };
@@ -75,7 +75,7 @@ test("chooseSession picks nothing, the latest of the workspace, or an explicit i
   }
 });
 
-// ---- albireo sessions ------------------------------------------------------------------------
+// ---- albiagent sessions ------------------------------------------------------------------------
 
 test("sessions lists this workspace, or all of them, and deletes by id", async () => {
   const s = await sandbox();
@@ -144,7 +144,7 @@ test("sessions reports usage mistakes and store errors without leaking paths", a
 
     const help = await run(["--help"]);
     assert.equal(help.code, 0);
-    assert.match(help.io.out, /albireo sessions/);
+    assert.match(help.io.out, /albiagent sessions/);
   } finally {
     await s.done();
   }
@@ -401,7 +401,7 @@ test("a panel that connects to a continued session is shown the earlier conversa
       );
 
       // The panel can also see this session in the list and start another one beside it.
-      const headers = { "x-albireo-token": new URL(url).searchParams.get("token") };
+      const headers = { "x-albiagent-token": new URL(url).searchParams.get("token") };
       const listed = await (await fetch(new URL("/sessions", url), { headers })).json();
       assert.equal(listed.canCreate, true);
       assert.deepEqual(

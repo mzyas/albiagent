@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { builtinTools, Session } from "@albireo/core";
+import { builtinTools, Session } from "@albiagent/core";
 import { newKdf, parseEnvelope, seal, unseal } from "../dist/crypto.js";
 import {
   createVaultRegistry,
@@ -22,7 +22,7 @@ const KEY = "sk-ant-test-0123456789abcdefWXYZ";
 const PASS = "correct horse battery staple";
 
 async function tempDir() {
-  return mkdtemp(path.join(tmpdir(), "albireo-vault-"));
+  return mkdtemp(path.join(tmpdir(), "albiagent-vault-"));
 }
 
 async function withDir(fn) {
@@ -205,7 +205,7 @@ test("the vault registry never falls back to API keys in the environment", () =>
         assert.ok(provider instanceof UnconfiguredProvider);
         await assert.rejects(
           provider.runTurn({}, () => {}),
-          /not configured in the Albireo vault/,
+          /not configured in the Albiagent vault/,
         );
       }
     } finally {
@@ -324,7 +324,7 @@ test("a write merges with what another process saved since this store was opened
     await kernel.initialize();
     await kernel.updateProvider("anthropic", { apiKey: KEY });
 
-    // e.g. `albireo keys set openai` while the kernel keeps running
+    // e.g. `albiagent keys set openai` while the kernel keeps running
     const cli = await VaultStore.open({ dir, protector });
     await cli.updateProvider("openai", { apiKey: "sk-openai-0123456789abcdef" });
 

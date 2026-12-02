@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import type { ContentPart, Message, ToolResultPart } from "@albireo/core";
+import type { ContentPart, Message, ToolResultPart } from "@albiagent/core";
 
 /** Version of the file format. Bump it when the records change in a way old readers can't handle. */
 export const FORMAT_VERSION = 2;
@@ -180,7 +180,7 @@ export function parseHeader(line: string, expectedId: string): HeaderRecord {
     throw new StoreError("corrupt", "The session file does not start with a valid header.");
   }
   if (value.v > FORMAT_VERSION) {
-    throw new StoreError("unsupported", "This session was saved by a newer version of Albireo.");
+    throw new StoreError("unsupported", "This session was saved by a newer version of Albiagent.");
   }
   if (value.id !== expectedId || typeof value.createdAt !== "number" || typeof value.cwd !== "string") {
     throw new StoreError("corrupt", "The session file does not match its name.");

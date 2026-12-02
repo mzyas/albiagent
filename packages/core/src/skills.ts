@@ -57,11 +57,11 @@ function stripQuotes(s: string): string {
   return s;
 }
 
-/** Standard ordered skill discovery roots: workspace `.albireo/skills`, `.agents/skills`, then user dir. */
+/** Standard ordered skill discovery roots: workspace `.albiagent/skills`, `.agents/skills`, then user dir. */
 export function defaultWorkspaceSkillRoots(cwd: string, userSkillsDir?: string): SkillRoot[] {
   const root = path.resolve(cwd);
   const out: SkillRoot[] = [
-    { dir: path.join(root, ".albireo", "skills"), source: "workspace" },
+    { dir: path.join(root, ".albiagent", "skills"), source: "workspace" },
     { dir: path.join(root, ".agents", "skills"), source: "workspace" },
   ];
   if (userSkillsDir?.trim()) {

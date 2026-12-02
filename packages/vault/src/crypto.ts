@@ -6,7 +6,10 @@ export const VAULT_VERSION = 1;
 export const SCRYPT_PARAMS = Object.freeze({ N: 32768, r: 8, p: 1 });
 /** 128·N·r is exactly Node's default scrypt `maxmem` (32 MiB), and OpenSSL needs a little more. */
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
-const HKDF_INFO = "albireo-vault-v1";
+// Part of the key derivation: a vault sealed under one value can only be opened with that value, so changing it
+// without a new VAULT_VERSION and a migration orphans every existing vault. It was renamed with the product
+// (from "albireo-vault-v1") while the project was unreleased, so nothing migrates.
+const HKDF_INFO = "albiagent-vault-v1";
 const KEY_LEN = 32;
 const SALT_LEN = 16;
 const IV_LEN = 12;

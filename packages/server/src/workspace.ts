@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import type { Dirent } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
-import { commandEnv, resolveInside } from "@albireo/core";
+import { commandEnv, resolveInside } from "@albiagent/core";
 import type { ChangedFile, ChangeStatus, Changes, FileDiff, FileList, FilePreview } from "./protocol.js";
 
 // Read-only views of the workspace for the panel: what changed, one file's diff, the file list for `@`
