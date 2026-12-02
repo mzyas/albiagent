@@ -10,6 +10,9 @@
       "default": "./dist/index.js"
     }
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "test": "node --test \"test/**/*.test.mjs\"",
     "test:live": "node test-live/live-check.mjs"

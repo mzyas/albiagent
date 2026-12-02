@@ -6,6 +6,9 @@
     "albireo": "dist/cli.js",
     "albi": "dist/cli.js"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "test": "node --test \"test/**/*.test.mjs\""
   },
