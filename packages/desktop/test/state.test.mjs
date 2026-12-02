@@ -33,7 +33,7 @@ test("junk is an empty state", () => {
 });
 
 test("writing and reading go through a file, atomically", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "albireo-desktop-state-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "albiagent-desktop-state-"));
   try {
     const file = path.join(dir, "nested", "state.json");
     assert.deepEqual(await readState(file), {}, "missing file");

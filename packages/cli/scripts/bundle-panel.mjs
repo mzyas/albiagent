@@ -1,4 +1,4 @@
-// Packing hooks for @albireo/cli.
+// Packing hooks for @albiagent/cli.
 //   copy  (prepack):  put the built panel, a single index.html, into ./panel so the tarball carries it.
 //   clean (postpack): remove that copy again, so a stale one never shadows the repo's own panel build.
 import { cp, mkdir, rm, stat } from "node:fs/promises";
@@ -14,7 +14,7 @@ if (mode === "copy") {
   try {
     await stat(source);
   } catch {
-    console.error("bundle-panel: packages/panel/dist/index.html is missing; build @albireo/panel first");
+    console.error("bundle-panel: packages/panel/dist/index.html is missing; build @albiagent/panel first");
     process.exit(1);
   }
   await rm(target, { recursive: true, force: true });

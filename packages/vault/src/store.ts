@@ -183,10 +183,10 @@ export class VaultStore {
   initialize(passphrase?: string): Promise<void> {
     return this.exclusive(async () => {
       if (this.kdf || this.broken) throw new VaultError("invalid", "The vault already exists.");
-      // Another Albireo process (e.g. `albireo keys` next to a running kernel) may have created it
+      // Another Albiagent process (e.g. `albiagent keys` next to a running kernel) may have created it
       // since this store was opened. Overwriting it would also replace its master key.
       if (await this.readEnvelope()) {
-        throw new VaultError("invalid", "Another Albireo process created the vault meanwhile; restart to use it.");
+        throw new VaultError("invalid", "Another Albiagent process created the vault meanwhile; restart to use it.");
       }
       let kdf: KdfParams;
       let key: Buffer;
@@ -375,7 +375,7 @@ export class VaultStore {
   // ---- internals -----------------------------------------------------------
 
   /**
-   * The secrets as they are on disk now, so that a write never drops what another Albireo process
+   * The secrets as they are on disk now, so that a write never drops what another Albiagent process
    * wrote after this one read the file. Also refreshes the in-memory copy.
    */
   private async latest(key: Buffer, kdf: KdfParams): Promise<VaultSecrets> {
@@ -383,7 +383,10 @@ export class VaultStore {
     // lock() may have run while we waited; it zeroes `key`.
     if (this.key !== key) throw new VaultError("locked", "The vault is locked.");
     if (!envelope || envelope.kdf.mode !== kdf.mode || envelope.kdf.salt !== kdf.salt) {
-      throw new VaultError("invalid", `Another Albireo process replaced the vault (${this.file}); restart to use it.`);
+      throw new VaultError(
+        "invalid",
+        `Another Albiagent process replaced the vault (${this.file}); restart to use it.`,
+      );
     }
     this.secrets = parseSecrets(unseal(key, envelope));
     return this.secrets;

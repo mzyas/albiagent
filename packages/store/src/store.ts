@@ -6,7 +6,7 @@ import {
   reconstructBranchHistory,
   type Session,
   type SessionTreeState,
-} from "@albireo/core";
+} from "@albiagent/core";
 import { isMissing } from "./files.js";
 import {
   assertValidId,

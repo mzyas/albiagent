@@ -13,7 +13,7 @@ class Named extends ScriptedProvider {
 }
 
 async function makeSession(opts = {}) {
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-"));
   const registry = new ProviderRegistry().register("p", () => new Named("p", "old-model", [{ text: "ok" }]));
   const session = new Session({ providers: registry, provider: "p", tools: builtinTools, cwd, ...opts });
   return { cwd, registry, session };
@@ -75,7 +75,7 @@ test("commandEnv drops LLM credentials regardless of name casing", () => {
 });
 
 test("run_command does not pass the parent's API keys to the child", async () => {
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-"));
   const saved = { openai: process.env.OPENAI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY };
   process.env.OPENAI_API_KEY = "sk-parent-openai";
   process.env.ANTHROPIC_API_KEY = "sk-parent-anthropic";

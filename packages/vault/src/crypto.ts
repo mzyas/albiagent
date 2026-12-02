@@ -6,6 +6,8 @@ export const VAULT_VERSION = 1;
 export const SCRYPT_PARAMS = Object.freeze({ N: 32768, r: 8, p: 1 });
 /** 128·N·r is exactly Node's default scrypt `maxmem` (32 MiB), and OpenSSL needs a little more. */
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
+// Part of the key derivation, so it must never change. The product is now called Albiagent, but a vault sealed
+// with this value can only be opened with it; changing it means a new vault version.
 const HKDF_INFO = "albireo-vault-v1";
 const KEY_LEN = 32;
 const SALT_LEN = 16;

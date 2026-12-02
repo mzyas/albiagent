@@ -14,9 +14,10 @@ export function Welcome() {
   return (
     <div class="welcome">
       <Logo size={40} />
-      <h1>Albireo</h1>
+      <h1>Albiagent</h1>
       <p>
-        Ask for a change, a review, or an explanation. Albireo reads and edits files in the workspace it was started in.
+        Ask for a change, a review, or an explanation. Albiagent reads and edits files in the workspace it was started
+        in.
       </p>
       <Show when={chat.ready && needsSetup().needed}>
         <div class="callout">

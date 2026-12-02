@@ -1,4 +1,4 @@
-import type { ProviderAuthMode, ProviderHeaders, ProviderRegistry, Session, WireApi } from "@albireo/core";
+import type { ProviderAuthMode, ProviderHeaders, ProviderRegistry, Session, WireApi } from "@albiagent/core";
 import { maskBaseURL, parseBaseURL } from "./credentials.js";
 import type { Protection } from "./crypto.js";
 import { VaultError } from "./errors.js";
@@ -299,7 +299,7 @@ export class SecretManager {
       if (await this.vault.existsOnDisk()) {
         throw new VaultError(
           "unavailable",
-          "Another Albireo process created the vault meanwhile; restart to access it.",
+          "Another Albiagent process created the vault meanwhile; restart to access it.",
         );
       }
       return this.status();
@@ -416,7 +416,7 @@ export class SecretManager {
     if (this.vault.state === "uninitialized" && (await this.vault.existsOnDisk())) {
       throw new VaultError(
         "unavailable",
-        `Another Albireo process created the vault meanwhile; restart before deleting "${id}", so its stored key is deleted too.`,
+        `Another Albiagent process created the vault meanwhile; restart before deleting "${id}", so its stored key is deleted too.`,
       );
     }
     // Refused if the provider is (or comes) in use. Once it resolves, the provider is unregistered,
@@ -457,13 +457,13 @@ export class SecretManager {
     if (this.vault.error) {
       throw new VaultError(
         "unavailable",
-        `Fix the Albireo vault before adding "${id}": while it can't be opened, a key stored under that ID before can't be cleared. ${this.vault.error}`,
+        `Fix the Albiagent vault before adding "${id}": while it can't be opened, a key stored under that ID before can't be cleared. ${this.vault.error}`,
       );
     }
     if (this.vault.state === "uninitialized" && (await this.vault.existsOnDisk())) {
       throw new VaultError(
         "unavailable",
-        `Another Albireo process created the vault meanwhile; restart before adding "${id}", so anything stored under that ID before can be cleared.`,
+        `Another Albiagent process created the vault meanwhile; restart before adding "${id}", so anything stored under that ID before can be cleared.`,
       );
     }
     if (this.vault.state === "unlocked") {

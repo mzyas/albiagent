@@ -15,7 +15,7 @@ import {
 } from "../dist/index.js";
 
 async function workspace() {
-  return mkdtemp(path.join(tmpdir(), "albireo-instr-"));
+  return mkdtemp(path.join(tmpdir(), "albiagent-instr-"));
 }
 
 test("loadInstructions reads the workspace's AGENTS.md", async () => {

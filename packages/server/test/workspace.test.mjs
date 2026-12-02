@@ -6,7 +6,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
+import { ProviderRegistry, ScriptedProvider, Session } from "@albiagent/core";
 import { startPanelServer } from "../dist/index.js";
 import { MAX_CHANGED_FILES, parseStatus, rankPaths, Workspace, WorkspaceError } from "../dist/workspace.js";
 
@@ -28,7 +28,7 @@ function git(cwd, ...args) {
 
 /** A temp directory that no repository above it can claim, so "not a repo" really is one. */
 async function tempDir() {
-  const dir = await realpath(await mkdtemp(path.join(tmpdir(), "albireo-ws-")));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), "albiagent-ws-")));
   process.env.GIT_CEILING_DIRECTORIES = path.dirname(dir);
   return dir;
 }
@@ -407,7 +407,7 @@ test("preview reads text, flags binary files, cuts big ones and refuses links th
 function request(base, { method = "GET", pathname, token, body }) {
   const url = new URL(pathname, base);
   const headers = { host: url.host };
-  if (token !== undefined) headers["x-albireo-token"] = token;
+  if (token !== undefined) headers["x-albiagent-token"] = token;
   if (body !== undefined) headers["content-type"] = "application/json";
   return new Promise((resolve, reject) => {
     const req = http.request(url, { method, headers }, (res) => {

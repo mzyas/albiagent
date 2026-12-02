@@ -18,7 +18,7 @@ export const OPENAI_RESPONSES_API = "openai-responses";
 export const OPENAI_RESPONSES_DEFAULT_MODEL = "gpt-5";
 export const OPENAI_RESPONSES_DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const MAX_TOOL_ID = 64;
-const NO_AUTH_PLACEHOLDER_KEY = "albireo-none";
+const NO_AUTH_PLACEHOLDER_KEY = "albiagent-none";
 
 /** Compatibility toggles for OpenAI Responses API endpoints. */
 export interface OpenAIResponsesCompat {

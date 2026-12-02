@@ -14,23 +14,26 @@ import {
 } from "../dist/index.js";
 
 test("parse and discoverSkills follow root precedence and expose compact L0 metadata only", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-skills-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-skills-"));
   const cwd = path.join(root, "ws");
   const userDir = path.join(root, "user-skills");
   try {
-    await mkdir(path.join(cwd, ".albireo", "skills", "deploy"), { recursive: true });
-    await mkdir(path.join(cwd, ".albireo", "skills", "deploy", "scripts"), { recursive: true });
-    await mkdir(path.join(cwd, ".albireo", "skills", "nodesc"), { recursive: true });
+    await mkdir(path.join(cwd, ".albiagent", "skills", "deploy"), { recursive: true });
+    await mkdir(path.join(cwd, ".albiagent", "skills", "deploy", "scripts"), { recursive: true });
+    await mkdir(path.join(cwd, ".albiagent", "skills", "nodesc"), { recursive: true });
     await mkdir(path.join(userDir, "deploy"), { recursive: true });
     await mkdir(path.join(userDir, "triage"), { recursive: true });
 
     await writeFile(
-      path.join(cwd, ".albireo", "skills", "deploy", "SKILL.md"),
+      path.join(cwd, ".albiagent", "skills", "deploy", "SKILL.md"),
       `---\nname: deploy\ndescription: "Deploy service safely"\n---\n# Workspace Deploy\nSECRET_L1_BODY_MARKER\n`,
     );
-    await writeFile(path.join(cwd, ".albireo", "skills", "deploy", "scripts", "check.txt"), "echo ok\n");
-    await writeFile(path.join(cwd, ".albireo", "skills", "deploy", "bin.png"), Buffer.from([0xff, 0xd8, 0xff, 0x00]));
-    await writeFile(path.join(cwd, ".albireo", "skills", "nodesc", "SKILL.md"), "# Missing frontmatter description\n");
+    await writeFile(path.join(cwd, ".albiagent", "skills", "deploy", "scripts", "check.txt"), "echo ok\n");
+    await writeFile(path.join(cwd, ".albiagent", "skills", "deploy", "bin.png"), Buffer.from([0xff, 0xd8, 0xff, 0x00]));
+    await writeFile(
+      path.join(cwd, ".albiagent", "skills", "nodesc", "SKILL.md"),
+      "# Missing frontmatter description\n",
+    );
     await writeFile(
       path.join(userDir, "deploy", "SKILL.md"),
       "---\ndescription: User deploy should be shadowed\n---\n# User Deploy\n",
@@ -101,7 +104,7 @@ test("parse and discoverSkills follow root precedence and expose compact L0 meta
 });
 
 test("discoverSkills and readSkillContent never follow symlinks", async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-skills-sym-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-skills-sym-"));
   const skillsRoot = path.join(root, "skills");
   const validDir = path.join(skillsRoot, "safe");
   const linkSkillDir = path.join(skillsRoot, "linked-dir");

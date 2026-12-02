@@ -1,12 +1,12 @@
 {
-  "name": "@albireo/core",
+  "name": "@albiagent/core",
   "version": "0.0.1",
   "type": "module",
-  "description": "Albireo kernel: provider-neutral message model, agent loop, tools and approvals.",
+  "description": "Albiagent kernel: provider-neutral message model, agent loop, tools and approvals.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mzyas/albireo.git",
+    "url": "git+https://github.com/mzyas/albiagent.git",
     "directory": "packages/core"
   },
   "engines": {

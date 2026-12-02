@@ -1,10 +1,10 @@
-# Albireo
+# Albiagent
 
-[![CI](https://github.com/mzyas/albireo/actions/workflows/ci.yml/badge.svg)](https://github.com/mzyas/albireo/actions/workflows/ci.yml)
+[![CI](https://github.com/mzyas/albiagent/actions/workflows/ci.yml/badge.svg)](https://github.com/mzyas/albiagent/actions/workflows/ci.yml)
 
 一个与厂商无关的编码 Agent：**无头内核 + GUI 面板**，用 TypeScript 写成，OpenAI 与 Anthropic 的模型可以随时切换，对话历史原样带过去。
 
-> 名字取自天鹅座的双星 Albireo：一颗金黄、一颗湛蓝，肉眼看是一个点，望远镜里是两颗。
+> 名字里的 Albi 取自天鹅座的双星 Albireo：一颗金黄、一颗湛蓝，肉眼看是一个点，望远镜里是两颗。
 
 早期开发中，接口可能随时变化。
 
@@ -15,7 +15,7 @@ pnpm install
 pnpm build
 ```
 
-API 密钥在面板的 **API Keys** 里填写，或者在终端里用 `keys` 子命令填写。密钥加密保存在用户配置目录（不在工作区里），主密钥由系统凭据库保管，没有系统凭据库时用你设置的口令保护。Albireo 不从环境变量读取密钥。
+API 密钥在面板的 **API Keys** 里填写，或者在终端里用 `keys` 子命令填写。密钥加密保存在用户配置目录（不在工作区里），主密钥由系统凭据库保管，没有系统凭据库时用你设置的口令保护。Albiagent 不从环境变量读取密钥。
 
 ```bash
 node packages/cli/dist/cli.js              # 启动内核，在浏览器里打开打印出的面板地址

@@ -20,6 +20,8 @@ export interface KeyProtector {
   clear(): Promise<void>;
 }
 
+// Names the master key in the OS credential store. Kept after the rename to Albiagent: a new name would not
+// find the key that is already stored.
 const SERVICE = "com.albireo.vault";
 const ACCOUNT = "master-key";
 const TIMEOUT_MS = 30_000;
@@ -56,7 +58,10 @@ function decodeKey(text: string): Buffer | null {
 
 // ---- Windows: DPAPI (CurrentUser scope) via Windows PowerShell ------------------------------
 
-/** Bound into the DPAPI blob so other DPAPI users on this account can't be tricked into decrypting it. */
+/**
+ * Bound into the DPAPI blob so other DPAPI users on this account can't be tricked into decrypting it.
+ * Kept after the rename to Albiagent: an existing `master.dpapi` can only be unwrapped with this value.
+ */
 const DPAPI_ENTROPY = "albireo-vault-v1";
 
 function dpapiScript(op: "Protect" | "Unprotect"): string {
@@ -76,7 +81,7 @@ export class DpapiProtector implements KeyProtector {
   readonly label = "Windows DPAPI";
   private probe?: Promise<boolean>;
 
-  /** @param file where the DPAPI-wrapped key is stored (e.g. `%APPDATA%\albireo\master.dpapi`). */
+  /** @param file where the DPAPI-wrapped key is stored (e.g. `%APPDATA%\albiagent\master.dpapi`). */
   constructor(readonly file: string) {}
 
   private async dpapi(op: "Protect" | "Unprotect", data: Buffer): Promise<Buffer> {
@@ -184,7 +189,7 @@ export class SecretServiceProtector implements KeyProtector {
   async save(masterKey: Buffer): Promise<void> {
     const res = await run(
       "secret-tool",
-      ["store", "--label=Albireo vault master key", ...ATTRS],
+      ["store", "--label=Albiagent vault master key", ...ATTRS],
       masterKey.toString("base64"),
     );
     if (res.code !== 0) throw new Error(`secret-tool store failed (exit ${res.code})`);

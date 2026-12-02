@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { builtinTools, Session } from "@albireo/core";
+import { builtinTools, Session } from "@albiagent/core";
 import {
   CUSTOM_ANTHROPIC_COMPAT,
   createVaultRegistry,
@@ -24,7 +24,7 @@ import {
 const KEY = "sk-custom-0123456789abcdefWXYZ";
 
 async function withDir(fn) {
-  const dir = await mkdtemp(path.join(tmpdir(), "albireo-providers-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "albiagent-providers-"));
   try {
     await fn(dir);
   } finally {
@@ -293,7 +293,7 @@ test("auth: none provider is ready without vault key; api-key custom provider us
       baseURL: "http://127.0.0.1:11434/v1",
       defaultModel: "qwen2.5-coder:14b",
       auth: "none",
-      headers: { "X-Client": "albireo" },
+      headers: { "X-Client": "albiagent" },
     });
     await config.upsert("deepseek", {
       name: "DeepSeek",
@@ -340,7 +340,7 @@ test("auth: none provider is ready without vault key; api-key custom provider us
     assert.ok(!(ollama instanceof UnconfiguredProvider));
     assert.equal(seen.ollama.apiKey, undefined);
     assert.equal(seen.ollama.auth, "none");
-    assert.deepEqual(seen.ollama.headers, { "X-Client": "albireo" });
+    assert.deepEqual(seen.ollama.headers, { "X-Client": "albiagent" });
 
     assert.ok(registry.get("deepseek") instanceof UnconfiguredProvider);
 
@@ -364,7 +364,7 @@ test("SecretManager upserts and deletes custom providers while guarding built-in
     const config = await ProviderConfigStore.open({ dir });
     const vault = await VaultStore.open({ dir, protector: new MemoryKeyProtector() });
     const registry = createVaultRegistry(vault, {}, config);
-    const cwd = await mkdtemp(path.join(tmpdir(), "albireo-cwd-"));
+    const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-cwd-"));
     try {
       const session = new Session({ providers: registry, provider: "anthropic", tools: builtinTools, cwd });
       const manager = new SecretManager({ vault, registry, config, session });
@@ -440,7 +440,7 @@ test("reloadProviderConfig picks up external providers.json edits without spurio
     const config = await ProviderConfigStore.open({ dir });
     const vault = await VaultStore.open({ dir, protector: new MemoryKeyProtector() });
     const registry = createVaultRegistry(vault, {}, config);
-    const cwd = await mkdtemp(path.join(tmpdir(), "albireo-reload-"));
+    const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-reload-"));
     try {
       const session = new Session({ providers: registry, provider: "anthropic", tools: builtinTools, cwd });
       const manager = new SecretManager({ vault, registry, config, session });
@@ -815,7 +815,7 @@ test("credential checks reject secret-looking query names and header names, and 
 
     // Gateway metadata headers are fine, whatever their name.
     const headers = {
-      "x-client": "albireo",
+      "x-client": "albiagent",
       "X-Custom": "1",
       "OpenAI-Beta": "assistants=v2",
       "x-portkey-provider": "openai",
@@ -955,7 +955,7 @@ test("common metadata headers are accepted; the status view masks every header v
           api: "openai-completions",
           baseURL: "https://openrouter.example/api/v1",
           defaultModel: "m",
-          headers: { "HTTP-Referer": "https://app.example", "X-Title": "Albireo", authorization: null },
+          headers: { "HTTP-Referer": "https://app.example", "X-Title": "Albiagent", authorization: null },
           models: [{ id: "m", headers: { "anthropic-beta": "beta-flag" } }],
         },
       },

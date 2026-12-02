@@ -1,6 +1,6 @@
 node_modules/
 dist/
-# the panel copy that `pnpm pack` puts into @albireo/cli (removed again after packing)
+# the panel copy that `pnpm pack` puts into @albiagent/cli (removed again after packing)
 packages/cli/panel/
 *.tsbuildinfo
 .env

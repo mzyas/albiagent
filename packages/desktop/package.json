@@ -1,5 +1,5 @@
 {
-  "name": "@albireo/desktop",
+  "name": "@albiagent/desktop",
   "version": "0.0.1",
   "private": true,
   "type": "module",
@@ -10,10 +10,10 @@
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
-    "@albireo/core": "workspace:*",
-    "@albireo/server": "workspace:*",
-    "@albireo/store": "workspace:*",
-    "@albireo/vault": "workspace:*"
+    "@albiagent/core": "workspace:*",
+    "@albiagent/server": "workspace:*",
+    "@albiagent/store": "workspace:*",
+    "@albiagent/vault": "workspace:*"
   },
   "devDependencies": {
     "electron": "^45.4.1"

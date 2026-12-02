@@ -6,8 +6,8 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { builtinTools, MemoryArtifactStore, ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
-import { SessionStore } from "@albireo/store";
+import { builtinTools, MemoryArtifactStore, ProviderRegistry, ScriptedProvider, Session } from "@albiagent/core";
+import { SessionStore } from "@albiagent/store";
 import {
   defaultArtifactsDir,
   defaultSessionsDir,
@@ -60,7 +60,7 @@ class TestProvider {
 }
 
 async function setup({ store = true, save = true, canCreate = true } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-mgr-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-mgr-"));
   const folders = {};
   for (const name of ["one", "two", "three"]) {
     folders[name] = path.join(root, name);
@@ -467,7 +467,7 @@ test("onChange tells listeners once per burst, and each() follows sessions as th
 
 test("single wraps one session: it is listed and usable, nothing else is allowed", async () => {
   const registry = new ProviderRegistry().register("scripted", () => new ScriptedProvider([{ text: "hi" }]));
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-single-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-single-"));
   try {
     const session = new Session({ providers: registry, provider: "scripted", tools: [], cwd });
     const manager = SessionManager.single(session);
@@ -490,7 +490,7 @@ test("single wraps one session: it is listed and usable, nothing else is allowed
 function request(base, { method = "GET", pathname, token, body, raw }) {
   const url = new URL(pathname, base);
   const headers = { host: url.host };
-  if (token !== undefined) headers["x-albireo-token"] = token;
+  if (token !== undefined) headers["x-albiagent-token"] = token;
   if (body !== undefined || raw !== undefined) headers["content-type"] = "application/json";
   return new Promise((resolve, reject) => {
     const req = http.request(url, { method, headers }, (res) => {
@@ -798,7 +798,7 @@ test("workspace routes answer for the session they name", async () => {
 
 test("a server handed one session still works as before and refuses the session routes that need a manager", async () => {
   const registry = new ProviderRegistry().register("scripted", () => new ScriptedProvider([{ text: "hello there" }]));
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-one-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-one-"));
   const session = new Session({ providers: registry, provider: "scripted", tools: [], cwd });
   const panel = await startPanelServer(session, { publicDir: new URL("file:///nonexistent/") });
   const url = new URL(panel.url);
@@ -817,7 +817,7 @@ test("a server handed one session still works as before and refuses the session 
 });
 
 test("saved sessions live in a folder beside the vault", () => {
-  assert.equal(defaultSessionsDir(path.join("config", "albireo")), path.join("config", "albireo", "sessions"));
+  assert.equal(defaultSessionsDir(path.join("config", "albiagent")), path.join("config", "albiagent", "sessions"));
   assert.ok(path.isAbsolute(defaultSessionsDir()), "the default is the per-user config dir");
 });
 
@@ -1008,7 +1008,7 @@ test("GET /checkpoints and POST /command compact, clear, branch with history_res
     const cp2 = (await request(s.base, { pathname: `/checkpoints?session=${created.id}`, token: s.token })).json();
     assert.equal(cp2.headId, null);
     assert.ok(cp2.checkpoints.length >= 4);
-    assert.equal(defaultArtifactsDir(path.join("cfg", "albireo")), path.join("cfg", "albireo", "artifacts"));
+    assert.equal(defaultArtifactsDir(path.join("cfg", "albiagent")), path.join("cfg", "albiagent", "artifacts"));
     stream.close();
   } finally {
     await s.cleanup();
@@ -1016,7 +1016,7 @@ test("GET /checkpoints and POST /command compact, clear, branch with history_res
 });
 
 test("SessionManager injects artifacts store and auto-mounts read_artifact", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-mgr-art-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-mgr-art-"));
   const artifacts = new MemoryArtifactStore();
   const provider = new ScriptedProvider([{ text: "ok" }]);
   const registry = new ProviderRegistry().register("scripted", () => provider);
@@ -1095,7 +1095,7 @@ test("GET /tasks and POST /command cancel_task inspect and abort session backgro
 
 test("SessionManager discovers workspace skills and mounts valid MCP servers from mcpConfigFile while tolerating failures", async () => {
   const { writeFile } = await import("node:fs/promises");
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-mgr-ext-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-mgr-ext-"));
   const cfgFile = path.join(root, "mcp.json");
   const mcpScript = `
 const rl = require("node:readline").createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -1111,9 +1111,9 @@ rl.on("line", (line) => {
 });
 `;
   try {
-    await mkdir(path.join(root, ".albireo", "skills", "audit"), { recursive: true });
+    await mkdir(path.join(root, ".albiagent", "skills", "audit"), { recursive: true });
     await writeFile(
-      path.join(root, ".albireo", "skills", "audit", "SKILL.md"),
+      path.join(root, ".albiagent", "skills", "audit", "SKILL.md"),
       "---\ndescription: Codebase audit guide\n---\n# Audit Steps\n",
     );
     await writeFile(
@@ -1217,7 +1217,7 @@ test("POST /command validates JSON objects, compact.keepRecent, and supports bra
 });
 
 test("SessionManager connects MCP servers concurrently while preserving error isolation and pack order", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-mgr-par-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-mgr-par-"));
   const initialized = new Set();
   let releaseBoth;
   const bothStarted = new Promise((resolve) => {

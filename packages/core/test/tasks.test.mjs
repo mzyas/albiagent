@@ -282,14 +282,14 @@ test("failing tasks notify parent and oversized output offloads to ArtifactStore
 });
 
 test("spawnSubagent omits mcp.call tools unless inheritSecrets=true and preserves coherent skills", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-sub-iso-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-sub-iso-"));
   try {
-    await mkdir(path.join(root, ".albireo", "skills", "triage"), { recursive: true });
+    await mkdir(path.join(root, ".albiagent", "skills", "triage"), { recursive: true });
     await writeFile(
-      path.join(root, ".albireo", "skills", "triage", "SKILL.md"),
+      path.join(root, ".albiagent", "skills", "triage", "SKILL.md"),
       "---\ndescription: Check service health\n---\n# Triage\nTRIAGE_L1_BODY\n",
     );
-    const skills = await discoverSkills([{ dir: path.join(root, ".albireo", "skills"), source: "workspace" }]);
+    const skills = await discoverSkills([{ dir: path.join(root, ".albiagent", "skills"), source: "workspace" }]);
     const readOnlyTool = defineTool({
       name: "local_read",
       description: "reads local data",

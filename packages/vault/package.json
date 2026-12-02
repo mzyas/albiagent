@@ -1,12 +1,12 @@
 {
-  "name": "@albireo/vault",
+  "name": "@albiagent/vault",
   "version": "0.0.1",
   "type": "module",
-  "description": "Albireo vault: encrypted local credential store that builds the provider registry.",
+  "description": "Albiagent vault: encrypted local credential store that builds the provider registry.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mzyas/albireo.git",
+    "url": "git+https://github.com/mzyas/albiagent.git",
     "directory": "packages/vault"
   },
   "engines": {
@@ -31,6 +31,6 @@
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
-    "@albireo/core": "workspace:*"
+    "@albiagent/core": "workspace:*"
   }
 }

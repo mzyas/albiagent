@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { builtinTools, type Risk } from "@albireo/core";
+import { builtinTools, type Risk } from "@albiagent/core";
 import {
   defaultArtifactsDir,
   defaultMcpConfigFile,
@@ -11,8 +11,8 @@ import {
   resumeChoice,
   SessionManager,
   startPanelServer,
-} from "@albireo/server";
-import { FileArtifactStore, type LoadedSession, SessionStore, StoreError, sameDir } from "@albireo/store";
+} from "@albiagent/server";
+import { FileArtifactStore, type LoadedSession, SessionStore, StoreError, sameDir } from "@albiagent/store";
 import {
   createVaultRegistry,
   ProviderConfigStore,
@@ -22,22 +22,22 @@ import {
   VaultError,
   VaultSecretResolver,
   VaultStore,
-} from "@albireo/vault";
+} from "@albiagent/vault";
 import { processKeysIO, runKeysCommand } from "./keys.js";
 import { chooseSession, defaultSessionsDir, runSessionsCommand } from "./sessions.js";
 import { CancelledError, promptHidden } from "./tty.js";
 
 const DEFAULT_PROVIDER = "anthropic";
 
-const HELP = `albireo — provider-neutral coding agent
+const HELP = `albiagent — provider-neutral coding agent
 
-Usage: albireo [options]
-       albireo keys [status | set <provider> | clear <provider>]   (see albireo keys --help)
-       albireo sessions [list | delete <id>]                      (see albireo sessions --help)
+Usage: albiagent [options]
+       albiagent keys [status | set <provider> | clear <provider>]   (see albiagent keys --help)
+       albiagent sessions [list | delete <id>]                      (see albiagent sessions --help)
   Without --prompt, starts the kernel and prints the URL of the GUI panel.
   API keys live in an encrypted vault in your user config dir; custom provider endpoints
   live in providers.json beside it. Manage both under "API Keys" in the panel or with
-  \`albireo keys\`. Environment variables are not read for credentials.
+  \`albiagent keys\`. Environment variables are not read for credentials.
   Conversations are saved there too (never inside a workspace).
 
   -p, --provider <id>   anthropic | openai | <custom> (default: anthropic, or the resumed session's)
@@ -48,7 +48,7 @@ Usage: albireo [options]
       --yolo            auto-approve write + exec tools (use with care)
       --prompt <text>   run one prompt headlessly, print the result, exit
   -c, --continue        continue the latest saved session of this workspace
-      --resume <id>     continue a saved session (ids: albireo sessions)
+      --resume <id>     continue a saved session (ids: albiagent sessions)
       --no-save         do not save this conversation (it can still continue a saved one without changing it)
   -h, --help
 `;
@@ -81,7 +81,7 @@ const { values } = parseArgs({
 });
 
 function fail(message: string, code = 1): never {
-  process.stderr.write(`albireo: ${message}\n`);
+  process.stderr.write(`albiagent: ${message}\n`);
   process.exit(code);
 }
 
@@ -97,7 +97,7 @@ if (values.continue && values.resume !== undefined) {
 }
 
 function note(message: string): void {
-  process.stderr.write(`albireo: ${message}\n`);
+  process.stderr.write(`albiagent: ${message}\n`);
 }
 
 const autoApprove: Risk[] = values.yolo ? ["read", "write", "exec"] : ["read"];
@@ -150,7 +150,9 @@ if (!def) {
 if (values.prompt !== undefined) {
   if (def.auth !== "none" && vault.state === "locked" && vault.protection === "passphrase") {
     if (!process.stdin.isTTY) {
-      fail("the vault is locked and stdin is not a terminal; run albireo without --prompt and unlock it in the panel");
+      fail(
+        "the vault is locked and stdin is not a terminal; run albiagent without --prompt and unlock it in the panel",
+      );
     }
     try {
       await vault.unlock(await promptHidden("Vault passphrase: "));
@@ -202,7 +204,7 @@ const session = managed.session;
 const secrets = new SecretManager({ vault, registry, config });
 manager.each((s) => secrets.track(s));
 // The published package carries its own copy of the built panel (scripts/bundle-panel.mjs adds it while
-// packing). In the repo there is none, and the server falls back to the sibling @albireo/panel build.
+// packing). In the repo there is none, and the server falls back to the sibling @albiagent/panel build.
 const bundledPanel = new URL("../panel/", import.meta.url);
 const publicDir = existsSync(new URL("index.html", bundledPanel)) ? bundledPanel : undefined;
 const panel = values["no-panel"]
@@ -256,7 +258,7 @@ const sessionLine = (() => {
   return `Session: ${managed.id} (saved from your first message)`;
 })();
 process.stdout.write(
-  `Albireo kernel running (${session.providerId} · ${session.model})\n${vaultLine}\n${configLine}${sessionLine}\nGUI panel: ${panel.url}\nPress Ctrl+C to stop.\n`,
+  `Albiagent kernel running (${session.providerId} · ${session.model})\n${vaultLine}\n${configLine}${sessionLine}\nGUI panel: ${panel.url}\nPress Ctrl+C to stop.\n`,
 );
 await new Promise<void>((resolve) => {
   process.once("SIGINT", resolve);

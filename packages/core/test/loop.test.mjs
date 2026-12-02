@@ -372,7 +372,7 @@ test("tool_update is transient, updates snapshot.liveTools while running, and ig
 });
 
 test("run_command streams stdout incrementally via onUpdate and aborts promptly on signal", async () => {
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-cmd-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-cmd-"));
   const runCommand = builtinTools.find((t) => t.name === "run_command");
   try {
     const chunks = [];

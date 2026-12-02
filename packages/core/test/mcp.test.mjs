@@ -59,7 +59,7 @@ test("parseMcpConfig validates transports and rejects inline credentials", () =>
           transport: "http",
           url: "https://mcp.example.test/mcp?mode=readonly",
           secretScope: "mcp:remote",
-          headers: { "x-client": "albireo" },
+          headers: { "x-client": "albiagent" },
           secretHeaders: { authorization: { secret: "pat", prefix: "Bearer " } },
           trustAnnotations: true,
         },
@@ -342,7 +342,7 @@ test("Streamable HTTP MCP server handles JSON + SSE, MCP-Session-Id, secretHeade
     assert.equal(pack.tools[1].risk, "write");
 
     const provider = new ScriptedProvider([
-      { toolCalls: [{ name: "mcp__srv__search", input: { q: "albireo" } }] },
+      { toolCalls: [{ name: "mcp__srv__search", input: { q: "albiagent" } }] },
       { toolCalls: [{ name: "mcp__srv__mutate", input: { q: "write" } }] },
       { text: "finished" },
     ]);
@@ -365,7 +365,7 @@ test("Streamable HTTP MCP server handles JSON + SSE, MCP-Session-Id, secretHeade
     await session.send("call http mcp");
     assert.deepEqual(asked, ["mcp__srv__mutate"], "trusted read tool runs under allow policy while write tool asks");
     const toolRes = session.history.flatMap((m) => m.content).find((p) => p.type === "tool_result");
-    assert.match(toolRes.content, /^sse ok: albireo auth=••••$/);
+    assert.match(toolRes.content, /^sse ok: albiagent auth=••••$/);
     assert.ok(seenAuth.every((h) => h === `Bearer ${HTTP_TOKEN}`));
 
     await session.dispose();

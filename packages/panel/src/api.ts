@@ -15,7 +15,7 @@ export function forSession(path: string): string {
 }
 
 export async function api<T>(path: string, body?: unknown, method?: "GET" | "POST" | "DELETE"): Promise<T> {
-  const headers: Record<string, string> = { "x-albireo-token": token };
+  const headers: Record<string, string> = { "x-albiagent-token": token };
   const resolved = method ?? (body === undefined ? "GET" : "POST");
   const init: RequestInit =
     body === undefined

@@ -4,14 +4,14 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { builtinTools, ScriptedProvider, Session } from "@albireo/core";
+import { builtinTools, ScriptedProvider, Session } from "@albiagent/core";
 import {
   createVaultRegistry,
   MemoryKeyProtector,
   ProviderConfigStore,
   SecretManager,
   VaultStore,
-} from "@albireo/vault";
+} from "@albiagent/vault";
 import { startPanelServer } from "../dist/index.js";
 
 const KEY = "sk-ant-server-test-0123456789abcdef";
@@ -36,7 +36,7 @@ function request(base, { method = "GET", pathname, token, host, body }) {
 }
 
 async function setup({ secrets = true, extraFactories = {} } = {}) {
-  const dir = await mkdtemp(path.join(tmpdir(), "albireo-server-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "albiagent-server-"));
   const used = [];
   const factories = {
     anthropic: (config) => {

@@ -4,7 +4,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
+import { ProviderRegistry, ScriptedProvider, Session } from "@albiagent/core";
 import { startPanelServer } from "../dist/index.js";
 
 function get(base, { pathname, token, host }) {
@@ -33,7 +33,7 @@ async function start(publicDir) {
 }
 
 test("GET / serves the built panel, and only with the token and a loopback Host", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "albireo-panel-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "albiagent-panel-"));
   await mkdir(path.join(dir, "dist"));
   await writeFile(path.join(dir, "dist", "index.html"), "<!doctype html><title>built panel</title>");
   const s = await start(new URL(`file:///${path.join(dir, "dist").replaceAll("\\", "/")}/`));
@@ -53,7 +53,7 @@ test("GET / serves the built panel, and only with the token and a loopback Host"
 });
 
 test("GET / explains that the panel is not built instead of failing obscurely", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "albireo-panel-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "albiagent-panel-"));
   const s = await start(new URL(`file:///${dir.replaceAll("\\", "/")}/`));
   try {
     const res = await get(s.base, { pathname: "/", token: s.token });

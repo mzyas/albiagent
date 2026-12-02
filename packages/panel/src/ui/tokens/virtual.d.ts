@@ -1,1 +1,1 @@
-declare module "virtual:albireo-tokens.css" {}
+declare module "virtual:albiagent-tokens.css" {}

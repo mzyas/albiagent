@@ -265,8 +265,8 @@ export function Composer() {
             aria-activedescendant={menuOpen() ? `composer-opt-${selected()}` : undefined}
             placeholder={
               chat.status === "running"
-                ? "Albireo is working — Enter to steer · Alt+Enter to queue"
-                : "Message Albireo…"
+                ? "Albiagent is working — Enter to steer · Alt+Enter to queue"
+                : "Message Albiagent…"
             }
             aria-label="Message"
             value={text()}

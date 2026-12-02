@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { MemoryKeyProtector } from "@albireo/vault";
+import { MemoryKeyProtector } from "@albiagent/vault";
 import { openStores, recentUse, startKernel } from "../dist/kernel.js";
 
 /** Answers every turn by echoing the message. */
@@ -25,7 +25,7 @@ class EchoProvider {
 }
 
 async function setup() {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-desktop-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-desktop-"));
   const dir = path.join(root, "config");
   const workspace = path.join(root, "work");
   const publicDir = path.join(root, "public");
@@ -61,7 +61,7 @@ async function setup() {
 const call = (kernel, route, init) => {
   const url = new URL(kernel.url);
   const target = new URL(route, url.origin);
-  return fetch(target, { ...init, headers: { "x-albireo-token": url.searchParams.get("token"), ...init?.headers } });
+  return fetch(target, { ...init, headers: { "x-albiagent-token": url.searchParams.get("token"), ...init?.headers } });
 };
 
 test("the kernel serves the panel and starts its first session in the workspace", async () => {

@@ -1,7 +1,7 @@
 // Live integration check for the provider adapters. Makes a handful of tiny real API calls.
-// Not part of `pnpm test`. Run:  pnpm build && pnpm --filter @albireo/core test:live
+// Not part of `pnpm test`. Run:  pnpm build && pnpm --filter @albiagent/core test:live
 // Reads ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN) and OPENAI_API_KEY from the environment.
-// Optional: ALBIREO_ANTHROPIC_MODEL, ALBIREO_OPENAI_MODEL, OPENAI_BASE_URL.
+// Optional: ALBIAGENT_ANTHROPIC_MODEL, ALBIAGENT_OPENAI_MODEL, OPENAI_BASE_URL.
 // Output contains no secrets.
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -95,7 +95,7 @@ async function probeModels() {
           ids.push(m.id);
         const chatty = ids.filter((x) => /^(gpt|o\d|chatgpt)/.test(x)).sort();
         console.log(
-          `      "${id}" not usable. Chat-like models on this key (set ALBIREO_OPENAI_MODEL):\n      ${chatty.slice(0, 40).join(", ")}`,
+          `      "${id}" not usable. Chat-like models on this key (set ALBIAGENT_OPENAI_MODEL):\n      ${chatty.slice(0, 40).join(", ")}`,
         );
       } catch (err) {
         console.log(`      could not list models: ${err instanceof Error ? err.message.split("\n")[0] : err}`);
@@ -105,8 +105,8 @@ async function probeModels() {
 }
 
 async function singleProvider(provider) {
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-live-"));
-  await writeFile(path.join(cwd, "hello-albireo.txt"), "x");
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-live-"));
+  await writeFile(path.join(cwd, "hello-albiagent.txt"), "x");
   const session = makeSession(provider, cwd);
   console.log(`\n== ${provider} · ${session.model}`);
 
@@ -128,19 +128,22 @@ async function singleProvider(provider) {
       "model did not call list_dir",
     );
     assert(r.results.length > 0 && r.results.every((x) => !x.isError), "tool result was an error");
-    assert(/hello-albireo/.test(r.text), `final answer missed the file name: ${JSON.stringify(r.text.slice(0, 120))}`);
+    assert(
+      /hello-albiagent/.test(r.text),
+      `final answer missed the file name: ${JSON.stringify(r.text.slice(0, 120))}`,
+    );
     return `${r.ends.length} model turns, ${r.calls.length} tool call(s)`;
   });
 
   await step(`${provider}: write tool needs approval and runs`, async () => {
     const r = await ask(
       session,
-      "Create a file named note.txt containing exactly: hi from albireo. Use the write_file tool.",
+      "Create a file named note.txt containing exactly: hi from albiagent. Use the write_file tool.",
     );
     assert(r.approvals.length >= 1, "no approval was requested for a write tool");
     const body = await readFile(path.join(cwd, "note.txt"), "utf8").catch(() => null);
     assert(body !== null, "note.txt was not created");
-    assert(body.includes("hi from albireo"), `unexpected file contents: ${JSON.stringify(body.slice(0, 60))}`);
+    assert(body.includes("hi from albiagent"), `unexpected file contents: ${JSON.stringify(body.slice(0, 60))}`);
     return `approvals=${r.approvals.length}`;
   });
 
@@ -149,7 +152,7 @@ async function singleProvider(provider) {
       session,
       "What was the name of the file you listed earlier with list_dir? Answer with the name only.",
     );
-    assert(/hello-albireo/.test(r.text), `reply: ${JSON.stringify(r.text.slice(0, 80))}`);
+    assert(/hello-albiagent/.test(r.text), `reply: ${JSON.stringify(r.text.slice(0, 80))}`);
     return "history (incl. native blocks) replayed";
   });
 
@@ -157,19 +160,19 @@ async function singleProvider(provider) {
 }
 
 async function crossProvider(from, to) {
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-live-"));
-  await writeFile(path.join(cwd, "hello-albireo.txt"), "x");
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-live-"));
+  await writeFile(path.join(cwd, "hello-albiagent.txt"), "x");
   const session = makeSession(from, cwd);
   console.log(`\n== switch ${from} -> ${to} -> ${from}`);
 
   await step(`${from}->${to}: tool turn on ${from}`, async () => {
     const r = await ask(session, 'Use the list_dir tool on "." and tell me the file name.');
-    assert(r.calls.length > 0 && /hello-albireo/.test(r.text), `reply: ${JSON.stringify(r.text.slice(0, 80))}`);
+    assert(r.calls.length > 0 && /hello-albiagent/.test(r.text), `reply: ${JSON.stringify(r.text.slice(0, 80))}`);
   });
   session.switchProvider(to);
   await step(`${from}->${to}: ${to} continues the transcript`, async () => {
     const r = await ask(session, "Which file did the earlier list_dir call show? Name only.");
-    assert(/hello-albireo/.test(r.text), `reply: ${JSON.stringify(r.text.slice(0, 80))}`);
+    assert(/hello-albiagent/.test(r.text), `reply: ${JSON.stringify(r.text.slice(0, 80))}`);
     return `now on ${session.providerId} · ${session.model}`;
   });
   session.switchProvider(from);

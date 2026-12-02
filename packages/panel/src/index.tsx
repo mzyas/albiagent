@@ -4,7 +4,7 @@ import { App } from "./App.tsx";
 import { connect } from "./state/connection.ts";
 import { activeId, loadSessions } from "./state/sessions.ts";
 import "./ui/styles/layers.css";
-import "virtual:albireo-tokens.css";
+import "virtual:albiagent-tokens.css";
 import "./ui/styles/reset.css";
 import "./styles/features.css";
 

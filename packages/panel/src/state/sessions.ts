@@ -7,7 +7,7 @@ import { errorMessage } from "../lib/format.ts";
 import { chooseActive } from "../lib/sessions.ts";
 import type { CreateSessionBody, SessionSummary, SessionsResponse } from "../protocol.ts";
 
-const PREF = "albireo.session";
+const PREF = "albiagent.session";
 
 /** The session looked at last, so a reload comes back to it. */
 function readPref(): string | null {

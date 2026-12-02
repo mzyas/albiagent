@@ -1,4 +1,4 @@
-// Wire types shared with @albireo/server. They come straight from the kernel and the vault
+// Wire types shared with @albiagent/server. They come straight from the kernel and the vault
 // (type-only imports, erased at build time), so a protocol change breaks `tsc -b` here.
 import type {
   BackgroundTaskState,
@@ -9,7 +9,7 @@ import type {
   QueuedInput,
   SkillInfo,
   Snapshot,
-} from "@albireo/core";
+} from "@albiagent/core";
 import type {
   ChangedFile,
   ChangeStatus,
@@ -24,8 +24,8 @@ import type {
   SessionSummary,
   SessionsResponse,
   WorkspaceFailure,
-} from "@albireo/server/protocol";
-import type { ProviderSecretView, SecretsStatus } from "@albireo/vault";
+} from "@albiagent/server/protocol";
+import type { ProviderSecretView, SecretsStatus } from "@albiagent/vault";
 
 export type {
   BackgroundTaskState,

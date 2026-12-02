@@ -1,10 +1,10 @@
 {
-  "name": "albireo",
+  "name": "albiagent",
   "version": "0.0.1",
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Albireo — a provider-neutral coding & multi-purpose agent: headless kernel + GUI panel.",
+  "description": "Albiagent — a provider-neutral coding & multi-purpose agent: headless kernel + GUI panel.",
   "scripts": {
     "build": "tsc -b && pnpm -r --if-present build",
     "dev": "tsc -b -w",

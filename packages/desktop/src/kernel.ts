@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { builtinTools, type ProviderRegistry, type Risk } from "@albireo/core";
+import { builtinTools, type ProviderRegistry, type Risk } from "@albiagent/core";
 import {
   defaultArtifactsDir,
   defaultMcpConfigFile,
@@ -7,8 +7,8 @@ import {
   defaultSkillsDir,
   SessionManager,
   startPanelServer,
-} from "@albireo/server";
-import { FileArtifactStore, SessionStore } from "@albireo/store";
+} from "@albiagent/server";
+import { FileArtifactStore, SessionStore } from "@albiagent/store";
 import {
   createVaultRegistry,
   defaultVaultDir,
@@ -17,7 +17,7 @@ import {
   SecretManager,
   VaultSecretResolver,
   VaultStore,
-} from "@albireo/vault";
+} from "@albiagent/vault";
 
 /** The provider a first session uses when nothing says otherwise (the command line's default too). */
 const DEFAULT_PROVIDER = "anthropic";
@@ -96,7 +96,7 @@ export interface KernelOptions {
   provider?: string;
   /** The port to try first. If it is taken, any free one is used. */
   port?: number;
-  /** Where the built panel is; the sibling `@albireo/panel` package's `dist/` by default. */
+  /** Where the built panel is; the sibling `@albiagent/panel` package's `dist/` by default. */
   publicDir?: URL;
   /** Risk levels sessions run without asking; reading only by default. */
   autoApprove?: Risk[];

@@ -20,7 +20,7 @@ import {
   Session,
   type SessionTreeState,
   type SkillEntry,
-} from "@albireo/core";
+} from "@albiagent/core";
 import {
   newSessionId,
   type Recording,
@@ -29,7 +29,7 @@ import {
   StoreError,
   sameDir,
   titleFromMessage,
-} from "@albireo/store";
+} from "@albiagent/store";
 import type { SessionSummary, SessionsResponse } from "./protocol.js";
 
 export type ManagerErrorCode = "invalid" | "not_found" | "unsupported";
@@ -66,7 +66,7 @@ export interface ManagerOptions {
   secrets?: SecretResolver;
   /** Automatically mount the asynchronous subagent pack on every session. Default: true. */
   subagents?: boolean;
-  /** User-level skills directory; workspace `.albireo/skills` and `.agents/skills` are always checked safely. */
+  /** User-level skills directory; workspace `.albiagent/skills` and `.agents/skills` are always checked safely. */
   skillsDir?: string;
   /** Automatically discover progressive-disclosure skills for sessions. Default: true. */
   skills?: boolean;

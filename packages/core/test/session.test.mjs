@@ -14,7 +14,7 @@ import {
 } from "../dist/index.js";
 
 async function makeSession(steps) {
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-"));
   const provider = new ScriptedProvider(steps);
   const registry = new ProviderRegistry().register("scripted", () => provider);
   const session = new Session({ providers: registry, provider: "scripted", tools: builtinTools, cwd });

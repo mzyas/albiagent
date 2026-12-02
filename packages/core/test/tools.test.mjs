@@ -24,7 +24,7 @@ function call(name, input, ctx = {}) {
 }
 
 async function workspace(files = {}) {
-  const cwd = await mkdtemp(path.join(tmpdir(), "albireo-tools-"));
+  const cwd = await mkdtemp(path.join(tmpdir(), "albiagent-tools-"));
   for (const [rel, contents] of Object.entries(files)) {
     await mkdir(path.dirname(path.join(cwd, rel)), { recursive: true });
     await writeFile(path.join(cwd, rel), contents);

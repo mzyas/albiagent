@@ -195,7 +195,7 @@ test("resolveModelArgs tells a provider from a model of the current provider", (
 test("splitPath, folderName and formatBytes", () => {
   assert.deepEqual(splitPath("src/lib/a.ts"), { dir: "src/lib/", name: "a.ts" });
   assert.deepEqual(splitPath("README.md"), { dir: "", name: "README.md" });
-  assert.equal(folderName("D:\\GitHub.com-project\\albireo"), "albireo");
+  assert.equal(folderName("D:\\GitHub.com-project\\albiagent"), "albiagent");
   assert.equal(folderName("/home/me/project/"), "project");
   assert.equal(folderName("/"), "/");
   assert.equal(formatBytes(512), "512 B");

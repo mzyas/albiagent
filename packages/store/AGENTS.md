@@ -1,6 +1,6 @@
-# @albireo/store
+# @albiagent/store
 
-会话与 Artifact 持久化：把对话树与超长工具产物存到磁盘，下次接着聊。只依赖 `@albireo/core`（类型和 `Session`），只用 Node 内置模块。公开 API 从 `src/index.ts` 导出。
+会话与 Artifact 持久化：把对话树与超长工具产物存到磁盘，下次接着聊。只依赖 `@albiagent/core`（类型和 `Session`），只用 Node 内置模块。公开 API 从 `src/index.ts` 导出。
 
 ## 模块
 

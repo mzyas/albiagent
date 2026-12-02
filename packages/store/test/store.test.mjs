@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { builtinTools, MemoryArtifactStore, ProviderRegistry, ScriptedProvider, Session } from "@albireo/core";
+import { builtinTools, MemoryArtifactStore, ProviderRegistry, ScriptedProvider, Session } from "@albiagent/core";
 import {
   FileArtifactStore,
   isMessage,
@@ -16,7 +16,7 @@ import {
 } from "../dist/index.js";
 
 async function sandbox() {
-  const root = await mkdtemp(path.join(tmpdir(), "albireo-store-"));
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-store-"));
   const cwd = path.join(root, "work");
   await mkdir(cwd);
   const dir = path.join(root, "sessions");
