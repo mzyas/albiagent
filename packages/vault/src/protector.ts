@@ -20,9 +20,9 @@ export interface KeyProtector {
   clear(): Promise<void>;
 }
 
-// Names the master key in the OS credential store. Kept after the rename to Albiagent: a new name would not
-// find the key that is already stored.
-const SERVICE = "com.albireo.vault";
+// Names the master key in the OS credential store. Changing it hides the key already stored under the old name.
+// It was renamed with the product (from "com.albireo.vault") while the project was unreleased, so nothing migrates.
+const SERVICE = "com.albiagent.vault";
 const ACCOUNT = "master-key";
 const TIMEOUT_MS = 30_000;
 
@@ -60,9 +60,10 @@ function decodeKey(text: string): Buffer | null {
 
 /**
  * Bound into the DPAPI blob so other DPAPI users on this account can't be tricked into decrypting it.
- * Kept after the rename to Albiagent: an existing `master.dpapi` can only be unwrapped with this value.
+ * A `master.dpapi` can only be unwrapped with the value it was wrapped with. It was renamed with the product
+ * (from "albireo-vault-v1") while the project was unreleased, so nothing migrates.
  */
-const DPAPI_ENTROPY = "albireo-vault-v1";
+const DPAPI_ENTROPY = "albiagent-vault-v1";
 
 function dpapiScript(op: "Protect" | "Unprotect"): string {
   // Static script; the data arrives on stdin, so nothing user-controlled is ever parsed as code.
