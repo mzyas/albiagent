@@ -49,5 +49,6 @@ pnpm --filter @albireo/desktop start   # 桌面应用（先 build，细节见 pa
 - 新增包时：加到根 `tsconfig.json` 的 `references`，依赖其他包用 `workspace:*`，并写该包的 `AGENTS.md`。
 - 不要提交密钥；不要让代码读取 `.env`；CLI / server 的凭据只能来自 vault，不要加环境变量回退。
 - 需要真实 API 的检查放在 `packages/core/test-live/`，不进 `pnpm test` 和 CI。
+- 打包和发布用 `pnpm pack` / `pnpm publish`，不要用 npm：只有 pnpm 会把 `workspace:*` 改成真实版本。发布的五个包（cli、core、server、store、vault）各有 `prepack` 先构建；`cli` 还会带上面板，见它的 `AGENTS.md`。
 - 抑制 lint 规则时用 `// biome-ignore <rule>: <理由>`，理由必填。
 - 文档写“去哪里看”，不抄具体的值（版本号、CLI 参数、模型名）：那些以源码为准，抄过来就会过时。

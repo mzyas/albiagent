@@ -2,6 +2,7 @@
   "name": "albireo",
   "version": "0.0.1",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Albireo — a provider-neutral coding & multi-purpose agent: headless kernel + GUI panel.",
   "scripts": {

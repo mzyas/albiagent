@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { builtinTools, type Risk } from "@albireo/core";
@@ -200,9 +201,13 @@ const session = managed.session;
 // Every session follows the vault: a key saved in the panel reaches all of them.
 const secrets = new SecretManager({ vault, registry, config });
 manager.each((s) => secrets.track(s));
+// The published package carries its own copy of the built panel (scripts/bundle-panel.mjs adds it while
+// packing). In the repo there is none, and the server falls back to the sibling @albireo/panel build.
+const bundledPanel = new URL("../panel/", import.meta.url);
+const publicDir = existsSync(new URL("index.html", bundledPanel)) ? bundledPanel : undefined;
 const panel = values["no-panel"]
   ? undefined
-  : await startPanelServer(manager, { port: values.port ? Number(values.port) : 0, secrets });
+  : await startPanelServer(manager, { port: values.port ? Number(values.port) : 0, publicDir, secrets });
 
 if (values.prompt !== undefined) {
   // Headless: stream to stdout, deny anything that needs approval.

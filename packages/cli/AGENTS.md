@@ -30,6 +30,13 @@
   - 所有终端交互都经过 `KeysIO` 接口注入，测试用假的 `KeysIO` 和临时目录驱动。
 - 出错时调用 `fail()`：写 stderr 并以非零码退出。参数错误用退出码 2，在提示里取消用 130。
 
+## 打包
+
+- 发布的包自带一份面板：`prepack` 先 `tsc -b`、构建面板，再用 `scripts/bundle-panel.mjs copy` 把 `packages/panel/dist/index.html` 复制到 `panel/`；`postpack` 用 `clean` 把它删掉。**`panel/` 不进 git**（见 `.gitignore`），也不能留在磁盘上，否则它会盖住仓库里新构建的面板。
+- `cli.ts` 只在 `panel/index.html` 存在时才把它作为 `publicDir` 传给 `startPanelServer`；在仓库里没有这份拷贝，由 server 回落到同级的 `packages/panel/dist/`。
+- `files` 只放 `dist` 和 `panel`；LICENSE 由 pnpm 从工作区根复制进包，README 是 `README.md`（中英双语）。
+- 依赖的 `@albireo/*` 要先发到 registry：`workspace:*` 只有在 `pnpm pack` / `pnpm publish` 时才会被改成真实版本。
+
 ## 测试
 
 `test/*.test.mjs`：`node --test`，导入 `../dist/`，先 `pnpm build`。`sessions.test.mjs` 里有一个端到端测试：把配置目录挪进临时目录，对一个本地的 OpenAI 兼容假服务器真正跑 `dist/cli.js`（`--prompt`、`--continue`、`--resume`、`--no-save`），检查模型收到了之前的对话。用 `MemoryKeyProtector` 或 `protector: null`，加上 `mkdtemp` 临时目录，不碰真实的用户目录和系统凭据库。真实 TTY 下的不回显提示没有自动化测试。

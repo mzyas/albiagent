@@ -2,6 +2,16 @@
   "name": "@albireo/store",
   "version": "0.0.1",
   "type": "module",
+  "description": "Albireo session store: persists conversations and artifacts to disk so they can be resumed.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mzyas/albireo.git",
+    "directory": "packages/store"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -13,7 +23,11 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
+    "prepack": "tsc -b",
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {

@@ -2,6 +2,16 @@
   "name": "@albireo/server",
   "version": "0.0.1",
   "type": "module",
+  "description": "Albireo server: exposes sessions to the GUI panel over SSE and POST (loopback only).",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mzyas/albireo.git",
+    "directory": "packages/server"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -16,7 +26,11 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
+    "prepack": "tsc -b",
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {

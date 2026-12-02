@@ -2,14 +2,39 @@
   "name": "@albireo/cli",
   "version": "0.0.1",
   "type": "module",
+  "description": "Albireo command line: run the provider-neutral agent kernel from a terminal.",
+  "keywords": [
+    "agent",
+    "ai",
+    "llm",
+    "cli",
+    "coding-agent",
+    "anthropic",
+    "openai"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mzyas/albireo.git",
+    "directory": "packages/cli"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
   "bin": {
     "albireo": "dist/cli.js",
     "albi": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "panel"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
+    "prepack": "tsc -b && pnpm --filter @albireo/panel build && node scripts/bundle-panel.mjs copy",
+    "postpack": "node scripts/bundle-panel.mjs clean",
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
