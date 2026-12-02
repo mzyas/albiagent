@@ -69,4 +69,5 @@
 ## 测试
 
 - `test/*.test.mjs`：`node --test`，导入 `../dist/index.js`，所以要先 `pnpm build`。用 `ScriptedProvider` 把模型输出脚本化，不会访问网络。
+- `test/compat-matrix.test.mjs`：根 README 里「兼容矩阵」的依据。同一段中立历史分别重建成四种线协议，检查哪些内容保留、变形或丢失。**改了适配器或 `normalizeHistory` 的行为，要同时改这个测试和 README 里的表**，否则公开的说法就和代码对不上了。
 - `test-live/live-check.mjs`：真实 API 冒烟检查，没有密钥的厂商会跳过。命令是 `pnpm build && pnpm --filter @albiagent/core test:live`，不进 CI。
