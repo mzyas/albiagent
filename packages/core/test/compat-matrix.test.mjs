@@ -60,12 +60,25 @@ function history() {
   ];
 }
 
+// The same history rebuilt for each protocol. None of these models matches the Anthropic turn above,
+// so nothing is replayed natively.
+const toAnthropic = () => toAnthropicMessages(history(), "claude-other");
+const toChat = () => toOpenAIMessages("SYS", history(), "gpt-x", { provider: "openai" });
+const toResponses = () => toOpenAIResponsesInput(history(), "gpt-5", { provider: "openai-responses" });
+const toGoogle = () => toGoogleContents(history(), "gemini-x", { provider: "google" });
+
 const outputs = () => ({
-  anthropic: toAnthropicMessages(history(), "claude-other"),
-  "openai-completions": toOpenAIMessages("SYS", history(), "gpt-x", { provider: "openai" }),
-  "openai-responses": toOpenAIResponsesInput(history(), "gpt-5", { provider: "openai-responses" }),
-  google: toGoogleContents(history(), "gemini-x", { provider: "google" }),
+  anthropic: toAnthropic(),
+  "openai-completions": toChat(),
+  "openai-responses": toResponses(),
+  google: toGoogle(),
 });
+
+/** A tool-call id that was rewritten into the portable form: legal characters only, cut to `max`. */
+function assertPortableId(id, max) {
+  assert.equal(id.length, max);
+  assert.match(id, /^[A-Za-z0-9_-]+$/);
+}
 
 test("matrix: thinking survives only a replay by the same provider, model and wire API", () => {
   assert.ok(JSON.stringify(toAnthropicMessages(history(), "claude-x")).includes(THOUGHT), "same model replays it");
@@ -83,15 +96,14 @@ test("matrix: every protocol drops an unsupported image to a note and fills a mi
 });
 
 test("matrix: anthropic keeps text blocks apart, the error flag and the tool-result image", () => {
-  const msgs = toAnthropicMessages(history(), "claude-other");
+  const msgs = toAnthropic();
   const assistant = msgs.find((m) => m.role === "assistant");
   assert.deepEqual(
     assistant.content.filter((b) => b.type === "text").map((b) => b.text),
     ["part-a", "part-b"],
   );
   const call = assistant.content.find((b) => b.type === "tool_use");
-  assert.equal(call.id.length, 64);
-  assert.match(call.id, /^[A-Za-z0-9_-]+$/);
+  assertPortableId(call.id, 64);
   const result = msgs.flatMap((m) => m.content).find((b) => b.type === "tool_result" && b.tool_use_id === call.id);
   assert.equal(result.is_error, true);
   assert.ok(
@@ -101,11 +113,10 @@ test("matrix: anthropic keeps text blocks apart, the error flag and the tool-res
 });
 
 test("matrix: openai-completions joins text, loses the error flag and moves the tool-result image", () => {
-  const msgs = toOpenAIMessages("SYS", history(), "gpt-x", { provider: "openai" });
+  const msgs = toChat();
   const assistant = msgs.find((m) => m.role === "assistant");
   assert.equal(assistant.content, "part-apart-b");
-  assert.equal(assistant.tool_calls[0].id.length, 40);
-  assert.match(assistant.tool_calls[0].id, /^[A-Za-z0-9_-]+$/);
+  assertPortableId(assistant.tool_calls[0].id, 40);
   const at = msgs.findIndex((m) => m.role === "tool");
   assert.deepEqual(Object.keys(msgs[at]).sort(), ["content", "role", "tool_call_id"]);
   assert.equal(msgs[at + 1].role, "user", "the image arrives in the user message after the tool result");
@@ -113,12 +124,10 @@ test("matrix: openai-completions joins text, loses the error flag and moves the 
 });
 
 test("matrix: openai-responses joins text, loses the error flag and keeps the tool-result image", () => {
-  const items = toOpenAIResponsesInput(history(), "gpt-5", { provider: "openai-responses" });
+  const items = toResponses();
   const message = items.find((i) => i.type === "message" && i.role === "assistant");
   assert.equal(message.content[0].text, "part-apart-b");
-  const call = items.find((i) => i.type === "function_call");
-  assert.equal(call.call_id.length, 64);
-  assert.match(call.call_id, /^[A-Za-z0-9_-]+$/);
+  assertPortableId(items.find((i) => i.type === "function_call").call_id, 64);
   const output = items.find((i) => i.type === "function_call_output");
   assert.deepEqual(Object.keys(output).sort(), ["call_id", "output", "type"]);
   assert.ok(
@@ -128,15 +137,13 @@ test("matrix: openai-responses joins text, loses the error flag and keeps the to
 });
 
 test("matrix: google keeps text parts apart and the error flag, and puts the image after the response", () => {
-  const contents = toGoogleContents(history(), "gemini-x", { provider: "google" });
+  const contents = toGoogle();
   const model = contents.find((c) => c.role === "model");
   assert.deepEqual(
     model.parts.filter((p) => "text" in p).map((p) => p.text),
     ["part-a", "part-b"],
   );
-  const call = model.parts.find((p) => p.functionCall).functionCall;
-  assert.equal(call.id.length, 64);
-  assert.match(call.id, /^[A-Za-z0-9_-]+$/);
+  assertPortableId(model.parts.find((p) => p.functionCall).functionCall.id, 64);
   const turn = contents.find((c) => c.parts.some((p) => p.functionResponse));
   assert.deepEqual(
     turn.parts.slice(0, 2).map((p) => Object.keys(p)[0]),

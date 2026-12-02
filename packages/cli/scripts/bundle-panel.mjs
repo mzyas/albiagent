@@ -1,7 +1,7 @@
 // Packing hooks for @albiagent/cli.
 //   copy  (prepack):  put the built panel, a single index.html, into ./panel so the tarball carries it.
 //   clean (postpack): remove that copy again, so a stale one never shadows the repo's own panel build.
-import { cp, mkdir, rm, stat } from "node:fs/promises";
+import { cp, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,8 +18,7 @@ if (mode === "copy") {
     process.exit(1);
   }
   await rm(target, { recursive: true, force: true });
-  await mkdir(target, { recursive: true });
-  await cp(source, path.join(target, "index.html"));
+  await cp(source, path.join(target, "index.html")); // creates ./panel on the way
 } else if (mode === "clean") {
   await rm(target, { recursive: true, force: true });
 } else {
