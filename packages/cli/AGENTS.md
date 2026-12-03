@@ -1,10 +1,11 @@
 # @albiagent/cli
 
-入口是 `src/cli.ts`，编译为 `dist/cli.js`，bin 名是 `albiagent` 和 `albi`（见 `package.json`）。`src/keys.ts` 是 `albiagent keys` 子命令，`src/sessions.ts` 是 `albiagent sessions` 子命令和"选哪个会话来恢复"的逻辑，`src/tty.ts` 是终端输入（不回显的提示、读取管道 stdin）。
+入口是 `src/cli.ts`，编译为 `dist/cli.js`，bin 名是 `albiagent` 和 `albi`（见 `package.json`）。`src/mode.ts` 是启动模式分流与参数校验（`resolveCliMode`），`src/keys.ts` 是 `albiagent keys` 子命令，`src/sessions.ts` 是 `albiagent sessions` 子命令和"选哪个会话来恢复"的逻辑，`src/tty.ts` 是终端输入（不回显的提示、读取管道 stdin）。
 
 - 参数用 `node:util` 的 `parseArgs` 解析。**参数列表以 `HELP` / `KEYS_HELP` 常量和对应的 `parseArgs` options 为准**，两处要一起改。
-- 三种用法：
-  - 服务模式（不带 `--prompt`）：启动 Session 和面板服务，打印面板地址，一直运行到 SIGINT/SIGTERM。
+- 四种用法：
+  - TUI 模式（在 TTY 下不带 `--prompt` / `--web` 的默认模式，或显式传 `--tui`）：在进程内通过 `@albiagent/tui` 的 `runTui` 直接绑定 `SessionManager`、`SecretManager` 与 `Workspace` 运行终端交互界面，不启动 HTTP 服务，且启动提示、`onPackError`、`onSaveError` 全部改道为 TUI notice，禁止直接写 stderr。
+  - Web 面板服务模式（`--web` 或非 TTY 下不带 `--prompt`）：启动 Session 和面板服务，打印面板地址，一直运行到 SIGINT/SIGTERM。
   - 无头模式（`--prompt`）：把输出流式写到 stdout，自动拒绝所有需要审批的调用，跑完退出。
   - `albiagent keys …`：第一个参数是 `keys` 时，在解析主参数之前分流到 `runKeysCommand`，不启动 Session。不开面板也能查看、设置、清除 vault 里的凭据，例如只能 SSH 登录、没有浏览器的机器。
 - `--yolo` 把 `autoApprove` 扩大到全部风险等级；默认只放行 `read`。

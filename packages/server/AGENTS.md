@@ -1,6 +1,6 @@
 # @albiagent/server
 
-`src/index.ts` 导出 `startPanelServer(source, opts)`，把运行中的会话暴露给 GUI 面板：`source` 是 `SessionManager`（多个会话），或者一个 `Session`（当作唯一的会话，用 `SessionManager.single` 包起来）。`src/manager.ts` 是 `SessionManager`。`src/workspace.ts` 是工作区的只读视图（git 变更、diff、文件列表、预览）；`src/dirs.ts` 是用户配置目录下的持久化路径（`defaultSessionsDir` / `defaultArtifactsDir` / `defaultSkillsDir` / `defaultMcpConfigFile`，命令行和桌面应用共用）；`src/protocol.ts` 只放面板和宿主之间约定的类型（无任何导入）：这些路由的响应，以及 Electron 外壳注入给页面的 `DesktopBridge`（不是 HTTP 路由），经 `@albiagent/server/protocol` 子路径导出给面板和外壳做类型导入。
+`src/index.ts` 导出 `startPanelServer(source, opts)`，把运行中的会话暴露给 GUI 面板：`source` 是 `SessionManager`（多个会话），或者一个 `Session`（当作唯一的会话，用 `SessionManager.single` 包起来）。`src/manager.ts` 是 `SessionManager`。`src/workspace.ts` 是工作区的只读视图（git 变更、diff、文件列表、预览），同时导出 `Workspace` 与 `WorkspaceError` 供进程内宿主（如 TUI）直接读取工作区视图；`src/dirs.ts` 是用户配置目录下的持久化路径（`defaultSessionsDir` / `defaultArtifactsDir` / `defaultSkillsDir` / `defaultMcpConfigFile`，命令行和桌面应用共用）；`src/protocol.ts` 只放面板和宿主之间约定的类型（无任何导入）：这些路由的响应，以及 Electron 外壳注入给页面的 `DesktopBridge`（不是 HTTP 路由），经 `@albiagent/server/protocol` 子路径导出给面板和外壳做类型导入。
 
 ## 协议
 

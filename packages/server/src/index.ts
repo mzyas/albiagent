@@ -19,6 +19,7 @@ export {
   SessionManager,
 } from "./manager.js";
 export type * from "./protocol.js";
+export { Workspace, WorkspaceError, type WorkspaceErrorCode } from "./workspace.js";
 
 export interface PanelServerOptions {
   /** 0 (default) picks a free port. */
