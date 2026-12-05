@@ -59,7 +59,8 @@ pnpm build
 # 重新生成跨语言黄金夹具
 node runtime/scripts/generate-golden.mjs
 
-# 在 runtime/ 下执行静态检查与测试。CI 的 go 任务在 Linux 上带 -race 跑（见 .github/workflows/ci.yml），本机有 CGO/gcc 时也可以加
+# 在 runtime/ 下执行静态检查与测试。CI 的 go 任务在 Linux（带 -race，并交叉 vet macOS）和 Windows 上跑
+# （见 .github/workflows/ci.yml）；本机有 CGO/gcc 时也可以加 -race
 cd runtime
 mise exec go@latest -- go vet ./...
 mise exec go@latest -- go test -v ./...

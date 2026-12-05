@@ -37,7 +37,7 @@ jobs:
           node -e '
             const { execFileSync } = require("node:child_process");
             const fs = require("node:fs");
-            const exts = /\.(ts|tsx|cts|mjs|js|json|css|md|yml|yaml|html)$/;
+            const exts = /\.(ts|tsx|cts|mjs|js|json|jsonl|css|md|yml|yaml|html|go|mod|sum|gitattributes)$/;
             const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
             const bad = files.filter((f) => exts.test(f) && fs.readFileSync(f).includes("\r\n"));
             if (bad.length > 0) { console.error("CRLF found:", bad.join(", ")); process.exit(1); }
@@ -71,8 +71,13 @@ jobs:
       - run: pnpm test
 
   go:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows has code of its own (DPAPI, job objects, the console) that only builds and runs there.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -88,6 +93,7 @@ jobs:
           go-version-file: runtime/go.mod
           cache-dependency-path: runtime/go.sum
       - name: Check Go formatting
+        if: runner.os == 'Linux'
         working-directory: runtime
         run: |
           unformatted="$(gofmt -l .)"
@@ -97,5 +103,19 @@ jobs:
           fi
       - run: go vet ./...
         working-directory: runtime
-      - run: go test -race ./...
+      # No job runs on macOS; compiling and vetting for it at least keeps its own files building.
+      - name: Vet the macOS build
+        if: runner.os == 'Linux'
         working-directory: runtime
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+        run: go vet ./...
+      - name: Test with the race detector
+        if: runner.os == 'Linux'
+        working-directory: runtime
+        run: go test -race ./...
+      - name: Test
+        if: runner.os != 'Linux'
+        working-directory: runtime
+        run: go test ./...
