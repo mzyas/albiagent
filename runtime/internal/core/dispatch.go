@@ -66,11 +66,17 @@ func (s *Session) emit(e KernelEvent) {
 // state a snapshot reports. A client attaching meanwhile then gets e's content from its snapshot or
 // from the event, never both. apply must not call anything that takes s.mu.
 func (s *Session) emitApplying(apply func(), e KernelEvent) {
+	s.publishApplying(apply, e)
+	s.deliver()
+}
+
+// publishApplying is emitApplying without the delivery, for a caller holding a lock that a listener
+// must not run under. It calls deliver after releasing it.
+func (s *Session) publishApplying(apply func(), e KernelEvent) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if apply != nil {
 		apply()
 	}
 	s.publishLocked(e, nil)
-	s.mu.Unlock()
-	s.deliver()
 }

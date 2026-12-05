@@ -1079,10 +1079,10 @@ func (h *secretSyncHook) RefreshIdleSessions(v *vault.VaultStore, cfg *vault.Pro
 	provider.RegisterVaultProviders(h.registry, v, h.factories, cfg)
 	waiting := false
 	for _, ms := range h.manager.Sessions() {
-		if ms.Session.Status() == "running" {
+		// A running session refuses, also one whose turn starts during the refresh; it is tried
+		// again when the turn ends.
+		if err := ms.Session.RefreshProvider(); errors.Is(err, core.ErrTurnRunning) {
 			waiting = true
-		} else {
-			_ = ms.Session.RefreshProvider()
 		}
 	}
 	return waiting

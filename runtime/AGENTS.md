@@ -34,6 +34,8 @@
 - **断流不算完成**：适配器没见到协议的结束标记就返回错误（请求已中止则返回中止错误），干净的 EOF 不代表回答完整。各协议认哪个标记见 `internal/provider` 里 `truncatedStreamError` 的各处调用，改规则时和 `packages/core` 的适配器一起改。Chat Completions 只发 `[DONE]` 不算完成（TS 用的 openai SDK 看不到它）；Google 只有 `promptFeedback.blockReason`、没有 candidate 的拦截响应除外。
 - **改流式状态和挑监听者在同一把锁里**：快照报告的草稿和工具实时输出用 `emitApplying` 更新，再到锁外投递事件。分两步做，中途连上的客户端会从快照和事件里各收到一次同一段文字。
 - **事件按状态变化的顺序送达**：改会话状态（运行状态、队列、审批、provider）和 `publishLocked` 在同一把锁里，解锁后 `deliver`；同一时刻只有一个协程投递，按 `Seq` 逐个调用监听者。别改成解锁后再 `emit`：下一回合的 `running` 会排到上一回合的 `idle` 前面。监听者可以回调会话，但不能自己跑一轮（`Send` / `Retry` / `Compact`）。
+- **工具结束后不再发它的进度**：`executeToolCall` 里“工具结束了没有”的判断和发布 `tool_update` 在同一次持有 `updateMu` 期间完成，结束时拿写锁。只在发布前查一下标志，迟到的更新会排到 `tool_result` 后面，内容还可能没经过收尾时的脱敏。
+- **检查和占用不能分两次加锁**：`Send` / `Retry` 在同一次持锁里检查并开始回合；中途要解锁的（`SwitchProvider` / `RefreshProvider` 查 registry）回锁后重新检查。`Clear` / `Branch` 通知历史监听者时是解锁的，期间 `s.rewrite` 挡住新回合，`Steer` / `FollowUp` 进来的输入之后再跑。历史监听者因此不能同步调用 `Send` / `Retry` / `Compact` / `Clear` / `Branch`（会死锁）。宿主想知道是不是被回合挡住，直接调用后看 `errors.Is(err, core.ErrTurnRunning)`，别先查 `Status()`。
 - **队列判空与释放会话在同一把锁里**：否则回合收尾时 `Steer` / `FollowUp` 排进来的输入会滞留在空闲会话里。手动 `Compact` 期间排队的输入同理：压缩成功且没被中止时接着跑一轮。
 - **增删会话先过 `SessionManager.admit`**：`Dispose` 一开始就拒绝新的 `Create` / `Open` / `Delete` 并等在途的做完；同一 id 的删除和打开排队，否则在途的打开会让删掉的会话复活。
 - **关停时先等回合收尾，再关记录**：回合在自己的 goroutine 上提交消息（`assistant_end` 发出时回复还没入历史），`internal/server` 关 `Recording` 前要先 `WaitForIdle`，否则回复会丢。TS 版是单线程，所以可以直接关。

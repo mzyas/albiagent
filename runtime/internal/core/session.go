@@ -82,6 +82,10 @@ type Session struct {
 	pendingOrder      []string
 	rememberedApprove map[string]struct{}
 
+	// rewrite is closed once the Clear or Branch under way is done; nil when none is. No turn starts
+	// meanwhile.
+	rewrite chan struct{}
+
 	outbox     []delivery // events with their Seq that still have to reach the listeners
 	delivering bool       // a goroutine is handing the outbox to the listeners
 
@@ -622,17 +626,38 @@ func (s *Session) ClearRememberedApprovals() {
 	s.mu.Unlock()
 }
 
-func (s *Session) SwitchProvider(id string, model ...string) error {
-	s.mu.Lock()
+// ErrTurnRunning matches the errors for what a session refuses to do while a turn is running.
+var ErrTurnRunning = errors.New("a turn is running")
+
+// turnRunningError is such an error, naming what was refused.
+type turnRunningError string
+
+func (e turnRunningError) Error() string { return "Cannot " + string(e) + " while a turn is running" }
+
+func (e turnRunningError) Is(target error) bool { return target == ErrTurnRunning }
+
+// idleErrLocked says why the session cannot do action now: it is disposed, or a turn is running.
+func (s *Session) idleErrLocked(action string) error {
 	if s.disposed {
-		s.mu.Unlock()
 		return errors.New("Session has been disposed.")
 	}
 	if s.running {
-		s.mu.Unlock()
-		return errors.New("Cannot switch provider while a turn is running")
+		return turnRunningError(action)
 	}
-	s.mu.Unlock()
+	return nil
+}
+
+func (s *Session) idleErr(action string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.idleErrLocked(action)
+}
+
+func (s *Session) SwitchProvider(id string, model ...string) error {
+	const action = "switch provider"
+	if err := s.idleErr(action); err != nil {
+		return err
+	}
 
 	prov, err := s.registry.Get(id)
 	if err != nil {
@@ -646,6 +671,11 @@ func (s *Session) SwitchProvider(id string, model ...string) error {
 	}
 
 	s.mu.Lock()
+	// The lookup ran unlocked: a turn may have started, or the session been disposed.
+	if err := s.idleErrLocked(action); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	s.provider = prov
 	s.model = chosenModel
 	s.modelPinned = pinned
@@ -656,35 +686,43 @@ func (s *Session) SwitchProvider(id string, model ...string) error {
 }
 
 func (s *Session) RefreshProvider() error {
-	s.mu.Lock()
-	if s.disposed {
+	const action = "refresh provider"
+	for {
+		s.mu.Lock()
+		err := s.idleErrLocked(action)
+		provID := s.provider.ID()
 		s.mu.Unlock()
-		return errors.New("Session has been disposed.")
-	}
-	if s.running {
-		s.mu.Unlock()
-		return errors.New("Cannot refresh provider while a turn is running")
-	}
-	provID := s.provider.ID()
-	before := s.model
-	pinned := s.modelPinned
-	s.mu.Unlock()
+		if err != nil {
+			return err
+		}
 
-	prov, err := s.registry.Get(provID)
-	if err != nil {
-		return err
+		prov, err := s.registry.Get(provID)
+		if err != nil {
+			return err
+		}
+
+		s.mu.Lock()
+		// The lookup ran unlocked: look again before changing anything.
+		if err := s.idleErrLocked(action); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		if s.provider.ID() != provID {
+			s.mu.Unlock()
+			continue // switched meanwhile: refresh the provider now in use
+		}
+		before := s.model
+		s.provider = prov
+		if !s.modelPinned {
+			s.model = prov.DefaultModel()
+		}
+		if s.model != before {
+			s.publishLocked(KernelEvent{Type: EventProviderChanged, Provider: prov.ID(), Model: s.model}, nil)
+		}
+		s.mu.Unlock()
+		s.deliver()
+		return nil
 	}
-	s.mu.Lock()
-	s.provider = prov
-	if !pinned {
-		s.model = prov.DefaultModel()
-	}
-	if s.model != before {
-		s.publishLocked(KernelEvent{Type: EventProviderChanged, Provider: prov.ID(), Model: s.model}, nil)
-	}
-	s.mu.Unlock()
-	s.deliver()
-	return nil
 }
 
 func (s *Session) Approve(id string, resp ApprovalResponse) {
@@ -716,20 +754,28 @@ func (s *Session) Abort() {
 	s.deliver()
 }
 
+// WaitForIdle returns once no turn is running and no Clear or Branch is under way.
 func (s *Session) WaitForIdle(ctx context.Context) error {
-	s.mu.Lock()
-	if !s.running {
+	for {
+		s.mu.Lock()
+		running, idle, rewrite := s.running, s.idleCh, s.rewrite
 		s.mu.Unlock()
-		return nil
-	}
-	ch := s.idleCh
-	s.mu.Unlock()
-
-	select {
-	case <-ch:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+		ch := rewrite
+		if running {
+			ch = idle
+		}
+		if ch == nil {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if running {
+			return nil
+		}
+		// A rewrite is over; input queued during it may have started a turn.
 	}
 }
 
@@ -989,12 +1035,14 @@ func (s *Session) taskHost() TaskHost {
 func (s *Session) Dispose(ctx context.Context) error {
 	s.mu.Lock()
 	s.disposed = true
-	running := s.running
-	ch := s.idleCh
+	ch := s.rewrite
+	if s.running {
+		ch = s.idleCh
+	}
 	s.mu.Unlock()
 
 	s.Abort()
-	if running && ch != nil {
+	if ch != nil {
 		timer := time.NewTimer(2 * time.Second)
 		select {
 		case <-ch:
@@ -1026,18 +1074,11 @@ func (s *Session) Steer(text string) (types.QueuedInput, error) {
 	}
 	s.steerQueue = append(s.steerQueue, item)
 	s.publishQueuesLocked()
-	var turnCtx context.Context
-	var cancel context.CancelFunc
-	if !s.running {
-		turnCtx, cancel = context.WithCancel(context.Background())
-		s.startTurnLocked(cancel)
-	}
+	start := s.drainLocked()
 	s.mu.Unlock()
 
 	s.deliver()
-	if turnCtx != nil {
-		go s.runLoopStarted(turnCtx, cancel, loopEntry{kind: "drain"})
-	}
+	start()
 	return item, nil
 }
 
@@ -1056,19 +1097,67 @@ func (s *Session) FollowUp(text string) (types.QueuedInput, error) {
 	}
 	s.followUpQueue = append(s.followUpQueue, item)
 	s.publishQueuesLocked()
-	var turnCtx context.Context
-	var cancel context.CancelFunc
-	if !s.running {
-		turnCtx, cancel = context.WithCancel(context.Background())
-		s.startTurnLocked(cancel)
-	}
+	start := s.drainLocked()
 	s.mu.Unlock()
 
 	s.deliver()
-	if turnCtx != nil {
-		go s.runLoopStarted(turnCtx, cancel, loopEntry{kind: "drain"})
-	}
+	start()
 	return item, nil
+}
+
+// drainLocked starts a turn for the queued input if the session is free to run one: while a turn runs
+// it takes the input itself, and a Clear or Branch starts a turn when it is done. The caller holds
+// s.mu, and after unlocking calls deliver and then the returned function.
+func (s *Session) drainLocked() (start func()) {
+	if s.running || s.rewrite != nil {
+		return func() {}
+	}
+	turnCtx, cancel := context.WithCancel(context.Background())
+	s.startTurnLocked(cancel)
+	return func() { go s.runLoopStarted(turnCtx, cancel, loopEntry{kind: "drain"}) }
+}
+
+// lockPastRewrite locks s.mu once no Clear or Branch is under way. If ctx ends first it returns
+// ctx's error, without the lock.
+func (s *Session) lockPastRewrite(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		done := s.rewrite
+		if done == nil {
+			return nil
+		}
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// finishRewriteAndUnlock completes a Clear or Branch. The caller holds s.mu and has changed the
+// history; this unlocks, tells the history listeners and rebuilds the log. No turn starts until both
+// are done, so none records a message ahead of the change or loses its events to the rebuild. Input
+// queued meanwhile then gets a turn.
+func (s *Session) finishRewriteAndUnlock(change types.HistoryEvent, reason, noticeText string) {
+	done := make(chan struct{})
+	s.rewrite = done
+	queuedBefore := s.queueSeq
+	s.mu.Unlock()
+
+	s.notifyHistory(change)
+
+	s.mu.Lock()
+	s.rebuildLogLocked(reason, noticeText)
+	s.rewrite = nil
+	close(done)
+	start := func() {}
+	if !s.disposed && s.queueSeq != queuedBefore && len(s.steerQueue)+len(s.followUpQueue) > 0 {
+		start = s.drainLocked()
+	}
+	s.mu.Unlock()
+	s.deliver()
+	start()
 }
 
 func (s *Session) CancelQueued(id string) bool {
@@ -1099,14 +1188,10 @@ func (s *Session) CancelQueued(id string) bool {
 }
 
 func (s *Session) Clear() error {
-	s.mu.Lock()
-	if s.disposed {
+	_ = s.lockPastRewrite(context.Background()) // never ends
+	if err := s.idleErrLocked("clear"); err != nil {
 		s.mu.Unlock()
-		return errors.New("Session has been disposed.")
-	}
-	if s.running {
-		s.mu.Unlock()
-		return errors.New("Cannot clear while a turn is running")
+		return err
 	}
 	prevHead := s.headID
 	at := time.Now().UnixMilli()
@@ -1114,27 +1199,20 @@ func (s *Session) Clear() error {
 	s.headID = nil
 	s.history = nil
 	s.lastContextTokens = 0
-	s.mu.Unlock()
-
-	s.notifyHistory(types.HistoryEvent{
+	s.finishRewriteAndUnlock(types.HistoryEvent{
 		Type:     types.HistoryEventClear,
 		ID:       id,
 		ParentID: prevHead,
 		At:       at,
-	})
-	s.rebuildLogAndReset("cleared", "Conversation cleared. External side effects from earlier turns are not undone.")
+	}, "cleared", "Conversation cleared. External side effects from earlier turns are not undone.")
 	return nil
 }
 
 func (s *Session) Branch(targetID *string) error {
-	s.mu.Lock()
-	if s.disposed {
+	_ = s.lockPastRewrite(context.Background()) // never ends
+	if err := s.idleErrLocked("branch"); err != nil {
 		s.mu.Unlock()
-		return errors.New("Session has been disposed.")
-	}
-	if s.running {
-		s.mu.Unlock()
-		return errors.New("Cannot branch while a turn is running")
+		return err
 	}
 	if targetID != nil {
 		if _, ok := s.nodes[*targetID]; !ok {
@@ -1152,30 +1230,25 @@ func (s *Session) Branch(targetID *string) error {
 	_, msgs := types.ReconstructBranchHistory(s.nodes, s.headID)
 	s.history = msgs
 	s.lastContextTokens = 0
-	s.mu.Unlock()
-
-	s.notifyHistory(types.HistoryEvent{
-		Type:     types.HistoryEventBranch,
-		TargetID: targetID,
-		At:       at,
-	})
 	notice := "Branched to earlier checkpoint. External side effects from earlier turns are not undone."
 	if targetID == nil {
 		notice = "Branched to empty root. External side effects from earlier turns are not undone."
 	}
-	s.rebuildLogAndReset("branched", notice)
+	s.finishRewriteAndUnlock(types.HistoryEvent{
+		Type:     types.HistoryEventBranch,
+		TargetID: targetID,
+		At:       at,
+	}, "branched", notice)
 	return nil
 }
 
 func (s *Session) Compact(ctx context.Context, opts CompactOptions) (result CompactResult, err error) {
-	s.mu.Lock()
-	if s.disposed {
-		s.mu.Unlock()
-		return CompactResult{}, errors.New("Session has been disposed.")
+	if err := s.lockPastRewrite(ctx); err != nil {
+		return CompactResult{}, err
 	}
-	if s.running {
+	if err := s.idleErrLocked("compact"); err != nil {
 		s.mu.Unlock()
-		return CompactResult{}, errors.New("Cannot compact while a turn is running")
+		return CompactResult{}, err
 	}
 	turnCtx, cancel := context.WithCancel(ctx)
 	s.startTurnLocked(cancel)
@@ -1207,30 +1280,11 @@ func (s *Session) Compact(ctx context.Context, opts CompactOptions) (result Comp
 }
 
 func (s *Session) Send(ctx context.Context, text string) error {
-	s.mu.Lock()
-	if s.disposed {
-		s.mu.Unlock()
-		return errors.New("Session has been disposed.")
-	}
-	s.mu.Unlock()
-	s.runLoop(ctx, loopEntry{kind: "send", text: text})
-	return nil
+	return s.runLoop(ctx, loopEntry{kind: "send", text: text})
 }
 
 func (s *Session) Retry(ctx context.Context) error {
-	s.mu.Lock()
-	if s.disposed {
-		s.mu.Unlock()
-		return errors.New("Session has been disposed.")
-	}
-	if !s.running && !s.canRetryLocked() {
-		s.mu.Unlock()
-		s.emit(KernelEvent{Type: EventError, Message: "There is nothing to retry"})
-		return nil
-	}
-	s.mu.Unlock()
-	s.runLoop(ctx, loopEntry{kind: "retry"})
-	return nil
+	return s.runLoop(ctx, loopEntry{kind: "retry"})
 }
 
 type loopEntry struct {
@@ -1238,12 +1292,26 @@ type loopEntry struct {
 	text string
 }
 
-func (s *Session) runLoop(ctx context.Context, entry loopEntry) {
-	s.mu.Lock()
-	if s.running {
+func (s *Session) runLoop(ctx context.Context, entry loopEntry) error {
+	if err := s.lockPastRewrite(ctx); err != nil {
+		return err
+	}
+	// Checked and taken in one critical section, so nothing changes in between.
+	var refusal string
+	switch {
+	case s.disposed:
 		s.mu.Unlock()
-		s.emit(KernelEvent{Type: EventError, Message: "A turn is already running"})
-		return
+		return errors.New("Session has been disposed.")
+	case s.running:
+		refusal = "A turn is already running"
+	case entry.kind == "retry" && !s.canRetryLocked():
+		refusal = "There is nothing to retry"
+	}
+	if refusal != "" {
+		s.publishLocked(KernelEvent{Type: EventError, Message: refusal}, nil)
+		s.mu.Unlock()
+		s.deliver()
+		return nil
 	}
 	turnCtx, cancel := context.WithCancel(ctx)
 	s.startTurnLocked(cancel)
@@ -1251,6 +1319,7 @@ func (s *Session) runLoop(ctx context.Context, entry loopEntry) {
 	s.deliver()
 
 	s.runLoopStarted(turnCtx, cancel, entry)
+	return nil
 }
 
 // startTurnLocked takes the session for a turn. The caller holds s.mu and calls deliver after unlocking.
@@ -1811,14 +1880,17 @@ func (s *Session) executeToolCall(
 	s.liveToolOrder = append(s.liveToolOrder, callID)
 	s.mu.Unlock()
 
-	var doneMu sync.Mutex
+	// An update holds updateMu for reading until it has its Seq, so the call cannot end under it:
+	// ending clears the tracker, which would leave the update unredacted, and lets the result be
+	// published first.
+	var updateMu sync.RWMutex
 	toolDone := false
 	tracker := newSecretTracker()
 
 	defer func() {
-		doneMu.Lock()
+		updateMu.Lock()
 		toolDone = true
-		doneMu.Unlock()
+		updateMu.Unlock()
 		tracker.Clear()
 		s.mu.Lock()
 		delete(s.liveTools, callID)
@@ -1849,12 +1921,11 @@ func (s *Session) executeToolCall(
 	}
 	mergedRes := s.toolRegistry.Resources(baseRes)
 
-	onUpdate := func(upd types.ToolUpdate) {
-		doneMu.Lock()
-		ignore := toolDone || ctx.Err() != nil
-		doneMu.Unlock()
-		if ignore {
-			return
+	publishUpdate := func(upd types.ToolUpdate) bool {
+		updateMu.RLock()
+		defer updateMu.RUnlock()
+		if toolDone || ctx.Err() != nil {
+			return false
 		}
 		accessed := tracker.Snapshot()
 		var safeText *string
@@ -1877,7 +1948,7 @@ func (s *Session) executeToolCall(
 		if safeText != nil {
 			ev.Text = *safeText
 		}
-		s.emitApplying(func() {
+		s.publishApplying(func() {
 			lt, ok := s.liveTools[callID]
 			if !ok {
 				return
@@ -1893,6 +1964,13 @@ func (s *Session) executeToolCall(
 			}
 			s.liveTools[callID] = lt
 		}, ev)
+		return true
+	}
+	// Delivered without updateMu: a slow listener must not keep the call from ending.
+	onUpdate := func(upd types.ToolUpdate) {
+		if publishUpdate(upd) {
+			s.deliver()
+		}
 	}
 
 	rawOut, runErr := tool.Run(ctx, input, ToolContext{
@@ -2148,6 +2226,14 @@ func (s *Session) summarizeMessages(
 
 func (s *Session) rebuildLogAndReset(reason, noticeText string) {
 	s.mu.Lock()
+	s.rebuildLogLocked(reason, noticeText)
+	s.mu.Unlock()
+	s.deliver()
+}
+
+// rebuildLogLocked replaces the event log with one made from the history and publishes the reset. The
+// caller holds s.mu and calls deliver after unlocking.
+func (s *Session) rebuildLogLocked(reason, noticeText string) {
 	s.log = nil
 	s.pending = make(map[string]chan ApprovalResponse)
 	s.pendingEvents = make(map[string]KernelEvent)
@@ -2167,8 +2253,6 @@ func (s *Session) rebuildLogAndReset(reason, noticeText string) {
 	}
 	snap := s.snapshotLocked()
 	s.publishLocked(KernelEvent{Type: EventHistoryReset, ResetReason: reason, Snapshot: &snap}, nil)
-	s.mu.Unlock()
-	s.deliver()
 }
 
 func (s *Session) groupToolBatches(calls []types.ContentPart) [][]types.ContentPart {
