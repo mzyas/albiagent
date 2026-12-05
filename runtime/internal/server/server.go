@@ -169,7 +169,7 @@ func StartPanelServer(manager *SessionManager, opts PanelServerOptions) (*PanelS
 	})
 	s.unsubscribes = append(s.unsubscribes, offChange, offRemoved)
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", opts.Port))
+	ln, err := listenLoopback(opts.Port)
 	if err != nil {
 		s.unsubscribeAll()
 		return nil, err

@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import http from "node:http";
 import test from "node:test";
-import { GoogleProvider, OpenAIProvider, OpenAIResponsesProvider, ProviderRegistry, Session } from "../dist/index.js";
+import {
+  GoogleProvider,
+  listenOnFetchablePort,
+  OpenAIProvider,
+  OpenAIResponsesProvider,
+  ProviderRegistry,
+  Session,
+} from "../dist/index.js";
 
 // A response that closes cleanly before its protocol's end marker is a cut-off answer, not a finished turn.
 
@@ -16,8 +22,7 @@ async function sseServer(t, replies, { hold = false } = {}) {
     }
     if (!hold) res.end();
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  await listenOnFetchablePort(server, "127.0.0.1");
   t.after(() => {
     server.closeAllConnections();
     server.close();

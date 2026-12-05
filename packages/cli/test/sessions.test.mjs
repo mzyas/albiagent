@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { builtinTools, ProviderRegistry, ScriptedProvider, Session } from "@albiagent/core";
+import { builtinTools, listenOnFetchablePort, ProviderRegistry, ScriptedProvider, Session } from "@albiagent/core";
 import { SessionStore } from "@albiagent/store";
 import { VaultStore } from "@albiagent/vault";
 import {
@@ -189,11 +189,7 @@ function mockOpenAI(replies) {
       res.end("data: [DONE]\n\n");
     });
   });
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () =>
-      resolve({ requests, port: server.address().port, close: () => server.close() }),
-    );
-  });
+  return listenOnFetchablePort(server, "127.0.0.1").then((port) => ({ requests, port, close: () => server.close() }));
 }
 
 /** Runs the real CLI with its config directory moved into `home`. */
