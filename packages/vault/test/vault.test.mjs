@@ -436,3 +436,91 @@ test("service secrets persist encrypted alongside providers and isolate per scop
       else process.env.GITHUB_TOKEN = savedEnv;
     }
   }));
+
+/** Counts every question to the OS credential store (each one is a process spawn on Windows/macOS/Linux). */
+class CountingProtector extends MemoryKeyProtector {
+  calls = 0;
+  async available() {
+    this.calls++;
+    return super.available();
+  }
+  async load() {
+    this.calls++;
+    return super.load();
+  }
+}
+
+test("deferKeychain: open leaves the OS store alone until ready(), which then does what open would have", () =>
+  withDir(async (dir) => {
+    const protector = new CountingProtector();
+    const empty = await VaultStore.open({ dir, protector, deferKeychain: true });
+    assert.equal(protector.calls, 0, "no availability probe for a missing vault");
+    assert.equal(empty.state, "uninitialized");
+    assert.equal(empty.keychainPending, true);
+    await empty.ready();
+    await empty.ready();
+    assert.equal(protector.calls, 1, "ready() asks once");
+    assert.equal(empty.keychainPending, false);
+    assert.equal(empty.protection, "os-keychain");
+    await empty.initialize();
+    await empty.updateProvider("openai", { apiKey: KEY });
+
+    protector.calls = 0;
+    const deferred = await VaultStore.open({ dir, protector, deferKeychain: true });
+    assert.equal(protector.calls, 0, "no unlock of an os-keychain vault");
+    assert.equal(deferred.state, "locked");
+    assert.equal(deferred.protection, "os-keychain");
+    assert.equal(deferred.error, undefined);
+    await deferred.ready();
+    assert.equal(deferred.state, "unlocked");
+    assert.equal(deferred.read().providers.openai.apiKey, KEY);
+
+    // A failing unlock is reported the way open() reports it, not thrown.
+    const elsewhere = await VaultStore.open({ dir, protector: new MemoryKeyProtector(), deferKeychain: true });
+    await elsewhere.ready();
+    assert.equal(elsewhere.state, "locked");
+    assert.match(elsewhere.error, /master key is missing/);
+
+    // Without deferKeychain nothing is pending.
+    const eager = await VaultStore.open({ dir, protector });
+    assert.equal(eager.keychainPending, false);
+    assert.equal(eager.state, "unlocked");
+  }));
+
+test("deferKeychain: a passphrase vault never asks the OS store", () =>
+  withDir(async (dir) => {
+    const created = await VaultStore.open({ dir, protector: null });
+    await created.initialize(PASS);
+    const protector = new CountingProtector();
+    const deferred = await VaultStore.open({ dir, protector, deferKeychain: true });
+    await deferred.ready();
+    assert.equal(protector.calls, 0);
+    assert.equal(deferred.state, "locked");
+    assert.equal(deferred.protection, "passphrase");
+  }));
+
+test("deferKeychain: service secrets and SecretManager open the vault when first needed", () =>
+  withDir(async (dir) => {
+    const protector = new CountingProtector();
+    const created = await VaultStore.open({ dir, protector });
+    await created.initialize();
+    await created.updateProvider("openai", { apiKey: KEY });
+    await created.setServiceSecret("github", "token", "ghp_secret_value_123");
+
+    protector.calls = 0;
+    const forTools = await VaultStore.open({ dir, protector, deferKeychain: true });
+    assert.equal(await new VaultSecretResolver(forTools).get("github", "token"), "ghp_secret_value_123");
+    assert.equal(protector.calls, 1);
+
+    const vault = await VaultStore.open({ dir, protector, deferKeychain: true });
+    const registry = createVaultRegistry(vault);
+    const manager = new SecretManager({ vault, registry });
+    assert.equal(manager.status().providers.openai.configured, false);
+    assert.ok(registry.get("openai") instanceof UnconfiguredProvider);
+    await manager.ready();
+    const status = manager.status();
+    assert.equal(status.state, "unlocked");
+    assert.equal(status.providers.openai.hasKey, true);
+    assert.equal(status.providers.openai.configured, true);
+    assert.ok(!(registry.get("openai") instanceof UnconfiguredProvider), "providers re-registered with the key");
+  }));
