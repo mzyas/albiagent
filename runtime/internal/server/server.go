@@ -28,6 +28,8 @@ import (
 const (
 	maxBodyBytes     = 1_000_000
 	sseKeepaliveTick = 15 * time.Second
+	// maxSSEBacklogBytes bounds what one event stream may hold for a client that is not keeping up.
+	maxSSEBacklogBytes = 32 << 20
 )
 
 var vaultHTTPStatus = map[vault.ErrorCode]int{
@@ -78,19 +80,49 @@ type PanelServer struct {
 type sseClient struct {
 	id        int64
 	sessionID string
-	sendCh    chan []byte
+	wake      chan struct{} // capacity 1: something is queued
 	closeCh   chan struct{}
 	closed    atomic.Bool
+
+	mu      sync.Mutex
+	queue   [][]byte // events not yet picked up by the writer
+	backlog int      // their total size
 }
 
+func newSSEClient(id int64, sessionID string) *sseClient {
+	return &sseClient{id: id, sessionID: sessionID, wake: make(chan struct{}, 1), closeCh: make(chan struct{})}
+}
+
+// push queues an event without ever blocking the session that emits it. A stream never skips events:
+// a client that falls further behind than maxSSEBacklogBytes is disconnected instead, and its
+// reconnection starts from a fresh snapshot.
 func (c *sseClient) push(payload []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.closed.Load() {
 		return
 	}
+	// A single event over the limit (a large history_reset) still goes out when nothing is waiting.
+	if len(c.queue) > 0 && c.backlog+len(payload) > maxSSEBacklogBytes {
+		c.queue, c.backlog = nil, 0
+		c.terminate()
+		return
+	}
+	c.queue = append(c.queue, payload)
+	c.backlog += len(payload)
 	select {
-	case c.sendCh <- payload:
+	case c.wake <- struct{}{}:
 	default:
 	}
+}
+
+// take removes and returns everything queued.
+func (c *sseClient) take() [][]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	queued := c.queue
+	c.queue, c.backlog = nil, 0
+	return queued
 }
 
 func (c *sseClient) terminate() {
@@ -379,12 +411,7 @@ func (s *PanelServer) handleEvents(w http.ResponseWriter, r *http.Request, sessi
 	w.WriteHeader(http.StatusOK)
 
 	cid := s.nextCID.Add(1)
-	client := &sseClient{
-		id:        cid,
-		sessionID: ms.ID,
-		sendCh:    make(chan []byte, 256),
-		closeCh:   make(chan struct{}),
-	}
+	client := newSSEClient(cid, ms.ID)
 
 	s.streamMu.Lock()
 	s.streams[cid] = client
@@ -422,9 +449,11 @@ func (s *PanelServer) handleEvents(w http.ResponseWriter, r *http.Request, sessi
 			return
 		case <-client.closeCh:
 			return
-		case payload := <-client.sendCh:
-			if _, werr := fmt.Fprintf(w, "data: %s\n\n", payload); werr != nil {
-				return
+		case <-client.wake:
+			for _, payload := range client.take() {
+				if _, werr := fmt.Fprintf(w, "data: %s\n\n", payload); werr != nil {
+					return
+				}
 			}
 			_ = rc.Flush()
 		case <-ticker.C:
