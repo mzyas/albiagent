@@ -31,7 +31,7 @@ pnpm lint:fix         # 自动修复能修的部分
 pnpm --filter @albiagent/desktop start   # 桌面应用（先 build，细节见 packages/desktop/AGENTS.md）
 ```
 
-完成任何改动前，这三条必须都通过：`pnpm lint && pnpm build && pnpm test`。CI（`.github/workflows/ci.yml`）跑的就是这些。
+完成任何改动前，这三条必须都通过：`pnpm lint && pnpm build && pnpm test`。CI（`.github/workflows/ci.yml`）跑这些，另有一个 `go` 任务检查 `runtime/`（命令见 [runtime/AGENTS.md](runtime/AGENTS.md)）。
 
 ## 配置在哪
 
