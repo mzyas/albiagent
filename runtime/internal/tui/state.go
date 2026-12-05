@@ -198,11 +198,11 @@ func upsertTask(s *TuiChatState, task types.BackgroundTaskState) {
 }
 
 func capTrailingRunes(text string, limit int, prefix string) string {
-	r := []rune(text)
-	if len(r) <= limit {
+	tail, cut := core.LastRunes(text, limit)
+	if !cut {
 		return text
 	}
-	return prefix + string(r[len(r)-limit:])
+	return prefix + tail
 }
 
 func cloneRaw(raw json.RawMessage) json.RawMessage {

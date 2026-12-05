@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -875,21 +876,22 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 
 			var errMu sync.Mutex
 			var lastErr string
-			var streamed strings.Builder
+			var tail string // the end of what the child has streamed
+			var cut bool
 			off := child.On(func(ev LoggedEvent) {
 				switch ev.Type {
 				case EventToolCall:
 					rctx.ReportProgress(fmt.Sprintf("Running %s…", ev.Name))
 				case EventTextDelta:
 					errMu.Lock()
-					streamed.WriteString(ev.Text)
-					full := streamed.String()
-					errMu.Unlock()
-					runes := []rune(full)
-					snippet := full
-					if len(runes) > 240 {
-						snippet = "…" + string(runes[len(runes)-240:])
+					var dropped bool
+					tail, dropped = LastRunes(tail+ev.Text, 240)
+					cut = cut || dropped
+					snippet := tail
+					if cut {
+						snippet = "…" + tail
 					}
+					errMu.Unlock()
 					rctx.ReportProgress(snippet, ev.Text)
 				case EventError:
 					errMu.Lock()
@@ -2360,11 +2362,22 @@ func clipOutput(out types.ToolOutput) types.ToolOutput {
 }
 
 func clipLiveTail(text string) string {
-	r := []rune(text)
-	if len(r) <= maxToolOutput {
-		return text
+	tail, _ := LastRunes(text, maxToolOutput)
+	return tail
+}
+
+// LastRunes returns the last n characters of text and whether anything was cut off before them. It
+// reads only that end, so keeping the tail of a stream costs the same however long the stream gets.
+func LastRunes(text string, n int) (string, bool) {
+	if len(text) <= n {
+		return text, false
 	}
-	return string(r[len(r)-maxToolOutput:])
+	start := len(text)
+	for ; n > 0 && start > 0; n-- {
+		_, size := utf8.DecodeLastRuneInString(text[:start])
+		start -= size
+	}
+	return text[start:], start > 0
 }
 
 func redactToolOutput(out types.ToolOutput, secrets []string) types.ToolOutput {

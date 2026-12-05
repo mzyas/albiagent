@@ -183,7 +183,7 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	var cacheRead *int
 	callSeq := 0
 	var calls []types.ContentPart
-	var nativeParts []map[string]any
+	var nativeParts googleNativeParts
 	sawCandidate := false
 	promptBlocked := false
 
@@ -252,7 +252,7 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 			return nil
 		}
 		for _, rawPart := range cand.Content.Parts {
-			nativeParts = appendGoogleNativePart(nativeParts, cloneMap(rawPart))
+			nativeParts.add(cloneMap(rawPart))
 			if txt, ok := rawPart["text"].(string); ok && txt != "" {
 				if thought, _ := rawPart["thought"].(bool); thought {
 					onEvent(types.StreamEvent{Type: types.StreamReasoningDelta, Text: txt})
@@ -299,8 +299,8 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	content = append(content, calls...)
 
 	var native *types.NativePayload
-	if len(nativeParts) > 0 {
-		payloadBytes, _ := fsutil.MarshalJSONNoEscape(nativeParts)
+	if len(nativeParts.parts) > 0 {
+		payloadBytes, _ := fsutil.MarshalJSONNoEscape(nativeParts.parts)
 		native = &types.NativePayload{
 			Provider: p.id,
 			Model:    req.Model,
@@ -594,17 +594,32 @@ func isSimpleGoogleTextPart(part map[string]any) bool {
 	return true
 }
 
-func appendGoogleNativePart(out []map[string]any, next map[string]any) []map[string]any {
-	if len(out) > 0 {
-		prev := out[len(out)-1]
+// googleNativeParts collects the model's parts as they stream in, merging adjacent plain text parts.
+type googleNativeParts struct {
+	parts []map[string]any
+	// The text being merged into parts[merging-1]; rebuilding that string for every chunk would be
+	// quadratic in the length of the answer.
+	text    strings.Builder
+	merging int
+}
+
+func (g *googleNativeParts) add(next map[string]any) {
+	if n := len(g.parts); n > 0 {
+		prev := g.parts[n-1]
 		prevThought, _ := prev["thought"].(bool)
 		nextThought, _ := next["thought"].(bool)
 		if isSimpleGoogleTextPart(prev) && isSimpleGoogleTextPart(next) && prevThought == nextThought {
-			prev["text"] = fmt.Sprintf("%s%s", prev["text"], next["text"])
-			return out
+			if g.merging != n {
+				g.text.Reset()
+				g.text.WriteString(prev["text"].(string))
+				g.merging = n
+			}
+			g.text.WriteString(next["text"].(string))
+			prev["text"] = g.text.String()
+			return
 		}
 	}
-	return append(out, next)
+	g.parts = append(g.parts, next)
 }
 
 func mapGoogleFinishReason(reason string, hasToolCall bool) types.StopReason {

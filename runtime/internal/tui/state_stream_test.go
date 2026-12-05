@@ -55,3 +55,27 @@ func TestApplyEventTextAccumulationIsLinear(t *testing.T) {
 			deltas, allocated>>20, limit>>20)
 	}
 }
+
+// Live tool output is trimmed to its end on every update; converting it to runes each time would
+// allocate ~360 MB here.
+func TestApplyEventLiveToolOutputKeepsATail(t *testing.T) {
+	s := &TuiChatState{}
+	ApplyEvent(s, core.KernelEvent{Type: core.EventToolCall, ID: "t1", Name: "run_command"})
+	ApplyEvent(s, core.KernelEvent{Type: core.EventToolUpdate, ID: "t1", Text: strings.Repeat("x", maxLiveToolRunes)})
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for range 2000 {
+		ApplyEvent(s, core.KernelEvent{Type: core.EventToolUpdate, ID: "t1", Text: "汉\n"})
+	}
+	runtime.ReadMemStats(&after)
+
+	call := findToolCall(s, "t1")
+	if got := []rune(call.Live.Text); len(got) != maxLiveToolRunes || !strings.HasSuffix(call.Live.Text, "汉\n汉\n") {
+		t.Fatalf("live output holds %d characters, want the last %d", len(got), maxLiveToolRunes)
+	}
+	if allocated, limit := after.TotalAlloc-before.TotalAlloc, uint64(150<<20); allocated > limit {
+		t.Fatalf("2000 updates allocated %d MB, want < %d MB", allocated>>20, limit>>20)
+	}
+}
