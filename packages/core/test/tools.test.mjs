@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   applyEdit,
   builtinTools,
@@ -357,4 +358,46 @@ test("matchesGlob matches a bare pattern against the file name only", () => {
   const re = globToRegExp("*.ts");
   assert.ok(matchesGlob(re, false, "deep/er/a.ts"));
   assert.ok(!matchesGlob(re, true, "deep/er/a.ts"));
+});
+
+// ---- run_command: process trees ---------------------------------------------------------------
+
+test("aborting run_command also kills what ignores SIGTERM", {
+  skip: process.platform === "win32" && "Windows ends the tree with taskkill /f",
+}, async () => {
+  // A grandchild that holds the output pipes and ignores SIGTERM, and says which process it is.
+  const stubborn = "(trap '' TERM; exec sleep 30) & echo $! > pid";
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const [situation, command] of [
+    ["the shell waits for it", `${stubborn}; wait`],
+    ["the shell has exited", stubborn],
+  ]) {
+    const w = await workspace();
+    let pid = 0;
+    try {
+      const abort = new AbortController();
+      const running = call("run_command", { command }, { cwd: w.cwd, signal: abort.signal });
+      running.catch(() => {});
+      for (let i = 0; i < 250 && !pid; i++) {
+        await delay(20);
+        pid = Number(await w.read("pid").catch(() => ""));
+      }
+      assert.ok(pid > 0, "the command did not start");
+      await delay(200);
+      abort.abort();
+      await assert.rejects(running, { name: "AbortError" });
+      for (let i = 0; i < 100 && alive(pid); i++) await delay(20);
+      assert.equal(alive(pid), false, `${situation}: the process survived`);
+    } finally {
+      if (pid && alive(pid)) process.kill(pid, "SIGKILL");
+      await w.done();
+    }
+  }
 });

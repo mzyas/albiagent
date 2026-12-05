@@ -20,25 +20,50 @@ export function parseToolArgs(raw: string): unknown {
   }
 }
 
-/** Terminates a spawned subprocess and its descendants without waiting for orphan children. */
+const KILL_GRACE_MS = 200;
+
+/**
+ * Terminates a spawned subprocess and its descendants without waiting for orphan children. On Unix
+ * its process group gets SIGTERM, then SIGKILL for whatever is still in it after a grace period: the
+ * group can outlive the subprocess, and its members can ignore SIGTERM. Spawn the child `detached`.
+ */
 export function killProcessTree(child: ChildProcess): Promise<void> {
   const pid = child.pid;
-  if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  if (pid === undefined) return Promise.resolve();
+  const exited = child.exitCode !== null || child.signalCode !== null;
   if (process.platform === "win32") {
+    // taskkill walks the tree from its root, so there is nothing for it to do once that is gone.
+    if (exited) return Promise.resolve();
     return new Promise<void>((resolve) => {
       execFile("taskkill", ["/pid", String(pid), "/t", "/f"], { timeout: 2000, windowsHide: true }, () => resolve());
     });
   }
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // Process may have exited already.
-    }
+  if (!signalGroup(pid, "SIGTERM")) {
+    if (!exited) child.kill("SIGTERM");
+    return Promise.resolve();
   }
-  return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const deadline = Date.now() + KILL_GRACE_MS;
+    const check = () => {
+      if (signalGroup(pid, 0) && Date.now() < deadline) {
+        setTimeout(check, 10);
+        return;
+      }
+      signalGroup(pid, "SIGKILL");
+      resolve();
+    };
+    setTimeout(check, 10);
+  });
+}
+
+/** Signals the process group that `pid` leads; false if there is none to signal. */
+function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);

@@ -46,6 +46,7 @@
 - **`edit_file` 不能改到不是模型想改的地方**：`old_string` 必须唯一（除非 `replace_all`），找不到或有歧义就报错并附上行号；CRLF 文件保持 CRLF；不是干净 UTF-8 的文件（二进制、其他编码）一律拒绝，写回会损坏它们。
 - **子进程拿不到 LLM 凭据**：`run_command` 用 `commandEnv()` 剥掉已知 API key 环境变量（名字大小写不敏感）。新的子进程工具也要这样做。工具级外部凭据只向声明了 `secretScope` 的工具注入对应作用域的 `ScopedSecretResolver`，且工具在实时更新、返回结果和异常里泄漏的已读凭据都会被内核脱敏后再入事件流与历史。
 - **HTTP 请求不跟随跨源重定向**：适配器和 MCP HTTP 传输没拿到自定义 `fetch` 时用 `sameOriginFetch`。请求头里有密钥、正文里有对话，而 Node 的 `fetch` 换了源仍带着自定义头。新的适配器或带凭据的请求同样要用它。Go 版是 `runtime/internal/provider` 的 `DefaultHTTPClient`。
+- **中止命令要杀掉整棵进程树**：`killProcessTree` 在 Unix 上先给进程组发 SIGTERM，组里还有进程就补 SIGKILL，组长已经退出也一样。
 - **换凭据不打断对话**：`refreshProvider()` 从 registry 重新取当前 provider，只能在两轮之间调用；显式指定过的模型保持不变。
 - **事件**：`text_delta`、`reasoning_delta`、`tool_update`、`task_update`、`queue_changed` 与 `history_reset` 只是临时的，不记日志（当前运行中工具、队列与后台任务通过 `snapshot()` 的 `liveTools` / `queues` / `tasks` 提供，`history_reset` 携带重建后的完整 `snapshot`）；其余事件（含 `task_start`/`task_end`）都进日志，供后连上的客户端通过 `snapshot()` 回放。新增事件类型时要同时考虑 server 和 panel 怎么处理。
 - **挑别的 provider 前先 `prepare`**：宿主可能先注册 provider、后补齐凭据（`ProviderRegistry.setPreparer`）。`spawn_subagent` 在按 id 指定 provider 时先等 `prepare()`；直接调同步的 `Session.spawnSubagent` 的宿主要自己先等。

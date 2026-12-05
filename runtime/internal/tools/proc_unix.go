@@ -3,9 +3,11 @@
 package tools
 
 import (
+	"errors"
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 )
 
 func newShellCommand(cwd, command string, env []string) *exec.Cmd {
@@ -41,15 +43,22 @@ func startManagedCmd(cmd *exec.Cmd) (*managedProc, error) {
 	return &managedProc{cmd: cmd, pid: pid}, nil
 }
 
+// KillTree ends the command's process group: SIGTERM first, then SIGKILL for whatever is still in it
+// after killGraceDelay. The group can outlive the command itself, and its members can ignore SIGTERM.
 func (p *managedProc) KillTree() {
 	p.mu.Lock()
 	pid := p.pid
 	p.mu.Unlock()
 
 	if pid > 0 {
-		if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		if syscall.Kill(-pid, syscall.SIGTERM) == nil {
+			for deadline := time.Now().Add(killGraceDelay); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
+					return
+				}
+			}
 		}
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	}
 	if p.cmd.Process != nil {
 		_ = p.cmd.Process.Kill()
