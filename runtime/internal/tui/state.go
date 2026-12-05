@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -67,6 +68,25 @@ type ChatItem struct {
 	Live      bool
 	Merge     bool
 	Calls     []*ToolCall
+
+	// Buffers behind Text and Reasoning while a live assistant item streams (see appendStreamed).
+	textBuf, reasoningBuf *strings.Builder
+}
+
+// appendStreamed appends a streamed delta to *dst in amortized constant time. `*dst += delta`
+// would copy the whole draft on every delta, which is quadratic in the length of the answer.
+// *dst is re-pointed at buf's bytes after each write (String never copies, and a Builder never
+// changes bytes it has handed out). If *dst no longer holds those bytes, because something set it
+// directly, buf restarts from its current value. When it does hold them the comparison is cheap:
+// equal pointers and lengths short-circuit.
+func appendStreamed(buf **strings.Builder, dst *string, delta string) {
+	if *buf == nil || (*buf).String() != *dst {
+		b := &strings.Builder{}
+		b.WriteString(*dst)
+		*buf = b
+	}
+	(*buf).WriteString(delta)
+	*dst = (*buf).String()
 }
 
 // UsageTotals accumulates token usage for the active session view.
@@ -136,6 +156,7 @@ func closeLive(s *TuiChatState) {
 		s.Items = s.Items[:len(s.Items)-1]
 	} else {
 		last.Live = false
+		last.textBuf, last.reasoningBuf = nil, nil
 	}
 }
 
@@ -263,10 +284,12 @@ func ApplySnapshot(s *TuiChatState, snap core.Snapshot) {
 func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 	switch ev.Type {
 	case core.EventTextDelta:
-		liveAssistant(s).Text += ev.Text
+		item := liveAssistant(s)
+		appendStreamed(&item.textBuf, &item.Text, ev.Text)
 		return
 	case core.EventReasoningDelta:
-		liveAssistant(s).Reasoning += ev.Text
+		item := liveAssistant(s)
+		appendStreamed(&item.reasoningBuf, &item.Reasoning, ev.Text)
 		return
 	case core.EventToolUpdate:
 		call := findToolCall(s, ev.ID)

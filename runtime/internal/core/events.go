@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
@@ -223,6 +224,19 @@ type QueuesSnapshot struct {
 type LiveDraft struct {
 	Text      string `json:"text"`
 	Reasoning string `json:"reasoning"`
+}
+
+// liveBuffer accumulates the draft of the turn being streamed. Appending to a string would copy
+// everything streamed so far on every delta (quadratic in the answer length); the builders grow
+// amortized. draft never copies either: a Builder only appends past the bytes String returned,
+// so a snapshot taken mid-stream keeps its content.
+type liveBuffer struct {
+	text      strings.Builder
+	reasoning strings.Builder
+}
+
+func (b *liveBuffer) draft() *LiveDraft {
+	return &LiveDraft{Text: b.text.String(), Reasoning: b.reasoning.String()}
 }
 
 // Snapshot is the state payload pushed on SSE attach and history resets.

@@ -70,7 +70,7 @@ type Session struct {
 	running           bool
 	turnCancel        context.CancelFunc
 	idleCh            chan struct{}
-	live              *LiveDraft
+	live              *liveBuffer
 	liveTools         map[string]types.LiveToolState
 	liveToolOrder     []string
 	steerQueue        []types.QueuedInput
@@ -538,8 +538,7 @@ func (s *Session) snapshotLocked() Snapshot {
 
 	var liveCopy *LiveDraft
 	if s.live != nil {
-		cp := *s.live
-		liveCopy = &cp
+		liveCopy = s.live.draft()
 	}
 
 	liveTools := make([]types.LiveToolState, 0, len(s.liveToolOrder))
@@ -1400,7 +1399,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 		}
 
 		s.mu.Lock()
-		s.live = &LiveDraft{}
+		s.live = &liveBuffer{}
 		s.mu.Unlock()
 
 		res, turnErr := prov.RunTurn(ctx, types.TurnRequest{
@@ -1412,9 +1411,9 @@ func (s *Session) runSteps(ctx context.Context) error {
 			s.mu.Lock()
 			if s.live != nil {
 				if ev.Type == types.StreamTextDelta {
-					s.live.Text += ev.Text
+					s.live.text.WriteString(ev.Text)
 				} else {
-					s.live.Reasoning += ev.Text
+					s.live.reasoning.WriteString(ev.Text)
 				}
 			}
 			s.mu.Unlock()

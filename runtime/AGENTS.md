@@ -27,6 +27,11 @@
 4. **JSON 编码不转义 HTML**：序列化 JSONL、`providers.json` 与 `vault.enc.json` 时关闭 HTML 转义（`SetEscapeHTML(false)`），与 Node `JSON.stringify` 保持一致。
 5. **不读环境变量取 LLM 凭据**：与 TS 内核一致，LLM 凭据只来自 vault。
 
+## 性能约定
+
+- **流式文本不要用 `+=` 累积**：Go 字符串不可变，每个 delta 都 `s += delta` 会把已收到的全文复制一遍，长回答下是 O(n²)。TS 里同样的写法因为 V8 的 rope 字符串而很便宜，移植时容易照搬。用 `strings.Builder`，参考 `internal/core` 的 `liveBuffer` 与 `internal/tui` 的 `appendStreamed`；两处各有分配量测试防回归。
+- 改动启动路径、流式路径、工具或会话读写后，用下面的性能基准和 TS 运行时对比一次。
+
 ## 命令
 
 ```bash
