@@ -184,6 +184,7 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	callSeq := 0
 	var calls []types.ContentPart
 	var nativeParts []map[string]any
+	sawCandidate := false
 	promptBlocked := false
 
 	err = ParseSSEData(ctx, resp.Body, DefaultMaxSSEEventBytes, func(_ string, raw string) error {
@@ -242,6 +243,7 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 		if len(chunk.Candidates) == 0 {
 			return nil
 		}
+		sawCandidate = true
 		cand := chunk.Candidates[0]
 		if cand.FinishReason != "" {
 			finishReason = cand.FinishReason
@@ -285,9 +287,9 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	if err != nil {
 		return types.TurnResult{}, err
 	}
-	// A blocked prompt gets no candidates at all, so it never carries a finishReason.
-	if finishReason == "" && !promptBlocked {
-		return types.TurnResult{}, truncatedStreamError("Google API", "finishReason")
+	// A blocked prompt is answered with the block reason alone: there is no candidate to finish.
+	if finishReason == "" && !(promptBlocked && !sawCandidate) {
+		return types.TurnResult{}, truncatedStreamError(ctx, "Google", "a finishReason")
 	}
 
 	content := make([]types.ContentPart, 0, 1+len(calls))

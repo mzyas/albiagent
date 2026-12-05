@@ -357,7 +357,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 		return types.TurnResult{}, err
 	}
 	if !stopped {
-		return types.TurnResult{}, truncatedStreamError("Anthropic API", "message_stop")
+		return types.TurnResult{}, truncatedStreamError(ctx, "Anthropic", "message_stop")
 	}
 
 	content := make([]types.ContentPart, 0, len(blocks))

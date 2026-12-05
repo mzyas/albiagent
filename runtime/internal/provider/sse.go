@@ -86,8 +86,12 @@ func ParseSSEData(ctx context.Context, r io.Reader, maxEventBytes int, onEvent f
 
 // truncatedStreamError reports a response stream that closed before its protocol marked it finished.
 // A proxy or server can end such a stream cleanly, so a clean EOF alone says nothing about completeness.
-func truncatedStreamError(api, marker string) error {
-	return fmt.Errorf("%s stream ended before %s; the response is incomplete.", api, marker)
+// An aborted request is still reported as an abort. Rules and wording follow the TS adapters.
+func truncatedStreamError(ctx context.Context, stream, marker string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s stream ended without %s; the response is incomplete.", stream, marker)
 }
 
 func readLineLimited(br *bufio.Reader, maxBytes int) ([]byte, error) {
