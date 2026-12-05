@@ -164,7 +164,8 @@ func FindCompactionCut(messages []types.Message, keepRecent int) int {
 		return 0
 	}
 	cut := len(messages) - keepRecent
-	for cut > 0 && msgHasToolResult(messages[cut]) && msgHasToolCall(messages[cut-1]) {
+	// With keepRecent 0 the cut is past the last message, so there is no pair to keep together there.
+	for cut > 0 && cut < len(messages) && msgHasToolResult(messages[cut]) && msgHasToolCall(messages[cut-1]) {
 		cut--
 	}
 	if cut == 1 && messages[0].Kind == "compaction" {
