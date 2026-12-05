@@ -1426,16 +1426,16 @@ func (s *Session) runSteps(ctx context.Context) error {
 			Messages: messages,
 			Tools:    tools,
 		}, func(ev types.StreamEvent) {
-			s.mu.Lock()
-			if s.live != nil {
+			s.emitApplying(func() {
+				if s.live == nil {
+					return
+				}
 				if ev.Type == types.StreamTextDelta {
 					s.live.text.WriteString(ev.Text)
 				} else {
 					s.live.reasoning.WriteString(ev.Text)
 				}
-			}
-			s.mu.Unlock()
-			s.emit(KernelEvent{
+			}, KernelEvent{
 				Type: KernelEventType(ev.Type),
 				Text: ev.Text,
 			})
@@ -1857,21 +1857,6 @@ func (s *Session) executeToolCall(
 			st := RedactSecrets(*upd.Status, accessed)
 			safeStatus = &st
 		}
-		s.mu.Lock()
-		if lt, ok := s.liveTools[callID]; ok {
-			if safeText != nil {
-				lt.Text = clipLiveTail(lt.Text + *safeText)
-			}
-			if safeStatus != nil {
-				lt.Status = *safeStatus
-			}
-			if upd.Progress != nil {
-				lt.Progress = upd.Progress
-			}
-			s.liveTools[callID] = lt
-		}
-		s.mu.Unlock()
-
 		ev := KernelEvent{
 			Type:     EventToolUpdate,
 			ID:       callID,
@@ -1882,7 +1867,22 @@ func (s *Session) executeToolCall(
 		if safeText != nil {
 			ev.Text = *safeText
 		}
-		s.emit(ev)
+		s.emitApplying(func() {
+			lt, ok := s.liveTools[callID]
+			if !ok {
+				return
+			}
+			if safeText != nil {
+				lt.Text = clipLiveTail(lt.Text + *safeText)
+			}
+			if safeStatus != nil {
+				lt.Status = *safeStatus
+			}
+			if upd.Progress != nil {
+				lt.Progress = upd.Progress
+			}
+			s.liveTools[callID] = lt
+		}, ev)
 	}
 
 	rawOut, runErr := tool.Run(ctx, input, ToolContext{
@@ -2323,7 +2323,17 @@ func (s *Session) appendEventLocked(e KernelEvent) LoggedEvent {
 }
 
 func (s *Session) emit(e KernelEvent) {
+	s.emitApplying(nil, e)
+}
+
+// emitApplying emits e and, under the same lock that picks its listeners, runs apply to update the
+// state a snapshot reports. A client attaching meanwhile then gets e's content from its snapshot or
+// from the event, never both. apply must not call anything that takes s.mu.
+func (s *Session) emitApplying(apply func(), e KernelEvent) {
 	s.mu.Lock()
+	if apply != nil {
+		apply()
+	}
 	logged := s.appendEventLocked(e)
 	listeners := make([]func(LoggedEvent), 0, len(s.eventListeners))
 	for _, fn := range s.eventListeners {
