@@ -33,6 +33,7 @@
 - **事件流不跳事件**：SSE 客户端跟不上时，`internal/server` 超过 `maxSSEBacklogBytes` 就断开连接，让它重连后从新快照开始；绝不能丢掉中间事件后继续发。
 - **断流不算完成**：适配器没见到协议的结束标记就返回错误（请求已中止则返回中止错误），干净的 EOF 不代表回答完整。各协议认哪个标记见 `internal/provider` 里 `truncatedStreamError` 的各处调用，改规则时和 `packages/core` 的适配器一起改。Chat Completions 只发 `[DONE]` 不算完成（TS 用的 openai SDK 看不到它）；Google 只有 `promptFeedback.blockReason`、没有 candidate 的拦截响应除外。
 - **改流式状态和挑监听者在同一把锁里**：快照报告的草稿和工具实时输出用 `emitApplying` 更新，再到锁外投递事件。分两步做，中途连上的客户端会从快照和事件里各收到一次同一段文字。
+- **事件按状态变化的顺序送达**：改会话状态（运行状态、队列、审批、provider）和 `publishLocked` 在同一把锁里，解锁后 `deliver`；同一时刻只有一个协程投递，按 `Seq` 逐个调用监听者。别改成解锁后再 `emit`：下一回合的 `running` 会排到上一回合的 `idle` 前面。监听者可以回调会话，但不能自己跑一轮（`Send` / `Retry` / `Compact`）。
 - **队列判空与释放会话在同一把锁里**：否则回合收尾时 `Steer` / `FollowUp` 排进来的输入会滞留在空闲会话里。
 - **关停时先等回合收尾，再关记录**：回合在自己的 goroutine 上提交消息（`assistant_end` 发出时回复还没入历史），`internal/server` 关 `Recording` 前要先 `WaitForIdle`，否则回复会丢。TS 版是单线程，所以可以直接关。
 

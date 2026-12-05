@@ -82,6 +82,9 @@ type Session struct {
 	pendingOrder      []string
 	rememberedApprove map[string]struct{}
 
+	outbox     []delivery // events with their Seq that still have to reach the listeners
+	delivering bool       // a goroutine is handing the outbox to the listeners
+
 	eventListeners   map[int]func(LoggedEvent)
 	messageListeners map[int]func(types.Message)
 	historyListeners map[int]func(types.HistoryEvent)
@@ -409,6 +412,7 @@ func (s *Session) canRetryLocked() bool {
 	return last.Role == "user" && last.Kind != "compaction" && last.Kind != "notice"
 }
 
+// On subscribes listener to the session's events, under the same rules as SnapshotAndSubscribe.
 func (s *Session) On(listener func(LoggedEvent)) func() {
 	s.mu.Lock()
 	id := s.nextSubID
@@ -518,7 +522,9 @@ func (s *Session) Snapshot() Snapshot {
 }
 
 // SnapshotAndSubscribe atomically captures the current Session snapshot and subscribes listener
-// under one lock so SSE clients neither miss nor duplicate events across attach.
+// under one lock so SSE clients neither miss nor duplicate events across attach. Listeners are called
+// one event at a time in Seq order. One may call back into the session, but must not run a turn itself
+// (Send, Retry, Compact): such a turn waits for its events to be delivered, which waits for the listener.
 func (s *Session) SnapshotAndSubscribe(listener func(LoggedEvent)) (Snapshot, func()) {
 	s.mu.Lock()
 	snap := s.snapshotLocked()
@@ -643,9 +649,9 @@ func (s *Session) SwitchProvider(id string, model ...string) error {
 	s.provider = prov
 	s.model = chosenModel
 	s.modelPinned = pinned
+	s.publishLocked(KernelEvent{Type: EventProviderChanged, Provider: prov.ID(), Model: chosenModel}, nil)
 	s.mu.Unlock()
-
-	s.emit(KernelEvent{Type: EventProviderChanged, Provider: prov.ID(), Model: chosenModel})
+	s.deliver()
 	return nil
 }
 
@@ -673,12 +679,11 @@ func (s *Session) RefreshProvider() error {
 	if !pinned {
 		s.model = prov.DefaultModel()
 	}
-	after := s.model
-	s.mu.Unlock()
-
-	if after != before {
-		s.emit(KernelEvent{Type: EventProviderChanged, Provider: prov.ID(), Model: after})
+	if s.model != before {
+		s.publishLocked(KernelEvent{Type: EventProviderChanged, Provider: prov.ID(), Model: s.model}, nil)
 	}
+	s.mu.Unlock()
+	s.deliver()
 	return nil
 }
 
@@ -700,17 +705,15 @@ func (s *Session) Abort() {
 	if queueCleared {
 		s.steerQueue = nil
 		s.followUpQueue = nil
+		s.publishQueuesLocked()
 	}
-	q := s.queuesLocked()
 	cancel := s.turnCancel
 	s.mu.Unlock()
 
-	if queueCleared {
-		s.emit(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp})
-	}
 	if cancel != nil {
 		cancel()
 	}
+	s.deliver()
 }
 
 func (s *Session) WaitForIdle(ctx context.Context) error {
@@ -1022,18 +1025,16 @@ func (s *Session) Steer(text string) (types.QueuedInput, error) {
 		At:   time.Now().UnixMilli(),
 	}
 	s.steerQueue = append(s.steerQueue, item)
-	q := s.queuesLocked()
+	s.publishQueuesLocked()
 	var turnCtx context.Context
 	var cancel context.CancelFunc
 	if !s.running {
 		turnCtx, cancel = context.WithCancel(context.Background())
-		s.running = true
-		s.turnCancel = cancel
-		s.idleCh = make(chan struct{})
+		s.startTurnLocked(cancel)
 	}
 	s.mu.Unlock()
 
-	s.emit(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp})
+	s.deliver()
 	if turnCtx != nil {
 		go s.runLoopStarted(turnCtx, cancel, loopEntry{kind: "drain"})
 	}
@@ -1054,18 +1055,16 @@ func (s *Session) FollowUp(text string) (types.QueuedInput, error) {
 		At:   time.Now().UnixMilli(),
 	}
 	s.followUpQueue = append(s.followUpQueue, item)
-	q := s.queuesLocked()
+	s.publishQueuesLocked()
 	var turnCtx context.Context
 	var cancel context.CancelFunc
 	if !s.running {
 		turnCtx, cancel = context.WithCancel(context.Background())
-		s.running = true
-		s.turnCancel = cancel
-		s.idleCh = make(chan struct{})
+		s.startTurnLocked(cancel)
 	}
 	s.mu.Unlock()
 
-	s.emit(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp})
+	s.deliver()
 	if turnCtx != nil {
 		go s.runLoopStarted(turnCtx, cancel, loopEntry{kind: "drain"})
 	}
@@ -1091,11 +1090,11 @@ func (s *Session) CancelQueued(id string) bool {
 			}
 		}
 	}
-	q := s.queuesLocked()
-	s.mu.Unlock()
 	if removed {
-		s.emit(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp})
+		s.publishQueuesLocked()
 	}
+	s.mu.Unlock()
+	s.deliver()
 	return removed
 }
 
@@ -1179,24 +1178,16 @@ func (s *Session) Compact(ctx context.Context, opts CompactOptions) (CompactResu
 		return CompactResult{}, errors.New("Cannot compact while a turn is running")
 	}
 	turnCtx, cancel := context.WithCancel(ctx)
-	s.running = true
-	s.turnCancel = cancel
-	s.idleCh = make(chan struct{})
+	s.startTurnLocked(cancel)
 	s.mu.Unlock()
+	s.deliver()
 
-	s.emit(KernelEvent{Type: EventStatus, State: "running"})
 	defer func() {
 		cancel()
 		s.mu.Lock()
-		s.running = false
-		s.turnCancel = nil
-		ch := s.idleCh
-		canRetry := s.canRetryLocked()
+		end := s.endTurnLocked()
 		s.mu.Unlock()
-		s.emit(KernelEvent{Type: EventStatus, State: "idle", CanRetry: &canRetry})
-		if ch != nil {
-			close(ch)
-		}
+		s.announceTurnEnd(end)
 	}()
 
 	return s.compactInternal(turnCtx, opts)
@@ -1242,17 +1233,23 @@ func (s *Session) runLoop(ctx context.Context, entry loopEntry) {
 		return
 	}
 	turnCtx, cancel := context.WithCancel(ctx)
-	s.running = true
-	s.turnCancel = cancel
-	s.idleCh = make(chan struct{})
+	s.startTurnLocked(cancel)
 	s.mu.Unlock()
+	s.deliver()
 
 	s.runLoopStarted(turnCtx, cancel, entry)
 }
 
-func (s *Session) runLoopStarted(turnCtx context.Context, cancel context.CancelFunc, entry loopEntry) {
-	s.emit(KernelEvent{Type: EventStatus, State: "running"})
+// startTurnLocked takes the session for a turn. The caller holds s.mu and calls deliver after unlocking.
+func (s *Session) startTurnLocked(cancel context.CancelFunc) {
+	s.running = true
+	s.turnCancel = cancel
+	s.idleCh = make(chan struct{})
+	s.publishLocked(KernelEvent{Type: EventStatus, State: "running"}, nil)
+}
 
+// runLoopStarted runs the loop of a turn that startTurnLocked has begun.
+func (s *Session) runLoopStarted(turnCtx context.Context, cancel context.CancelFunc, entry loopEntry) {
 	// Set once the session has been released because both queues ran empty.
 	var ended *turnEnd
 	defer func() {
@@ -1289,11 +1286,10 @@ func (s *Session) runLoopStarted(turnCtx context.Context, cancel context.CancelF
 	}
 }
 
-// turnEnd is what remains to be announced after a turn has released the session.
+// turnEnd is what remains to be done after a turn has released the session.
 type turnEnd struct {
-	pending  []chan ApprovalResponse
-	idle     chan struct{}
-	canRetry bool
+	pending []chan ApprovalResponse
+	idle    chan struct{} // closed once the "idle" status has reached the listeners
 }
 
 func (s *Session) endTurnLocked() *turnEnd {
@@ -1307,7 +1303,8 @@ func (s *Session) endTurnLocked() *turnEnd {
 	s.running = false
 	s.turnCancel = nil
 	end.idle = s.idleCh
-	end.canRetry = s.canRetryLocked()
+	canRetry := s.canRetryLocked()
+	s.publishLocked(KernelEvent{Type: EventStatus, State: "idle", CanRetry: &canRetry}, end.idle)
 	return end
 }
 
@@ -1318,10 +1315,10 @@ func (s *Session) announceTurnEnd(end *turnEnd) {
 		default:
 		}
 	}
-	s.emit(KernelEvent{Type: EventStatus, State: "idle", CanRetry: &end.canRetry})
-	if end.idle != nil {
-		close(end.idle)
-	}
+	s.deliver()
+	// The caller sees the turn as over only once the listeners have all of it, which another goroutine
+	// may still be seeing to.
+	<-end.idle
 }
 
 func (s *Session) runSteps(ctx context.Context) error {
@@ -1764,9 +1761,9 @@ func (s *Session) waitForApproval(
 	s.pending[callID] = ch
 	s.pendingEvents[callID] = ev
 	s.pendingOrder = append(s.pendingOrder, callID)
+	s.publishLocked(ev, nil)
 	s.mu.Unlock()
-
-	s.emit(ev)
+	s.deliver()
 
 	var resp ApprovalResponse
 	select {
@@ -1784,9 +1781,9 @@ func (s *Session) waitForApproval(
 			break
 		}
 	}
+	s.publishLocked(KernelEvent{Type: EventApprovalResolved, ID: callID, Allow: resp.Allow}, nil)
 	s.mu.Unlock()
-
-	s.emit(KernelEvent{Type: EventApprovalResolved, ID: callID, Allow: resp.Allow})
+	s.deliver()
 	return resp
 }
 
@@ -2156,9 +2153,9 @@ func (s *Session) rebuildLogAndReset(reason, noticeText string) {
 		s.appendEventLocked(KernelEvent{Type: EventNotice, Text: noticeText})
 	}
 	snap := s.snapshotLocked()
+	s.publishLocked(KernelEvent{Type: EventHistoryReset, ResetReason: reason, Snapshot: &snap}, nil)
 	s.mu.Unlock()
-
-	s.emit(KernelEvent{Type: EventHistoryReset, ResetReason: reason, Snapshot: &snap})
+	s.deliver()
 }
 
 func (s *Session) groupToolBatches(calls []types.ContentPart) [][]types.ContentPart {
@@ -2196,10 +2193,10 @@ func (s *Session) drainSteerQueue() {
 	}
 	drained := s.steerQueue
 	s.steerQueue = nil
-	q := s.queuesLocked()
+	s.publishQueuesLocked()
 	s.mu.Unlock()
 
-	s.emit(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp})
+	s.deliver()
 	for _, item := range drained {
 		s.commitUserText(item.Text)
 	}
@@ -2221,11 +2218,18 @@ func (s *Session) dequeueNextUserTurn() *turnEnd {
 		s.mu.Unlock()
 		return end
 	}
-	q := s.queuesLocked()
+	s.publishQueuesLocked()
 	s.mu.Unlock()
-	s.emit(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp})
+	s.deliver()
 	s.commitUserText(next.Text)
 	return nil
+}
+
+// publishQueuesLocked reports the queues as they are now. The caller holds s.mu and calls deliver after
+// unlocking.
+func (s *Session) publishQueuesLocked() {
+	q := s.queuesLocked()
+	s.publishLocked(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp}, nil)
 }
 
 func (s *Session) commitUserText(text string) {
@@ -2320,30 +2324,6 @@ func (s *Session) appendEventLocked(e KernelEvent) LoggedEvent {
 		}
 	}
 	return logged
-}
-
-func (s *Session) emit(e KernelEvent) {
-	s.emitApplying(nil, e)
-}
-
-// emitApplying emits e and, under the same lock that picks its listeners, runs apply to update the
-// state a snapshot reports. A client attaching meanwhile then gets e's content from its snapshot or
-// from the event, never both. apply must not call anything that takes s.mu.
-func (s *Session) emitApplying(apply func(), e KernelEvent) {
-	s.mu.Lock()
-	if apply != nil {
-		apply()
-	}
-	logged := s.appendEventLocked(e)
-	listeners := make([]func(LoggedEvent), 0, len(s.eventListeners))
-	for _, fn := range s.eventListeners {
-		listeners = append(listeners, fn)
-	}
-	s.mu.Unlock()
-
-	for _, fn := range listeners {
-		fn(logged)
-	}
 }
 
 func safeInvokeMsg(fn func(types.Message), m types.Message) {
