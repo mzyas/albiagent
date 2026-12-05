@@ -121,6 +121,7 @@ func TestAnthropicProviderStreamingAndAuthHeaders(t *testing.T) {
 			`event: content_block_start` + "\n" + `data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu_1","name":"read"}}` + "\n\n",
 			`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"p\":\"a\"}"}}` + "\n\n",
 			`event: message_delta` + "\n" + `data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}` + "\n\n",
+			`event: message_stop` + "\n" + `data: {"type":"message_stop"}` + "\n\n",
 		}
 		for _, c := range chunks {
 			_, _ = io.WriteString(w, c)

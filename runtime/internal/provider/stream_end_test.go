@@ -1,0 +1,101 @@
+package provider
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/mzyas/albiagent/runtime/internal/types"
+)
+
+// runAgainstStream serves chunks as one SSE response that then closes cleanly.
+func runAgainstStream(t *testing.T, newProvider func(baseURL string) types.Provider, chunks ...string) (types.TurnResult, string, error) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("content-type", "text/event-stream")
+		for _, chunk := range chunks {
+			_, _ = io.WriteString(w, "data: "+chunk+"\n\n")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	var streamed strings.Builder
+	res, err := newProvider(srv.URL).RunTurn(context.Background(), types.TurnRequest{
+		Model:    "m",
+		Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
+	}, func(ev types.StreamEvent) { streamed.WriteString(ev.Text) })
+	return res, streamed.String(), err
+}
+
+func anthropicAt(url string) types.Provider {
+	return NewAnthropicProvider(AnthropicOptions{APIKey: "test-key", BaseURL: url})
+}
+
+func openAIAt(url string) types.Provider {
+	return NewOpenAIProvider(OpenAIOptions{Auth: types.AuthModeNone, BaseURL: url})
+}
+
+func openAIResponsesAt(url string) types.Provider {
+	return NewOpenAIResponsesProvider(OpenAIResponsesOptions{APIKey: "test-key", BaseURL: url})
+}
+
+func googleAt(url string) types.Provider {
+	return NewGoogleProvider(GoogleOptions{APIKey: "test-key", BaseURL: url})
+}
+
+// A stream that closes before the protocol says the response is over is a cut-off answer, even when
+// the connection ends cleanly. It must not be committed as a finished turn.
+func TestStreamThatEndsEarlyIsAnError(t *testing.T) {
+	anthropicStart := []string{
+		`{"type":"message_start","message":{"usage":{"input_tokens":10}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}`,
+	}
+	cases := []struct {
+		name        string
+		newProvider func(string) types.Provider
+		chunks      []string
+	}{
+		{"anthropic mid-text", anthropicAt, anthropicStart},
+		{"anthropic before message_stop", anthropicAt, append(append([]string(nil), anthropicStart...),
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`)},
+		{"openai completions", openAIAt, []string{`{"choices":[{"delta":{"content":"half"}}]}`}},
+		{"openai responses", openAIResponsesAt, []string{`{"type":"response.output_text.delta","delta":"half"}`}},
+		{"google", googleAt, []string{`{"candidates":[{"content":{"parts":[{"text":"half"}]}}]}`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, streamed, err := runAgainstStream(t, tc.newProvider, tc.chunks...)
+			if streamed != "half" {
+				t.Fatalf("expected the partial text to stream first, got %q", streamed)
+			}
+			if err == nil || !strings.Contains(err.Error(), "ended before") {
+				t.Fatalf("expected a cut-off stream error, got err=%v stopReason=%q", err, res.StopReason)
+			}
+		})
+	}
+}
+
+// Endings that compatible servers do produce for a complete response must keep working.
+func TestStreamEndingsThatAreComplete(t *testing.T) {
+	cases := []struct {
+		name        string
+		newProvider func(string) types.Provider
+		chunks      []string
+	}{
+		{"openai completions finish_reason without [DONE]", openAIAt, []string{`{"choices":[{"delta":{"content":"all"},"finish_reason":"stop"}]}`}},
+		{"openai completions [DONE] without finish_reason", openAIAt, []string{`{"choices":[{"delta":{"content":"all"}}]}`, `[DONE]`}},
+		{"openai responses incomplete", openAIResponsesAt, []string{`{"type":"response.incomplete","response":{"status":"incomplete"}}`}},
+		{"google blocked prompt", googleAt, []string{`{"promptFeedback":{"blockReason":"SAFETY"}}`}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := runAgainstStream(t, tc.newProvider, tc.chunks...); err != nil {
+				t.Fatalf("expected a completed turn, got %v", err)
+			}
+		})
+	}
+}

@@ -234,6 +234,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	var stopReason string
 	var inputTokens, outputTokens int
 	var cacheRead *int
+	stopped := false
 
 	err = ParseSSEData(ctx, resp.Body, DefaultMaxSSEEventBytes, func(_ string, raw string) error {
 		var env struct {
@@ -346,11 +347,17 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 					cacheRead = &v
 				}
 			}
+
+		case "message_stop":
+			stopped = true
 		}
 		return nil
 	})
 	if err != nil {
 		return types.TurnResult{}, err
+	}
+	if !stopped {
+		return types.TurnResult{}, truncatedStreamError("Anthropic API", "message_stop")
 	}
 
 	content := make([]types.ContentPart, 0, len(blocks))

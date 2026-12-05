@@ -197,6 +197,7 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 	var streamedText strings.Builder
 	var doneItems []json.RawMessage
 	var finalResp *responsesFinalState
+	finished := false
 
 	err = ParseSSEData(ctx, resp.Body, DefaultMaxSSEEventBytes, func(_ string, raw string) error {
 		if raw == "[DONE]" {
@@ -228,6 +229,7 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 			}
 		case "response.completed", "response.incomplete":
 			finalResp = ev.Response
+			finished = true
 		case "response.failed":
 			msg := "OpenAI Responses request failed."
 			if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
@@ -245,6 +247,9 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 	})
 	if err != nil {
 		return types.TurnResult{}, err
+	}
+	if !finished {
+		return types.TurnResult{}, truncatedStreamError("OpenAI Responses", "response.completed")
 	}
 
 	rawItems := doneItems

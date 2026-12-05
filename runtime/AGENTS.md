@@ -30,6 +30,7 @@
 ## 运行时不变量（改动时别破坏）
 
 - **事件流不跳事件**：SSE 客户端跟不上时，`internal/server` 超过 `maxSSEBacklogBytes` 就断开连接，让它重连后从新快照开始；绝不能丢掉中间事件后继续发。
+- **断流不算完成**：适配器没见到协议的结束标记（见 `internal/provider` 里 `truncatedStreamError` 的各处调用）就返回错误，干净的 EOF 不代表回答完整。
 
 ## 性能约定
 

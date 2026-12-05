@@ -184,6 +184,7 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	callSeq := 0
 	var calls []types.ContentPart
 	var nativeParts []map[string]any
+	promptBlocked := false
 
 	err = ParseSSEData(ctx, resp.Body, DefaultMaxSSEEventBytes, func(_ string, raw string) error {
 		if raw == "[DONE]" {
@@ -199,6 +200,9 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 				ThoughtsTokenCount      *int `json:"thoughtsTokenCount"`
 				CachedContentTokenCount *int `json:"cachedContentTokenCount"`
 			} `json:"usageMetadata"`
+			PromptFeedback *struct {
+				BlockReason string `json:"blockReason"`
+			} `json:"promptFeedback"`
 			Candidates []struct {
 				FinishReason string `json:"finishReason"`
 				Content      *struct {
@@ -231,6 +235,9 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 				v := *chunk.UsageMetadata.CachedContentTokenCount
 				cacheRead = &v
 			}
+		}
+		if chunk.PromptFeedback != nil && chunk.PromptFeedback.BlockReason != "" {
+			promptBlocked = true
 		}
 		if len(chunk.Candidates) == 0 {
 			return nil
@@ -277,6 +284,10 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	})
 	if err != nil {
 		return types.TurnResult{}, err
+	}
+	// A blocked prompt gets no candidates at all, so it never carries a finishReason.
+	if finishReason == "" && !promptBlocked {
+		return types.TurnResult{}, truncatedStreamError("Google API", "finishReason")
 	}
 
 	content := make([]types.ContentPart, 0, 1+len(calls))

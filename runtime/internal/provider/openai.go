@@ -174,9 +174,11 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	var inputTokens, outputTokens int
 	var cacheRead *int
 	var calls []accCall
+	sawDone := false
 
 	err = ParseSSEData(ctx, resp.Body, DefaultMaxSSEEventBytes, func(_ string, raw string) error {
 		if raw == "[DONE]" {
+			sawDone = true
 			return nil
 		}
 		var chunk struct {
@@ -256,6 +258,10 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	})
 	if err != nil {
 		return types.TurnResult{}, err
+	}
+	// Compatible servers differ in which of the two they send; a cut-off stream has neither.
+	if finishReason == "" && !sawDone {
+		return types.TurnResult{}, truncatedStreamError("OpenAI API", "finish_reason")
 	}
 
 	content := make([]types.ContentPart, 0, 1+len(calls))
