@@ -28,6 +28,11 @@ export interface SkillEntry extends SkillInfo {
 export interface SkillRoot {
   dir: string;
   source: string;
+  /**
+   * The directory `dir` is trusted from, if set: every level below it down to `dir` must be a real
+   * directory, so nothing inside it can link the root elsewhere.
+   */
+  base?: string;
 }
 
 /** Extracts single-line `name` and `description` scalars from leading `---` YAML frontmatter. */
@@ -61,13 +66,27 @@ function stripQuotes(s: string): string {
 export function defaultWorkspaceSkillRoots(cwd: string, userSkillsDir?: string): SkillRoot[] {
   const root = path.resolve(cwd);
   const out: SkillRoot[] = [
-    { dir: path.join(root, ".albiagent", "skills"), source: "workspace" },
-    { dir: path.join(root, ".agents", "skills"), source: "workspace" },
+    { dir: path.join(root, ".albiagent", "skills"), source: "workspace", base: root },
+    { dir: path.join(root, ".agents", "skills"), source: "workspace", base: root },
   ];
   if (userSkillsDir?.trim()) {
     out.push({ dir: path.resolve(userSkillsDir), source: "user" });
   }
   return out;
+}
+
+/** Whether `root.dir` is a directory and no link, nor reached through one below `root.base`. */
+async function isRootDir({ dir, base }: SkillRoot): Promise<boolean> {
+  const below = base === undefined ? "" : path.relative(base, dir);
+  const levels = below.split(path.sep);
+  if (path.isAbsolute(below) || levels[0] === "..") return false;
+  let current = base ?? dir;
+  for (const level of levels) {
+    current = path.join(current, level);
+    const stat = await lstat(current).catch(() => null);
+    if (!stat?.isDirectory()) return false;
+  }
+  return true;
 }
 
 /**
@@ -80,13 +99,7 @@ export async function discoverSkills(roots: readonly SkillRoot[]): Promise<Skill
 
   for (const root of roots) {
     if (out.length >= MAX_SKILLS) break;
-    let rootStat: Awaited<ReturnType<typeof lstat>>;
-    try {
-      rootStat = await lstat(root.dir);
-    } catch {
-      continue;
-    }
-    if (!rootStat.isDirectory()) continue;
+    if (!(await isRootDir(root))) continue;
 
     let dirNames: string[];
     try {

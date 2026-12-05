@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -175,5 +177,61 @@ func TestSkillsNeverFollowSymlinks(t *testing.T) {
 	}
 	if _, err := ReadSkillContent(found[0], "leak.txt"); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("expected symlink rejection reading leak.txt, got %v", err)
+	}
+}
+
+// linkDir makes link point at the directory target. Windows gets a junction, which needs no privilege.
+func linkDir(t *testing.T, target, link string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J: %v: %s", err, out)
+		}
+		return
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceSkillRootsAreNotReachedThroughLinks(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	userHome := filepath.Join(root, "user-home")
+	for _, dir := range []string{filepath.Join(outside, "skills", "leak"), filepath.Join(userHome, "skills", "mine")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: A skill\n---\nbody\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The user's own directory may be reached through a link; nothing inside the workspace may.
+	linkedHome := filepath.Join(root, "linked-home")
+	linkDir(t, userHome, linkedHome)
+	for _, parent := range []string{".albiagent", ".agents"} {
+		cwd := filepath.Join(root, "ws"+parent)
+		if err := os.MkdirAll(cwd, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkDir(t, outside, filepath.Join(cwd, parent))
+		found := DiscoverSkills(DefaultWorkspaceSkillRoots(cwd, filepath.Join(linkedHome, "skills")))
+		if len(found) != 1 || found[0].Name != "mine" {
+			t.Errorf("with %s linked out of the workspace, discovered %+v; want only the user's skill", parent, found)
+		}
+	}
+
+	// A workspace that is itself opened through a link still has its skills.
+	cwd := filepath.Join(root, "real-ws")
+	if err := os.MkdirAll(filepath.Join(cwd, ".agents", "skills", "own"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, ".agents", "skills", "own", "SKILL.md"), []byte("---\ndescription: Own\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkedWs := filepath.Join(root, "linked-ws")
+	linkDir(t, cwd, linkedWs)
+	if found := DiscoverSkills(DefaultWorkspaceSkillRoots(linkedWs, "")); len(found) != 1 || found[0].Name != "own" {
+		t.Errorf("in a linked workspace, discovered %+v; want its own skill", found)
 	}
 }

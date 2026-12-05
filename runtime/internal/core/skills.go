@@ -39,6 +39,9 @@ type SkillEntry struct {
 type SkillRoot struct {
 	Dir    string
 	Source string
+	// Base, if set, is the directory Dir is trusted from: every level below it down to Dir must be a
+	// real directory, so nothing inside it can link the root elsewhere.
+	Base string
 }
 
 // SkillReadResult holds loaded L1 SKILL.md content or L2 resource file content.
@@ -90,8 +93,8 @@ func DefaultWorkspaceSkillRoots(cwd, userSkillsDir string) []SkillRoot {
 		root = filepath.Clean(cwd)
 	}
 	out := []SkillRoot{
-		{Dir: filepath.Join(root, ".albiagent", "skills"), Source: "workspace"},
-		{Dir: filepath.Join(root, ".agents", "skills"), Source: "workspace"},
+		{Dir: filepath.Join(root, ".albiagent", "skills"), Source: "workspace", Base: root},
+		{Dir: filepath.Join(root, ".agents", "skills"), Source: "workspace", Base: root},
 	}
 	if strings.TrimSpace(userSkillsDir) != "" {
 		uDir, err := filepath.Abs(userSkillsDir)
@@ -111,6 +114,27 @@ func isRealFile(info os.FileInfo) bool {
 	return info != nil && info.Mode().IsRegular()
 }
 
+// isRootDir reports whether root.Dir is a directory and no link, nor reached through one below
+// root.Base.
+func isRootDir(root SkillRoot) bool {
+	dir, below := root.Dir, "."
+	if root.Base != "" {
+		rel, err := filepath.Rel(root.Base, root.Dir)
+		if err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+		dir, below = root.Base, rel
+	}
+	for _, part := range strings.Split(below, string(filepath.Separator)) {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if err != nil || !isRealDir(info) {
+			return false
+		}
+	}
+	return true
+}
+
 // DiscoverSkills discovers L0 metadata across ordered roots without following symlinks.
 // Earlier roots win on duplicate skill names.
 func DiscoverSkills(roots []SkillRoot) []SkillEntry {
@@ -121,8 +145,7 @@ func DiscoverSkills(roots []SkillRoot) []SkillEntry {
 		if len(out) >= MaxSkills {
 			break
 		}
-		rootInfo, err := os.Lstat(root.Dir)
-		if err != nil || !isRealDir(rootInfo) {
+		if !isRootDir(root) {
 			continue
 		}
 		entries, err := os.ReadDir(root.Dir)

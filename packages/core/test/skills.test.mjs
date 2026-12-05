@@ -135,3 +135,35 @@ test("discoverSkills and readSkillContent never follow symlinks", async (t) => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("workspace skill roots are not reached through links", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "albiagent-skills-root-"));
+  const skill = async (...segments) => {
+    const dir = path.join(root, ...segments);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "SKILL.md"), "---\ndescription: A skill\n---\nbody\n");
+  };
+  // A junction on Windows (no privilege needed), a directory symlink elsewhere.
+  const linkDir = (target, link) => symlink(target, link, "junction");
+  const names = async (cwd, userDir) =>
+    (await discoverSkills(defaultWorkspaceSkillRoots(cwd, userDir))).map((s) => s.name);
+  try {
+    await skill("outside", "skills", "leak");
+    await skill("user-home", "skills", "mine");
+    // The user's own directory may be reached through a link; nothing inside the workspace may.
+    await linkDir(path.join(root, "user-home"), path.join(root, "linked-home"));
+    for (const parent of [".albiagent", ".agents"]) {
+      const cwd = path.join(root, `ws${parent}`);
+      await mkdir(cwd);
+      await linkDir(path.join(root, "outside"), path.join(cwd, parent));
+      assert.deepEqual(await names(cwd, path.join(root, "linked-home", "skills")), ["mine"], `${parent} is a link`);
+    }
+
+    // A workspace that is itself opened through a link still has its skills.
+    await skill("real-ws", ".agents", "skills", "own");
+    await linkDir(path.join(root, "real-ws"), path.join(root, "linked-ws"));
+    assert.deepEqual(await names(path.join(root, "linked-ws")), ["own"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

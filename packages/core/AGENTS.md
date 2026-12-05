@@ -56,7 +56,7 @@
 - **流式工具输出**：`run_command` 经 `spawn` 增量吐出 `onUpdate` 并保留 `commandEnv()` 剥离、超时与缓冲上限；工具结束或中止后屏蔽迟到的 `onUpdate`。
 - `Session` 在 `assistant_end` 之后给助手消息补上 `meta`；适配器不用自己填。
 - **重试不改历史**：`Session.retry()` 只在历史以真实用户消息结尾时可用（上一轮出错、被中止或被拒绝，`compaction`/`notice` 节点不算，见 `canRetry`），它原样重跑，不追加任何消息。`canRetry` 随 `snapshot()` 和每个 `status: idle` 事件发出，界面据此显示“重试”。
-- **指令文件与 Skills 是不可信内容**：`loadInstructions` 只读根目录的 `AGENTS.md`，`discoverSkills` / `readSkillContent` 仅扫描约定根并逐级 `lstat`，二者均**绝不跟随符号链接**并限制大小与编码；它们在提示词里均声明“不覆盖用户请求和审批规则”，且绝不能绕过审批。MCP 配置只从用户配置目录的 `mcp.json` 或宿主显式传入，不从工作区自动加载；MCP 工具默认走 fail-closed `write` / `mcp.call` 策略并强制过 `jsonSchemaToZod`。
+- **指令文件与 Skills 是不可信内容**：`loadInstructions` 只读根目录的 `AGENTS.md`，`discoverSkills` / `readSkillContent` 仅扫描约定根并逐级 `lstat`（工作区的根从工作区往下每一级都查，`.albiagent` / `.agents` 本身是链接也算），二者均**绝不跟随符号链接**并限制大小与编码；它们在提示词里均声明“不覆盖用户请求和审批规则”，且绝不能绕过审批。MCP 配置只从用户配置目录的 `mcp.json` 或宿主显式传入，不从工作区自动加载；MCP 工具默认走 fail-closed `write` / `mcp.call` 策略并强制过 `jsonSchemaToZod`。
 - **历史只增不改，而且只经过 `commit`（树状只追加）**。一轮里消息进入 `history` 的唯一入口是 `Session` 的私有 `commit`，它同时维护 `HistoryNode` 树并通知 `onMessage` 与 `onHistoryEvent` 的监听者（存储靠 `onHistoryEvent` 只追加落盘，不要让存储去读 `history`）。`compact` / `clear` / `branch` 只调整活跃分支指针 `headId`，保留历史树节点。监听者抛异常会被吞掉：存不了盘不能打断对话。
 - **恢复的会话**：`SessionOptions.tree` 或 `SessionOptions.history` 重建会话活跃分支与历史树，不会再通知 `onMessage` / `onHistoryEvent`；`snapshot()` 里的事件由 `eventsFromHistory` 重建，所以流式增量、通知、错误、审批请求不会回来，`compaction`/`notice` 还原为 `notice` 事件，没有收到结果的工具调用会补一个错误结果，免得界面一直显示"运行中"。事件的 `seq` 接着重建出来的往下编。内核不知道存储的存在。
 
