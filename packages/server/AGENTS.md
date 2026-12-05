@@ -37,7 +37,7 @@ Agent 能执行任意命令，所以这个服务必须锁死：
 `/workspace/*` 路由额外要求（它们会在用户刚打开的、不一定可信的仓库里跑 git）：
 
 - 每次 git 调用都带 `GIT_SAFETY` 里的选项：`core.fsmonitor=false`（否则仓库配置能让 `git status` 执行任意程序，测试里有对照组证明它真的会）、`--no-optional-locks`（不抢索引锁，不妨碍 Agent 同时跑的 git）、`--literal-pathspecs`（路径不被当成 pathspec 语法）；diff 另加 `--no-ext-diff --no-textconv`。只用 `execFile`，不经 shell；环境用 core 的 `commandEnv()`，不把 LLM 凭据交给 git。新增 git 调用必须沿用，不要自己拼参数。
-- 路径先过 `resolveInside`；预览额外用 `realpath` 确认符号链接没有把文件指到工作区外，并且不展示 `.git/` 里的东西。输出有大小上限并标注 `truncated`。
+- 路径所在的目录先过 `resolveInside`（连链接一起查：Windows 上 git 会直接穿过目录联接）；路径本身可以是链接，diff 只展示链接；预览额外用 `realpath` 确认它没有把文件指到工作区外，并且不展示 `.git/` 里的东西。输出有大小上限并标注 `truncated`。
 - 只读：这些路由不写文件、不改索引。
 
 `/secrets` 与 `/providers` 路由额外要求：响应一律 `cache-control: no-store`；任何响应和 SSE 事件里都不能出现明文 key；错误只返回 `VaultError` 的消息（JSON 解析错误也不回显，因为 V8 的消息会引用 body）。

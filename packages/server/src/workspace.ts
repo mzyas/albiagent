@@ -237,19 +237,23 @@ export class Workspace {
     return parseStatus(status.stdout, prefix);
   }
 
-  /** The workspace-relative path git should be given for `p`, checked to stay inside the workspace. */
+  /**
+   * The workspace-relative path git should be given for `p`, checked to stay inside the workspace. The
+   * directory holding it is checked through links too, because git reads right through a Windows
+   * junction. `p` itself may be a link: a diff shows the link, and `preview` checks where it leads.
+   */
   private relative(p: string): string {
     if (typeof p !== "string" || p === "" || p.includes("\0"))
       throw new WorkspaceError("invalid", "A path is required.");
-    let target: string;
+    const root = path.resolve(this.cwd);
+    const target = path.resolve(root, p);
+    if (target === root) throw new WorkspaceError("invalid", "A file path is required.");
     try {
-      target = resolveInside(this.cwd, p);
+      resolveInside(root, path.dirname(target));
     } catch {
       throw new WorkspaceError("invalid", "That path is outside the workspace.");
     }
-    const rel = path.relative(path.resolve(this.cwd), target);
-    if (rel === "") throw new WorkspaceError("invalid", "A file path is required.");
-    return rel.split(path.sep).join("/");
+    return path.relative(root, target).split(path.sep).join("/");
   }
 
   /** One file's changes against HEAD (staged and unstaged together). */

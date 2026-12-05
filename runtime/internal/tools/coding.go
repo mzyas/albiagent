@@ -37,44 +37,6 @@ var secretEnvNames = map[string]struct{}{
 	"OPENAI_ADMIN_KEY":     {},
 }
 
-// ResolveInside resolves path p relative to cwd and rejects any target escaping cwd.
-func ResolveInside(cwd, p string) (string, error) {
-	root, err := filepath.Abs(cwd)
-	if err != nil {
-		return "", err
-	}
-	var target string
-	switch {
-	case filepath.IsAbs(p) || hasWinDrivePrefix(p):
-		target, err = filepath.Abs(p)
-		if err != nil {
-			return "", fmt.Errorf("path escapes the workspace: %s", p)
-		}
-	case strings.HasPrefix(p, `\`) || strings.HasPrefix(p, `/`):
-		// Rooted path without drive on Windows or POSIX root path.
-		target, err = filepath.Abs(p)
-		if err != nil {
-			return "", fmt.Errorf("path escapes the workspace: %s", p)
-		}
-	default:
-		target = filepath.Clean(filepath.Join(root, p))
-	}
-
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("path escapes the workspace: %s", p)
-	}
-	return target, nil
-}
-
-func hasWinDrivePrefix(p string) bool {
-	if len(p) < 2 {
-		return false
-	}
-	c := p[0]
-	return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && p[1] == ':'
-}
-
 // CommandEnv returns a clean copy of env (defaulting to os.Environ()) with known LLM credentials removed.
 func CommandEnv(env []string) []string {
 	if env == nil {

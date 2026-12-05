@@ -29,6 +29,7 @@
 
 ## 运行时不变量（改动时别破坏）
 
+- **工具不能越出工作区**：涉及路径的工具用 `tools.ResolveInside`，它跟着沿途的链接查到最终位置（`tools.ResolveLinks`）。别换成 `filepath.EvalSymlinks`：它不认 Windows 目录联接，目标不存在时直接报错。只按写法判断的 `ResolveInsideByName` 仅限不打开链接目标的场合。
 - **事件流不跳事件**：SSE 客户端跟不上时，`internal/server` 超过 `maxSSEBacklogBytes` 就断开连接，让它重连后从新快照开始；绝不能丢掉中间事件后继续发。
 - **断流不算完成**：适配器没见到协议的结束标记就返回错误（请求已中止则返回中止错误），干净的 EOF 不代表回答完整。各协议认哪个标记见 `internal/provider` 里 `truncatedStreamError` 的各处调用，改规则时和 `packages/core` 的适配器一起改。Chat Completions 只发 `[DONE]` 不算完成（TS 用的 openai SDK 看不到它）；Google 只有 `promptFeedback.blockReason`、没有 candidate 的拦截响应除外。
 - **改流式状态和挑监听者在同一把锁里**：快照报告的草稿和工具实时输出用 `emitApplying` 更新，再到锁外投递事件。分两步做，中途连上的客户端会从快照和事件里各收到一次同一段文字。

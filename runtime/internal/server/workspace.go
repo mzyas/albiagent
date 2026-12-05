@@ -477,17 +477,23 @@ func (w *Workspace) relative(p string) (string, error) {
 	if p == "" || strings.ContainsRune(p, 0) {
 		return "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "A path is required."}
 	}
-	target, err := tools.ResolveInside(w.Cwd, p)
+	outside := &WorkspaceError{Code: WorkspaceErrInvalid, Message: "That path is outside the workspace."}
+	target, err := tools.ResolveInsideByName(w.Cwd, p)
 	if err != nil {
-		return "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "That path is outside the workspace."}
+		return "", outside
 	}
 	rootAbs, err := filepath.Abs(w.Cwd)
 	if err != nil {
-		return "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "That path is outside the workspace."}
+		return "", outside
 	}
 	rel, err := filepath.Rel(rootAbs, target)
 	if err != nil || rel == "" || rel == "." {
 		return "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "A file path is required."}
+	}
+	// The directory holding it is checked through links too, because git reads right through a Windows
+	// junction. The path itself may be a link: a diff shows the link, and Preview checks where it leads.
+	if _, err := tools.ResolveInside(w.Cwd, filepath.Dir(target)); err != nil {
+		return "", outside
 	}
 	return filepath.ToSlash(rel), nil
 }
