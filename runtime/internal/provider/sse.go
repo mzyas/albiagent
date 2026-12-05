@@ -84,6 +84,19 @@ func ParseSSEData(ctx context.Context, r io.Reader, maxEventBytes int, onEvent f
 	}
 }
 
+// maxStreamIndex is the highest index a stream may give a content block or a tool call, far beyond
+// what one response holds.
+const maxStreamIndex = 10_000
+
+// checkStreamIndex refuses an index sent by the server that cannot be used: a slice is grown to reach
+// it, and a negative one is no position at all. The TS openai-completions adapter has the same limit.
+func checkStreamIndex(stream string, index int) error {
+	if index < 0 || index > maxStreamIndex {
+		return fmt.Errorf("%s stream sent out of range index %d.", stream, index)
+	}
+	return nil
+}
+
 // truncatedStreamError reports a response stream that closed before its protocol marked it finished.
 // A proxy or server can end such a stream cleanly, so a clean EOF alone says nothing about completeness.
 // An aborted request is still reported as an abort. Rules and wording follow the TS adapters.

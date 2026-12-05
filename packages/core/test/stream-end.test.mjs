@@ -96,6 +96,20 @@ for (const { name, make, partial, error } of protocols) {
   });
 }
 
+// The index of a streamed tool call comes from the server. A negative one used to drop the call without
+// a word; the Go runtime has the same limits.
+test("openai-completions: a tool call index out of range fails the turn", async (t) => {
+  const call = (index) =>
+    chatChunk({ tool_calls: [{ index, id: "t1", type: "function", function: { name: "x", arguments: "{}" } }] });
+  for (const index of [-1, 10_001]) {
+    const provider = openai(await sseServer(t, [[call(index), chatChunk({}, "tool_calls")]]));
+    await assert.rejects(run(provider), new RegExp(`out of range index ${index}`));
+  }
+  const provider = openai(await sseServer(t, [[call(10_000), chatChunk({}, "tool_calls")]]));
+  const res = await run(provider);
+  assert.deepEqual(res.message.content, [{ type: "tool_call", id: "t1", name: "x", input: {} }]);
+});
+
 // The openai SDK consumes `[DONE]` itself, so the adapter cannot tell it from a connection that just closed.
 test("openai-completions: [DONE] does not stand in for a finish_reason", async (t) => {
   const provider = openai(await sseServer(t, [[chatChunk({ content: "half" }), "[DONE]"]]));

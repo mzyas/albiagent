@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, openSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -124,6 +126,91 @@ test("edit_file refuses files that are not clean UTF-8 text", async () => {
     }
     assert.deepEqual([...(await readFile(path.join(w.cwd, "latin1.txt")))], [0x68, 0xe9, 0x6c, 0x6c, 0x6f]);
   } finally {
+    await w.done();
+  }
+});
+
+test("edit_file refuses a file over its size limit", async () => {
+  const w = await workspace({ "big.txt": `x${"a".repeat(2_000_000)}`, "fits.txt": `x${"a".repeat(1_999_999)}` });
+  try {
+    await assert.rejects(
+      call("edit_file", { path: "big.txt", old_string: "x", new_string: "y" }, { cwd: w.cwd }),
+      /too large to edit/,
+    );
+    await call("edit_file", { path: "fits.txt", old_string: "x", new_string: "y" }, { cwd: w.cwd });
+    assert.equal((await w.read("fits.txt"))[0], "y");
+  } finally {
+    await w.done();
+  }
+});
+
+// ---- read_file -------------------------------------------------------------------------------
+
+test("read_file refuses binary files, and the file tools refuse what is not a regular file", async () => {
+  const w = await workspace({ "image.bin": "\x89PNG\x00\x01", "dir/a.txt": "a" });
+  try {
+    await assert.rejects(call("read_file", { path: "image.bin" }, { cwd: w.cwd }), /not a text file/);
+    await assert.rejects(call("read_file", { path: "dir" }, { cwd: w.cwd }), /not a regular file/);
+    await assert.rejects(
+      call("edit_file", { path: "dir", old_string: "a", new_string: "b" }, { cwd: w.cwd }),
+      /not a regular file/,
+    );
+  } finally {
+    await w.done();
+  }
+});
+
+test("read_file cuts a long file off, whatever the width of its characters", async () => {
+  for (const char of ["é", "世", "😀"]) {
+    const source = `x${char.repeat(200_010)}`;
+    const w = await workspace({ "wide.txt": source });
+    try {
+      const out = await call("read_file", { path: "wide.txt" }, { cwd: w.cwd });
+      assert.equal(out, `${source.slice(0, 200_000)}\n…[truncated]`);
+    } finally {
+      await w.done();
+    }
+  }
+});
+
+test("read_file returns the head of a file too long to hold in one string", async () => {
+  const w = await workspace({ "big.log": "a".repeat(10_000) });
+  try {
+    // Longer than any string Node can build, so only a read of the head can succeed.
+    await truncate(path.join(w.cwd, "big.log"), 600 * 1024 * 1024);
+    const out = await call("read_file", { path: "big.log" }, { cwd: w.cwd });
+    assert.equal(out.length, 200_000 + "\n…[truncated]".length);
+    assert.ok(out.startsWith("a".repeat(10_000)));
+  } finally {
+    await w.done();
+  }
+});
+
+test("the file tools do not wait on a FIFO", {
+  skip: process.platform === "win32" && "Windows has no FIFOs in the file system",
+}, async () => {
+  const w = await workspace();
+  const pipe = path.join(w.cwd, "pipe");
+  execFileSync("mkfifo", [pipe]);
+  try {
+    for (const [name, input] of [
+      ["read_file", { path: "pipe" }],
+      ["edit_file", { path: "pipe", old_string: "a", new_string: "b" }],
+    ]) {
+      const outcome = await Promise.race([
+        call(name, input, { cwd: w.cwd }).then(
+          () => "it returned",
+          (err) => err.message,
+        ),
+        delay(5_000, "still waiting for a writer", { ref: false }),
+      ]);
+      assert.match(outcome, /not a regular file/, name);
+    }
+  } finally {
+    try {
+      // Releases a reader that did open the pipe, so a regression fails instead of hanging.
+      closeSync(openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK));
+    } catch {}
     await w.done();
   }
 });

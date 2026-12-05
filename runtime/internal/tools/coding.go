@@ -26,6 +26,8 @@ const (
 	DefaultCommandTimeout  = 60 * time.Second
 	DefaultMaxCommandBytes = 1024 * 1024
 	killGraceDelay         = 200 * time.Millisecond
+	// readFileBytes is enough for more than MaxReadChars characters, however wide each one is.
+	readFileBytes = MaxReadChars*utf8.UTFMax + 1
 )
 
 var secretEnvNames = map[string]struct{}{
@@ -62,6 +64,24 @@ func clipToolText(s string, maxRunes int) string {
 		return s
 	}
 	return string(r[:maxRunes]) + "\n…[truncated]"
+}
+
+// readFileHead returns at most limit bytes from the start of a regular file; name is what errors call it.
+// Anything else is refused before it is opened: opening a FIFO waits for a writer.
+func readFileHead(path, name string, limit int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file.", name)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 func requireToolCwd(boundCwd, ctxCwd string) (string, error) {
@@ -115,13 +135,18 @@ func CreateCodingTools(opts CodingOptions) []*core.Tool {
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
-			target, err := ResolveInside(root, core.InputString(input, "path"))
+			rel := core.InputString(input, "path")
+			target, err := ResolveInside(root, rel)
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
-			raw, err := os.ReadFile(target)
+			raw, err := readFileHead(target, rel, readFileBytes)
 			if err != nil {
 				return types.ToolOutput{}, err
+			}
+			// What grep skips as binary.
+			if bytes.IndexByte(raw[:min(len(raw), BinaryProbeBytes)], 0) >= 0 {
+				return types.ToolOutput{}, fmt.Errorf("%s is not a text file (it contains NUL bytes).", rel)
 			}
 			return types.ToolOutput{Text: clipToolText(string(raw), MaxReadChars)}, nil
 		},
@@ -318,7 +343,7 @@ func CreateCodingTools(opts CodingOptions) []*core.Tool {
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
-			buf, err := os.ReadFile(target)
+			buf, err := readFileHead(target, rel, MaxEditBytes+1)
 			if err != nil {
 				return types.ToolOutput{}, err
 			}

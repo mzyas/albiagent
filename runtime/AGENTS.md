@@ -30,6 +30,8 @@
 ## 运行时不变量（改动时别破坏）
 
 - **工具不能越出工作区**：涉及路径的工具用 `tools.ResolveInside`，它跟着沿途的链接查到最终位置（`tools.ResolveLinks`）。别换成 `filepath.EvalSymlinks`：它不认 Windows 目录联接，目标不存在时直接报错。只按写法判断的 `ResolveInsideByName` 仅限不打开链接目标的场合。
+- **文件工具不整个读大文件**：`read_file` / `edit_file` 用 `tools.readFileHead` 限量读，打开前先拒绝非普通文件（打开 FIFO 会一直等）。二进制判据和上限与 `packages/core` 的同名工具一起改。
+- **流里的下标不可信**：适配器按服务端给的下标扩切片之前先过 `provider.checkStreamIndex`，负数会 panic（整个进程退出），过大的会撑爆内存。上限和 TS 的 openai-completions 适配器一致。
 - **工作区的 Skills 根不经过链接**：`.albiagent`、`.agents` 和它们下面的 `skills` 有一级是链接，整个根就忽略（`core` 的 `isRootDir`）。
 - **HTTP 请求不跟随跨源重定向**：适配器和 MCP HTTP 传输默认用 `provider.DefaultHTTPClient`。请求头里有密钥、正文里有对话，而 Go 自带的客户端只在换主机名时去掉 `Authorization` 和 `Cookie`。
 - **中止命令要杀掉整棵进程树**：Unix 上 `KillTree` 先给进程组发 SIGTERM，宽限期后组里还有进程就发 SIGKILL。

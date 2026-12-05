@@ -340,7 +340,7 @@ type ApprovalBanner struct {
 }
 
 // FormatApprovalBanner renders the approval box. It takes no more than maxRows rows (as long as the
-// header, the hint and the answer keys fit in them), so the renderer cannot cut those off.
+// header and the answer keys fit in them), so the renderer cannot cut those off.
 func FormatApprovalBanner(req *ApprovalRequest, pendingCount int, composerEmpty bool, width int, style Style, maxRows int) ApprovalBanner {
 	maxW := max(10, width)
 	more := ""
@@ -398,9 +398,12 @@ func FormatApprovalBanner(req *ApprovalRequest, pendingCount int, composerEmpty 
 	hint := TruncateWidth(style.Gold("  ↑ Full request printed above"), maxW)
 	room := min(len(detail), max(0, maxRows-fixed-1))
 	lines := slices.Concat(top, detail[:room], []string{hint}, keys)
-	// On a very small screen the decorative rule goes first.
+	// On a very small screen the decorative rule goes first, then the hint (no detail is left by then).
 	if len(lines) > maxRows {
 		lines = lines[1:]
+	}
+	if len(lines) > maxRows {
+		lines = slices.Delete(lines, 1, 2)
 	}
 	return ApprovalBanner{Lines: lines}
 }

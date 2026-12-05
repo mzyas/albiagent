@@ -190,6 +190,32 @@ func TestRenderMarkdownGlobsMathFencesItalics(t *testing.T) {
 	}
 }
 
+// The renderer cuts what does not fit from the top, which is where the header is.
+func TestApprovalBannerKeepsHeaderAndKeysWhenThereIsHardlyAnyRoom(t *testing.T) {
+	style := CreateStyle(false)
+	input, _ := json.Marshal(map[string]any{"command": "one\ntwo\nthree"})
+	req := &ApprovalRequest{ID: "a3", Name: "run_command", Input: input, Risk: core.RiskExec, ScopeKey: "tool:run_command"}
+	for _, width := range []int{80, 40} {
+		full := FormatApprovalBanner(req, 1, true, width, style, 100).Lines
+		keys := full[6:] // after the rule, the header, the label and the three command lines
+		if (len(keys) > 1) != (width == 40) {
+			t.Fatalf("width %d: expected only the narrow width to wrap the answer keys, got %q", width, keys)
+		}
+		for maxRows := len(keys) + 1; maxRows <= len(full); maxRows++ {
+			banner := FormatApprovalBanner(req, 1, true, width, style, maxRows)
+			has := func(part string) bool {
+				return slices.ContainsFunc(banner.Lines, func(l string) bool { return strings.Contains(l, part) })
+			}
+			hint := has("Full request printed above")
+			if len(banner.Lines) > maxRows || !has("Approval required") ||
+				!slices.Equal(banner.Lines[len(banner.Lines)-len(keys):], keys) ||
+				hint != (!banner.Complete && maxRows >= len(keys)+2) {
+				t.Fatalf("width %d, %d rows: %q", width, maxRows, banner.Lines)
+			}
+		}
+	}
+}
+
 func TestFormatApprovalBanner(t *testing.T) {
 	style := CreateStyle(false)
 	cmdParts := make([]string, 10)

@@ -467,3 +467,26 @@ test("spawn_subagent lets the registry finish preparing before it resolves a nam
   assert.equal(prepared, 1);
   await session.dispose();
 });
+
+test("spawn_subagent starts nothing once the turn is aborted", async () => {
+  const spawn = { toolCalls: [{ name: "spawn_subagent", input: { label: "late", prompt: "p", provider: "parent" } }] };
+  for (const [when, abortAt] of [
+    ["before the tool runs", "hook"],
+    ["while the providers are being prepared", "preparer"],
+  ]) {
+    const parent = new ScriptedProvider([spawn, { text: "child" }], "parent");
+    const registry = new ProviderRegistry().register("parent", () => parent);
+    let prepared = 0;
+    let session;
+    registry.setPreparer(async () => {
+      prepared++;
+      if (abortAt === "preparer") session.abort();
+    });
+    const hooks = abortAt === "hook" ? [{ beforeToolCall: () => session.abort() }] : [];
+    session = new Session({ providers: registry, provider: "parent", packs: [createSubagentPack()], hooks });
+    await session.send("go");
+    assert.deepEqual(session.tasks(), [], when);
+    assert.equal(prepared, abortAt === "hook" ? 0 : 1, when);
+    await session.dispose();
+  }
+});

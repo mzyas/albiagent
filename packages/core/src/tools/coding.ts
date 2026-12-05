@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -30,6 +30,10 @@ export function resolveInside(cwd: string, p: string): string {
 }
 
 const MAX_READ = 200_000;
+/** Enough bytes for more than MAX_READ characters: UTF-8 needs at most three per UTF-16 unit. */
+const READ_BYTES = MAX_READ * 3 + 1;
+/** A NUL byte this early means the file is binary; `grep` skips by the same rule. */
+const BINARY_PROBE = 8000;
 const MAX_EDIT_BYTES = 2_000_000;
 const MAX_MATCHES = 100;
 const MAX_OUT = 30_000;
@@ -57,6 +61,27 @@ function clip(s: string): string {
   return s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n…[truncated]` : s;
 }
 
+/**
+ * At most `limit` bytes from the start of a regular file; `name` is what errors call it. Anything else
+ * is refused before it is opened: opening a FIFO waits for a writer.
+ */
+async function readFileHead(file: string, name: string, limit: number): Promise<Buffer> {
+  if (!(await stat(file)).isFile()) throw new Error(`${name} is not a regular file.`);
+  const handle = await open(file, "r");
+  try {
+    const buf = Buffer.alloc(limit);
+    let length = 0;
+    while (length < limit) {
+      const { bytesRead } = await handle.read(buf, length, limit - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    return buf.subarray(0, length);
+  } finally {
+    await handle.close();
+  }
+}
+
 function requireCwd(boundCwd: string | undefined, ctxCwd: string | undefined): string {
   if (boundCwd?.trim()) return boundCwd;
   if (ctxCwd?.trim()) return ctxCwd;
@@ -75,7 +100,10 @@ export function createCodingTools(opts: { cwd?: string } = {}): AnyTool[] {
     concurrency: "parallel",
     input: z.object({ path: z.string().describe("Path relative to the workspace root") }),
     async run({ path: p }, { cwd }) {
-      const text = await readFile(resolveInside(requireCwd(boundCwd, cwd), p), "utf8");
+      const buf = await readFileHead(resolveInside(requireCwd(boundCwd, cwd), p), p, READ_BYTES);
+      if (buf.subarray(0, BINARY_PROBE).includes(0))
+        throw new Error(`${p} is not a text file (it contains NUL bytes).`);
+      const text = buf.toString("utf8");
       return text.length > MAX_READ ? `${text.slice(0, MAX_READ)}\n…[truncated]` : text;
     },
   });
@@ -164,7 +192,7 @@ export function createCodingTools(opts: { cwd?: string } = {}): AnyTool[] {
     }),
     async run({ path: p, old_string, new_string, replace_all }, { cwd }) {
       const target = resolveInside(requireCwd(boundCwd, cwd), p);
-      const buf = await readFile(target);
+      const buf = await readFileHead(target, p, MAX_EDIT_BYTES + 1);
       if (buf.length > MAX_EDIT_BYTES) throw new Error(`${p} is too large to edit (limit ${MAX_EDIT_BYTES} bytes).`);
       const text = buf.toString("utf8");
       // Writing back text that did not decode cleanly (binary, other encodings) would corrupt the file.

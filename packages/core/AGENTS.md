@@ -43,6 +43,7 @@
 - **每次调用工具都要走完不可绕过的安全管线**：先用 zod 校验入参（失败直接作为错误结果回给模型）→ 运行 `beforeToolCall` 钩子（抛错 fail-closed；若改写入参须再次经过 zod 校验）→ 经过内核 `ApprovalPolicy` 判定（默认由 `autoApprove` 构造的 `createRiskPolicy`；任何钩子均不得绕过策略；策略抛错 fail-closed；`"deny"` 始终优先且不能被会话内记住的审批覆盖；`"ask"` 未命中已记住的 `scopeKey` 时发 `approval_request` 等待）→ 执行工具并做输出截断 → 运行 `afterToolCall` 钩子（抛错 fail-closed 并替换输出，防止未脱敏内容泄漏）。任何新的执行路径都不能绕过这条管线。
 - **工具不能越出工作区**：涉及路径的工具必须通过 `resolveInside(cwd, p)`。它既查路径写法，也查沿途的符号链接和 Windows 目录联接最终指向哪里（含尚不存在的目标），指向工作区内的链接照常可用。遍历目录的工具（`grep`）遇到链接一律不跟随。Go 版 `runtime/internal/tools` 的 `ResolveInside` 同样。
 - **模型给的正则不能在主线程里跑**：灾难性回溯会让整个内核（包括事件流）卡死。`grep` 在 worker 线程里执行，有超时，也响应用户中止。任何执行模型提供的正则、或计算量不可控的新工具，都要这样隔离。`search-worker.js` 由 `tsc` 一并编译到 `dist/tools/`，`runSearch` 用 `import.meta.url` 找它，别把它挪走或打成单文件。
+- **文件工具不整个读大文件**：`read_file` 只读够截断用的开头部分，开头有 NUL 字节（和 `grep` 同一判据）就当二进制拒绝；`edit_file` 最多读到超出上限一个字节。两者在打开前先拒绝非普通文件：打开 FIFO 会一直等写入方，而且中止不了。Go 版 `runtime/internal/tools` 的 `readFileHead` 同样。
 - **`edit_file` 不能改到不是模型想改的地方**：`old_string` 必须唯一（除非 `replace_all`），找不到或有歧义就报错并附上行号；CRLF 文件保持 CRLF；不是干净 UTF-8 的文件（二进制、其他编码）一律拒绝，写回会损坏它们。
 - **子进程拿不到 LLM 凭据**：`run_command` 用 `commandEnv()` 剥掉已知 API key 环境变量（名字大小写不敏感）。新的子进程工具也要这样做。工具级外部凭据只向声明了 `secretScope` 的工具注入对应作用域的 `ScopedSecretResolver`，且工具在实时更新、返回结果和异常里泄漏的已读凭据都会被内核脱敏后再入事件流与历史。
 - **HTTP 请求不跟随跨源重定向**：适配器和 MCP HTTP 传输没拿到自定义 `fetch` 时用 `sameOriginFetch`。请求头里有密钥、正文里有对话，而 Node 的 `fetch` 换了源仍带着自定义头。新的适配器或带凭据的请求同样要用它。Go 版是 `runtime/internal/provider` 的 `DefaultHTTPClient`。
@@ -50,6 +51,7 @@
 - **换凭据不打断对话**：`refreshProvider()` 从 registry 重新取当前 provider，只能在两轮之间调用；显式指定过的模型保持不变。
 - **事件**：`text_delta`、`reasoning_delta`、`tool_update`、`task_update`、`queue_changed` 与 `history_reset` 只是临时的，不记日志（当前运行中工具、队列与后台任务通过 `snapshot()` 的 `liveTools` / `queues` / `tasks` 提供，`history_reset` 携带重建后的完整 `snapshot`）；其余事件（含 `task_start`/`task_end`）都进日志，供后连上的客户端通过 `snapshot()` 回放。新增事件类型时要同时考虑 server 和 panel 怎么处理。
 - **挑别的 provider 前先 `prepare`**：宿主可能先注册 provider、后补齐凭据（`ProviderRegistry.setPreparer`）。`spawn_subagent` 在按 id 指定 provider 时先等 `prepare()`；直接调同步的 `Session.spawnSubagent` 的宿主要自己先等。
+- **中止的回合不开后台任务**：后台任务比回合活得久，结果还会投递回会话。`spawn_subagent` 开头和等完 `prepare()` 之后都检查中止信号，Go 版检查 `ctx.Err()`。
 - **异步子代理与后台任务**：`spawnSubagent` / `startBackgroundTask` 由 `TaskManager` 管控并发上限与递归深度（默认只能单层只读子代理，不携带父历史，不继承 `secretScope` 凭据且默认排除 `mcp.call` 工具，有 Skills 时连同 L0 目录与 `read_skill` 一起继承），策略统一套用 `createNonInteractiveChildPolicy`（`ask → deny`）实现权限衰减，完成或失败按配置自动注入父会话 `followUp`/`steer` 队列；`Session.dispose()` 先中止前台轮次再同步中止子任务并卸载全部能力包，已销毁会话拒绝新的入口调用。
 - **上下文管线与压缩/分支**：每步调用模型前依次执行 `shouldAutoCompact` 阈值与最小收益检查（`minDroppedMessages`/`minDroppedTokens`，若摘要未能净缩减则在本轮暂停再触发）、`transformContext`、`convertToLlm`（默认过滤 `notice`、将 `compaction` 规范为普通 `user` 摘要）与 `beforeModelCall`，均不污染 `Session.history`。`findCompactionCut` 绝不拆散助手 `tool_call` 与后续 `tool_result`；`clear()` 与 `branch()` 在 `history_reset` 通知里附带外部副作用不可撤回提示。
 - **Artifact 非破坏性卸载**：配置 `artifacts` 时，超出阈值的工具文本输出自动落盘并在 `tool_result` 中附带预览与 `artifact_ref` 指针（落盘失败则平滑降级截断）。

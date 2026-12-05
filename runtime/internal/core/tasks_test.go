@@ -561,3 +561,30 @@ func TestSpawnSubagentSecretIsolationCoherentSkillsAndDisposeOrder(t *testing.T)
 		t.Fatalf("expected [turn_aborted pack_disposed], got %v", gotOrder)
 	}
 }
+
+// A background task outlives the turn, so a turn aborted before the tool runs must not start one.
+func TestSpawnSubagentStartsNothingOnceTheTurnIsAborted(t *testing.T) {
+	ctx := context.Background()
+	sp := provider.NewScriptedProvider([]provider.ScriptStep{
+		{ToolCalls: []provider.ScriptedToolCall{{Name: "spawn_subagent", Input: map[string]any{"label": "late", "prompt": "p"}}}},
+		{Text: "child"},
+	}, "parent")
+	var sess *Session
+	sess, err := NewSession(SessionOptions{
+		Providers: makeTestRegistry(sp),
+		Provider:  "parent",
+		Packs:     []*CapabilityPack{CreateSubagentPack()},
+		Hooks: []SessionHooks{{BeforeToolCall: func(context.Context, BeforeToolCallContext) (*BeforeToolCallResult, error) {
+			sess.Abort()
+			return nil, nil
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Dispose(ctx)
+	_ = sess.Send(ctx, "go")
+	if tasks := sess.Tasks(); len(tasks) != 0 {
+		t.Fatalf("expected no background task, got %+v", tasks)
+	}
+}
