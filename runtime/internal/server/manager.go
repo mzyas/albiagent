@@ -360,6 +360,15 @@ func (m *SessionManager) Dispose(ctx context.Context) error {
 	all := m.Sessions()
 	for _, ms := range all {
 		ms.Session.Abort()
+	}
+	// Turns run on their own goroutines and may still be committing a message, so let the aborted ones
+	// wind down before their recordings close. (The TS manager can close them at once: it is single-threaded.)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	for _, ms := range all {
+		_ = ms.Session.WaitForIdle(waitCtx)
+	}
+	cancel()
+	for _, ms := range all {
 		if ms.Recording != nil {
 			ms.Recording.Stop()
 		}
