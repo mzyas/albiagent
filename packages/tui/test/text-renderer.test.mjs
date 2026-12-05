@@ -5,6 +5,7 @@ import {
   createStyle,
   ESU,
   formatApprovalBanner,
+  formatLiveItems,
   formatQueuesStrip,
   graphemeWidth,
   MemoryTerminalIO,
@@ -187,4 +188,54 @@ test("formatApprovalBanner shows head of multi-line commands and both old/new ed
   assert.ok(editBanner.some((l) => l.includes("- const dangerous = true;")));
   assert.ok(editBanner.some((l) => l.includes("+ a")));
   assert.ok(editBanner.some((l) => l.includes("(+2 more added)")));
+});
+
+const liveAnswer = (text) => ({ kind: "assistant", reasoning: "", text, live: true });
+
+// Re-rendering the whole answer on every frame made a long one stall the terminal.
+test("formatLiveItems renders the finished lines of a streaming answer once", () => {
+  let bullets = 0;
+  const style = {
+    ...createStyle(false),
+    blue: (text) => {
+      if (text === "•") bullets++;
+      return text;
+    },
+  };
+  const item = liveAnswer("- item\n".repeat(500));
+  formatLiveItems([item], 80, style);
+  assert.equal(bullets, 500);
+
+  bullets = 0;
+  item.text += "- last";
+  const lines = formatLiveItems([item], 80, style);
+  assert.equal(bullets, 1, "only the unfinished line is rendered again");
+  assert.deepEqual(lines.slice(-2), ["• item", "• last"]);
+});
+
+test("a streaming answer looks the same as one rendered in a single go", () => {
+  const style = createStyle(true);
+  const document =
+    "# Title\r\n\n- **bold** and `code`\n```js\nconst a = 1;\n\n```\n> quoted *text*\n---\n1. one\rtwo\n" +
+    "wide 汉字汉字汉字汉字汉字汉字汉字汉字汉字汉字汉字汉字汉字汉字汉字汉字\n\u001b]0;a title\nover two lines\u0007after\n" +
+    "````\n```\nstill fenced\n````\n\n";
+  for (const [step, width] of [
+    [1, 40],
+    [3, 24],
+    [11, 40],
+  ]) {
+    const item = liveAnswer("");
+    for (let end = step; end < document.length + step; end += step) {
+      item.text = document.slice(0, end);
+      assert.deepEqual(
+        formatLiveItems([item], width, style),
+        formatLiveItems([liveAnswer(item.text)], width, style),
+        `after ${end} characters, ${step} at a time`,
+      );
+    }
+    // The terminal is resized, and later the same item is given different text.
+    assert.deepEqual(formatLiveItems([item], 17, style), formatLiveItems([liveAnswer(item.text)], 17, style));
+    item.text = "something else\nentirely\n";
+    assert.deepEqual(formatLiveItems([item], 17, style), formatLiveItems([liveAnswer(item.text)], 17, style));
+  }
 });

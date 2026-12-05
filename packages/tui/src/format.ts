@@ -2,7 +2,7 @@ import path from "node:path";
 import type { BackgroundTaskState, QueuedInput } from "@albiagent/core";
 import type { SecretsStatus } from "@albiagent/vault";
 import { COMMANDS } from "./commands.js";
-import { renderMarkdown } from "./markdown.js";
+import { renderMarkdown, StreamingMarkdown } from "./markdown.js";
 import type { ApprovalRequest, ChatItem, ToolCall, TuiChatState } from "./state.js";
 import type { Style } from "./terminal.js";
 import {
@@ -177,6 +177,18 @@ export function formatCommittedItem(item: ChatItem, width: number, style: Style)
   }
 }
 
+/** The finished lines of the answers still on screen: redoing them every frame stalls long answers. */
+const streams = new WeakMap<ChatItem, StreamingMarkdown>();
+
+function renderLiveText(item: ChatItem, text: string, width: number, style: Style): string[] {
+  let stream = streams.get(item);
+  if (stream?.width !== width || stream.style !== style) {
+    stream = new StreamingMarkdown(width, style);
+    streams.set(item, stream);
+  }
+  return stream.render(text);
+}
+
 export function formatLiveItems(items: readonly ChatItem[], width: number, style: Style): string[] {
   const maxW = Math.max(10, width);
   const out: string[] = [];
@@ -188,7 +200,7 @@ export function formatLiveItems(items: readonly ChatItem[], width: number, style
         for (const l of lines) out.push(...wrapStyledLine(style.dim(style.italic(`  ${l}`)), maxW));
       }
       if (item.text) {
-        out.push(...renderMarkdown(item.text, maxW, style));
+        out.push(...renderLiveText(item, item.text, maxW, style));
       } else if (!item.reasoning.trim()) {
         out.push(style.blue("⠋ thinking…"));
       }

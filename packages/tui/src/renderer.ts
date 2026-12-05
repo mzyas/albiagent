@@ -34,14 +34,13 @@ export class ScreenRenderer {
     const maxLive = liveRegionRows(rows);
 
     const commits = (frame.commitLines ?? []).map((line) => truncateWidth(line.replace(/\r?\n/g, " "), width));
-    let live = frame.liveLines.map((line) => truncateWidth(line.replace(/\r?\n/g, " "), width));
+    // Only the rows that will be shown are measured: a streaming answer can be thousands of lines.
+    const dropped = Math.max(0, frame.liveLines.length - maxLive);
+    const live = frame.liveLines.slice(dropped).map((line) => truncateWidth(line.replace(/\r?\n/g, " "), width));
     let cursor = frame.cursor ? { ...frame.cursor } : null;
 
-    if (live.length > maxLive) {
-      const dropped = live.length - maxLive;
-      const kept = live.slice(dropped);
-      kept[0] = truncateWidth(`… (${dropped + 1} lines above)`, width);
-      live = kept;
+    if (dropped > 0) {
+      live[0] = truncateWidth(`… (${dropped + 1} lines above)`, width);
       if (cursor) {
         cursor.row -= dropped;
         if (cursor.row <= 0 || cursor.row >= live.length) cursor = null;
