@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import { type HistoryTarget, normalizeHistory, replaysNatively } from "../history.js";
-import { parseToolArgs, sameOriginFetch } from "../internal.js";
+import { parseToolArgs, sameOriginFetch, truncatedStreamError } from "../internal.js";
 import type {
   ContentPart,
   Message,
@@ -131,9 +131,12 @@ export class OpenAIResponsesProvider implements Provider {
         throw new Error(event.message || "OpenAI Responses stream error.");
       }
     }
+    if (!finalResponse) {
+      throw truncatedStreamError("OpenAI Responses", "response.completed or response.incomplete", req.signal);
+    }
 
     const outputItems: RawResponseOutputItem[] =
-      finalResponse?.output && finalResponse.output.length > 0
+      finalResponse.output && finalResponse.output.length > 0
         ? (structuredClone(finalResponse.output) as unknown as RawResponseOutputItem[])
         : doneItems;
 
@@ -171,7 +174,7 @@ export class OpenAIResponsesProvider implements Provider {
     );
     const hasToolCall = content.some((p) => p.type === "tool_call");
     const stopReason = mapStopReason(finalResponse, hasToolCall, hasRefusal);
-    const usage = finalResponse?.usage;
+    const usage = finalResponse.usage;
 
     return {
       message: {
@@ -309,16 +312,12 @@ export function toOpenAIResponsesInput(
   return items;
 }
 
-function mapStopReason(
-  response: OpenAI.Responses.Response | undefined,
-  hasToolCall: boolean,
-  hasRefusal: boolean,
-): StopReason {
+function mapStopReason(response: OpenAI.Responses.Response, hasToolCall: boolean, hasRefusal: boolean): StopReason {
   if (hasToolCall) return "tool_use";
-  if (hasRefusal || response?.incomplete_details?.reason === "content_filter") return "refusal";
-  if (response?.status === "incomplete") {
+  if (hasRefusal || response.incomplete_details?.reason === "content_filter") return "refusal";
+  if (response.status === "incomplete") {
     return response.incomplete_details?.reason === "max_output_tokens" ? "max_tokens" : "other";
   }
-  if (response?.status === "completed") return "end_turn";
+  if (response.status === "completed") return "end_turn";
   return "other";
 }

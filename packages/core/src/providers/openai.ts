@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import { normalizeHistory } from "../history.js";
-import { parseToolArgs, sameOriginFetch } from "../internal.js";
+import { parseToolArgs, sameOriginFetch, truncatedStreamError } from "../internal.js";
 import type {
   ContentPart,
   Message,
@@ -132,6 +132,8 @@ export class OpenAIProvider implements Provider {
       }
       if (choice.finish_reason) finish = choice.finish_reason;
     }
+    // `[DONE]` cannot stand in for this: the SDK consumes it, and the loop ends the same way without it.
+    if (!finish) throw truncatedStreamError("Chat Completions", "a finish_reason", req.signal);
 
     const content: ContentPart[] = [];
     if (text) content.push({ type: "text", text });
@@ -178,7 +180,7 @@ export function buildOpenAIParams(
   };
 }
 
-function mapFinish(reason: string | null): StopReason {
+function mapFinish(reason: string): StopReason {
   switch (reason) {
     case "stop":
       return "end_turn";

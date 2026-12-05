@@ -115,6 +115,15 @@ function abortError(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
 }
 
+/**
+ * The error for a response stream that ended before its protocol said the turn was over. Some streams
+ * (the openai SDK's) also end quietly on abort, so an aborted request is still reported as an abort.
+ */
+export function truncatedStreamError(stream: string, marker: string, signal?: AbortSignal): Error {
+  if (signal?.aborted) return abortError(signal);
+  return new Error(`${stream} stream ended without ${marker}; the response is incomplete.`);
+}
+
 const DEFAULT_MAX_SSE_EVENT_BYTES = 16 * 1024 * 1024;
 
 /** Yields decoded SSE `data:` event payloads and ensures stream cancellation on abort or early exit. */
