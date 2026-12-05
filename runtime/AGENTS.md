@@ -46,6 +46,7 @@
 ## 性能约定
 
 - **流式文本不要用 `+=` 累积**：Go 字符串不可变，每个 delta 都 `s += delta` 会把已收到的全文复制一遍，长回答下是 O(n²)。TS 里同样的写法因为 V8 的 rope 字符串而很便宜，移植时容易照搬。用 `strings.Builder`，参考 `internal/core` 的 `liveBuffer` 与 `internal/tui` 的 `appendStreamed`；两处各有分配量测试防回归。
+- **流式回答只排新增部分**：TUI 动态区里的回答用 `internal/tui` 的 `streamingMarkdown`，渲染器只测量会显示出来的行。给 `markdown.go` 加跨行语法时要一起带上它保存的状态，否则流式画面会和整段渲染不一致（与 TS 版 `packages/tui` 同一约定）。
 - **只要流的结尾时不要处理全文**：子代理进度、工具实时输出这类定长尾部用 `core.LastRunes`（只读末尾），不要 `[]rune(全文)`；逐块合并的文本同样用 `strings.Builder`。
 - 改动启动路径、流式路径、工具或会话读写后，用下面的性能基准和 TS 运行时对比一次。
 

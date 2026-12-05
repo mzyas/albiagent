@@ -96,6 +96,47 @@ func styleInline(text string, style Style) string {
 	return out.String()
 }
 
+// renderLine appends one line of sanitized text to out. open is the length of the code fence open
+// before the line; the second result is the length of the one open after it.
+func renderLine(out []string, line string, open, maxW int, style Style) ([]string, int) {
+	trimmed := strings.TrimSpace(line)
+	if open == 0 {
+		if m := openFenceRe.FindStringSubmatch(trimmed); len(m) > 0 {
+			lang := strings.TrimSpace(m[2])
+			label := "┌─ code"
+			if lang != "" {
+				label = "┌─ " + lang
+			}
+			return append(out, WrapStyledLine(style.Dim(label), maxW)...), len(m[1])
+		}
+	} else {
+		if closeFenceRe.MatchString(trimmed) && len(trimmed) >= open {
+			return append(out, WrapStyledLine(style.Dim("└─"), maxW)...), 0
+		}
+		return append(out, WrapStyledLine(style.Dim("│ ")+line, maxW)...), open
+	}
+
+	if trimmed == "" {
+		return append(out, ""), 0
+	}
+	if isHorizontalRule(trimmed) {
+		return append(out, style.Dim(strings.Repeat("─", min(40, maxW)))), 0
+	}
+	var styled string
+	if m := headingRe.FindStringSubmatch(trimmed); len(m) > 0 {
+		styled = style.Bold(styleInline(m[2], style))
+	} else if m := quoteRe.FindStringSubmatch(line); len(m) > 0 {
+		styled = style.Dim("│ ") + style.Italic(styleInline(m[1], style))
+	} else if m := ulRe.FindStringSubmatch(line); len(m) > 0 {
+		styled = m[1] + style.Blue("•") + " " + styleInline(m[2], style)
+	} else if m := olRe.FindStringSubmatch(line); len(m) > 0 {
+		styled = m[1] + style.Blue(m[2]) + " " + styleInline(m[3], style)
+	} else {
+		styled = styleInline(line, style)
+	}
+	return append(out, WrapStyledLine(styled, maxW)...), 0
+}
+
 // RenderMarkdown formats sanitized Markdown blocks for terminal display,
 // preserving globs and math while wrapping every physical line to width.
 func RenderMarkdown(raw string, width int, style Style) []string {
@@ -104,65 +145,52 @@ func RenderMarkdown(raw string, width int, style Style) []string {
 		return nil
 	}
 	maxW := max(4, width)
-	lines := strings.Split(clean, "\n")
 	var out []string
 	fenceLen := 0
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if fenceLen == 0 {
-			if m := openFenceRe.FindStringSubmatch(trimmed); len(m) > 0 {
-				fenceLen = len(m[1])
-				lang := strings.TrimSpace(m[2])
-				label := "┌─ code"
-				if lang != "" {
-					label = "┌─ " + lang
-				}
-				out = append(out, WrapStyledLine(style.Dim(label), maxW)...)
-				continue
-			}
-		} else {
-			if closeFenceRe.MatchString(trimmed) && len(trimmed) >= fenceLen {
-				out = append(out, WrapStyledLine(style.Dim("└─"), maxW)...)
-				fenceLen = 0
-			} else {
-				out = append(out, WrapStyledLine(style.Dim("│ ")+line, maxW)...)
-			}
-			continue
-		}
-
-		if trimmed == "" {
-			out = append(out, "")
-			continue
-		}
-
-		if isHorizontalRule(trimmed) {
-			out = append(out, style.Dim(strings.Repeat("─", min(40, maxW))))
-			continue
-		}
-
-		if m := headingRe.FindStringSubmatch(trimmed); len(m) > 0 {
-			out = append(out, WrapStyledLine(style.Bold(styleInline(m[2], style)), maxW)...)
-			continue
-		}
-
-		if m := quoteRe.FindStringSubmatch(line); len(m) > 0 {
-			out = append(out, WrapStyledLine(style.Dim("│ ")+style.Italic(styleInline(m[1], style)), maxW)...)
-			continue
-		}
-
-		if m := ulRe.FindStringSubmatch(line); len(m) > 0 {
-			out = append(out, WrapStyledLine(m[1]+style.Blue("•")+" "+styleInline(m[2], style), maxW)...)
-			continue
-		}
-
-		if m := olRe.FindStringSubmatch(line); len(m) > 0 {
-			out = append(out, WrapStyledLine(m[1]+style.Blue(m[2])+" "+styleInline(m[3], style), maxW)...)
-			continue
-		}
-
-		out = append(out, WrapStyledLine(styleInline(line, style), maxW)...)
+	for line := range strings.SplitSeq(clean, "\n") {
+		out, fenceLen = renderLine(out, line, fenceLen, maxW, style)
 	}
+	return out
+}
 
+// streamingMarkdown is RenderMarkdown for a text that is still growing, doing only the new part.
+// Markdown here is rendered line by line and all a line passes on is the open code fence, so a
+// finished line never needs rendering again. The unfinished last line is rendered on every call.
+type streamingMarkdown struct {
+	width    int
+	style    Style
+	finished string // the source of the rendered lines
+	lines    []string
+	fenceLen int
+}
+
+// appendTo appends the lines RenderMarkdown would give for raw.
+func (s *streamingMarkdown) appendTo(out []string, raw string) []string {
+	// An escape sequence can run over several lines, so such a text can only be cleaned as a whole.
+	if strings.Contains(raw, "\x1b") {
+		return append(out, RenderMarkdown(raw, s.width, s.style)...)
+	}
+	if !strings.HasPrefix(raw, s.finished) {
+		s.finished, s.lines, s.fenceLen = "", nil, 0
+	}
+	maxW := max(4, s.width)
+	end := strings.LastIndexByte(raw, '\n') + 1
+	if end > len(s.finished) {
+		// The part ends with a newline, which is dropped so that no line follows it.
+		added := strings.TrimSuffix(SanitizeTerminalText(raw[len(s.finished):end]), "\n")
+		for line := range strings.SplitSeq(added, "\n") {
+			s.lines, s.fenceLen = renderLine(s.lines, line, s.fenceLen, maxW, s.style)
+		}
+		s.finished = raw[:end]
+	}
+	rest := SanitizeTerminalText(raw[end:])
+	if end == 0 && rest == "" {
+		return out
+	}
+	out = append(out, s.lines...)
+	fenceLen := s.fenceLen
+	for line := range strings.SplitSeq(rest, "\n") {
+		out, fenceLen = renderLine(out, line, fenceLen, maxW, s.style)
+	}
 	return out
 }

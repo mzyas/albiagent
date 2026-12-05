@@ -263,6 +263,15 @@ func (s Style) dimThought(chars int) string {
 	return s.Dim(fmt.Sprintf("· thought (%d chars)", chars))
 }
 
+// appendLiveText appends the rendering of a streaming answer, keeping its finished lines on the
+// item: rendering the whole answer again on every frame made a long one stall the terminal.
+func appendLiveText(out []string, item *ChatItem, width int, style Style) []string {
+	if item.stream == nil || item.stream.width != width || item.stream.style != style {
+		item.stream = &streamingMarkdown{width: width, style: style}
+	}
+	return item.stream.appendTo(out, item.Text)
+}
+
 // FormatLiveItems formats streaming/in-progress items above the composer.
 func FormatLiveItems(items []*ChatItem, width int, style Style) []string {
 	maxW := max(10, width)
@@ -279,7 +288,7 @@ func FormatLiveItems(items []*ChatItem, width int, style Style) []string {
 				}
 			}
 			if item.Text != "" {
-				out = append(out, RenderMarkdown(item.Text, maxW, style)...)
+				out = appendLiveText(out, item, maxW, style)
 			} else if !hasReasoning {
 				out = append(out, style.Blue("⠋ thinking…"))
 			}

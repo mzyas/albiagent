@@ -74,6 +74,8 @@ type ChatItem struct {
 
 	// Buffers behind Text and Reasoning while a live assistant item streams (see appendStreamed).
 	textBuf, reasoningBuf *strings.Builder
+	// The rendered part of Text while it streams (see renderLiveText).
+	stream *streamingMarkdown
 }
 
 // appendStreamed appends a streamed delta to *dst in amortized constant time. `*dst += delta`
@@ -159,7 +161,7 @@ func closeLive(s *TuiChatState) {
 		s.Items = s.Items[:len(s.Items)-1]
 	} else {
 		last.Live = false
-		last.textBuf, last.reasoningBuf = nil, nil
+		last.textBuf, last.reasoningBuf, last.stream = nil, nil, nil
 	}
 }
 

@@ -58,8 +58,10 @@ func (r *ScreenRenderer) Render(frame RenderFrame) {
 		commits[i] = TruncateWidth(flattenInlineLine(line), width)
 	}
 
-	live := make([]string, len(frame.LiveLines))
-	for i, line := range frame.LiveLines {
+	// Only the rows that fit are measured: a streaming answer can be thousands of rows long.
+	dropped := max(0, len(frame.LiveLines)-maxLive)
+	live := make([]string, len(frame.LiveLines)-dropped)
+	for i, line := range frame.LiveLines[dropped:] {
 		live[i] = TruncateWidth(flattenInlineLine(line), width)
 	}
 
@@ -69,12 +71,8 @@ func (r *ScreenRenderer) Render(frame RenderFrame) {
 		cursor = &cp
 	}
 
-	if len(live) > maxLive {
-		dropped := len(live) - maxLive
-		kept := make([]string, len(live)-dropped)
-		copy(kept, live[dropped:])
-		kept[0] = TruncateWidth(fmt.Sprintf("… (%d lines above)", dropped+1), width)
-		live = kept
+	if dropped > 0 {
+		live[0] = TruncateWidth(fmt.Sprintf("… (%d lines above)", dropped+1), width)
 		if cursor != nil {
 			cursor.Row -= dropped
 			if cursor.Row <= 0 || cursor.Row >= len(live) {
