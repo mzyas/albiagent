@@ -131,6 +131,8 @@ export interface OpenOverrides {
   model?: string;
 }
 
+const shuttingDown = () => new ManagerError("unsupported", "The session manager is shutting down.");
+
 const MAX_SAVED_LISTED = 200;
 const CHANGE_DELAY_MS = 40;
 
@@ -147,6 +149,11 @@ const CHANGE_DELAY_MS = 40;
 export class SessionManager {
   private readonly live = new Map<string, ManagedSession>();
   private readonly opening = new Map<string, Promise<ManagedSession>>();
+  private readonly deleting = new Map<string, Promise<void>>();
+  /** Creations, openings and deletions under way: `dispose` waits for them. */
+  private readonly underWay = new Set<Promise<unknown>>();
+  /** True once `dispose` has begun: nothing new is admitted from then on. */
+  private closing = false;
   private readonly stops = new Map<string, () => void>();
   private readonly changeListeners = new Set<() => void>();
   private readonly addedListeners = new Set<(m: ManagedSession) => void>();
@@ -191,12 +198,16 @@ export class SessionManager {
   // ---- starting, opening and ending sessions ---------------------------------------------------
 
   /** Starts a session in `cwd` (the manager's by default). Nothing is saved until the first message. */
-  async create(opts: { cwd?: string; provider?: string; model?: string } = {}): Promise<ManagedSession> {
-    this.requireCreate();
+  create(opts: { cwd?: string; provider?: string; model?: string } = {}): Promise<ManagedSession> {
+    return this.admit(() => this.createSession(opts));
+  }
+
+  private async createSession(opts: { cwd?: string; provider?: string; model?: string }): Promise<ManagedSession> {
     const cwd = await checkWorkspace(opts.cwd ?? this.options.cwd);
     const provider = opts.provider ?? this.options.provider;
     if (!this.options.registry.has(provider)) throw new ManagerError("invalid", `Unknown provider "${provider}".`);
     const session = await this.build({ cwd, provider, model: opts.model || undefined });
+    await this.refuseIfClosing(session);
     return this.start(session, cwd);
   }
 
@@ -204,8 +215,12 @@ export class SessionManager {
    * Brings a saved session into memory (or returns it if it already is). It goes back to the workspace,
    * provider and model it had, unless `overrides` say otherwise (the command line does that).
    */
-  async open(id: string, overrides: OpenOverrides = {}): Promise<ManagedSession> {
-    this.requireCreate();
+  open(id: string, overrides: OpenOverrides = {}): Promise<ManagedSession> {
+    return this.admit(() => this.openSession(id, overrides));
+  }
+
+  private async openSession(id: string, overrides: OpenOverrides): Promise<ManagedSession> {
+    await this.afterDeletion(id);
     const live = this.live.get(id);
     if (live) return live;
     let pending = this.opening.get(id);
@@ -218,8 +233,22 @@ export class SessionManager {
   }
 
   /** Aborts and forgets a session, and deletes what was saved of it. */
-  async delete(id: string): Promise<void> {
-    this.requireCreate();
+  delete(id: string): Promise<void> {
+    return this.admit(async () => {
+      await this.afterDeletion(id);
+      const deletion = this.deleteSession(id);
+      this.deleting.set(id, deletion);
+      try {
+        await deletion;
+      } finally {
+        this.deleting.delete(id);
+      }
+    });
+  }
+
+  private async deleteSession(id: string): Promise<void> {
+    // An opening under way would bring the session back after its files are gone, so let it finish first.
+    await this.opening.get(id)?.catch(() => {});
     const managed = this.live.get(id);
     if (!managed && !this.options.store) throw new ManagerError("not_found", "No session with that id.");
     if (managed) await this.stop(managed);
@@ -240,6 +269,10 @@ export class SessionManager {
 
   /** Stops every session's recording and background tasks and forgets them all, e.g. when the server shuts down. */
   async dispose(): Promise<void> {
+    this.closing = true;
+    // What is already under way finishes first: a session still being built finds the manager closing and
+    // is disposed of, and a deletion is not cut off half way.
+    await Promise.allSettled([...this.underWay]);
     const all = [...this.live.values()];
     for (const managed of all) {
       managed.session.abort();
@@ -359,6 +392,30 @@ export class SessionManager {
     if (!this.canCreate) throw new ManagerError("unsupported", "This server runs a single session.");
   }
 
+  /** Runs an operation that adds or removes sessions, unless `dispose` has begun, and has it waited for. */
+  private async admit<T>(operation: () => Promise<T>): Promise<T> {
+    this.requireCreate();
+    if (this.closing) throw shuttingDown();
+    const running = operation();
+    this.underWay.add(running);
+    try {
+      return await running;
+    } finally {
+      this.underWay.delete(running);
+    }
+  }
+
+  private async afterDeletion(id: string): Promise<void> {
+    while (this.deleting.has(id)) await this.deleting.get(id)?.catch(() => {});
+  }
+
+  /** Disposes of a session that was built while the manager started shutting down, and says so. */
+  private async refuseIfClosing(session: Session): Promise<void> {
+    if (!this.closing) return;
+    await session.dispose();
+    throw shuttingDown();
+  }
+
   private async build(opts: {
     cwd: string;
     provider: string;
@@ -460,6 +517,7 @@ export class SessionManager {
       history: loaded.messages,
       tree: loaded.tree,
     });
+    await this.refuseIfClosing(session);
     const recording = this.save()
       ? store.resume(session, loaded.meta, { onError: this.options.onSaveError })
       : undefined;

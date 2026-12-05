@@ -142,10 +142,12 @@ const (
 	changeDelay    = 40 * time.Millisecond
 )
 
+// openCall holds one saved session's id while it is being opened or deleted.
 type openCall struct {
-	done    chan struct{}
-	managed *ManagedSession
-	err     error
+	done     chan struct{}
+	deleting bool
+	managed  *ManagedSession // what opening produced
+	err      error
 }
 
 type eachBinding struct {
@@ -171,11 +173,18 @@ type SessionManager struct {
 	nextListenerID   int
 	changeTimer      *time.Timer
 	disposed         bool
+
+	closing  context.Context // done once Dispose has begun: nothing new is admitted from then on
+	shutDown context.CancelFunc
+	pending  sync.WaitGroup // creations, openings and deletions under way
 }
 
 // NewSessionManager constructs a multi-session manager.
 func NewSessionManager(opts ManagerOptions) *SessionManager {
+	closing, shutDown := context.WithCancel(context.Background())
 	return &SessionManager{
+		closing:          closing,
+		shutDown:         shutDown,
 		options:          opts,
 		canCreate:        true,
 		live:             make(map[string]*ManagedSession),
@@ -189,7 +198,10 @@ func NewSessionManager(opts ManagerOptions) *SessionManager {
 
 // SingleSessionManager wraps one pre-built Session with canCreate=false.
 func SingleSessionManager(sess *core.Session) *SessionManager {
+	closing, shutDown := context.WithCancel(context.Background())
 	m := &SessionManager{
+		closing:  closing,
+		shutDown: shutDown,
 		options: ManagerOptions{
 			Registry: provider.NewRegistry(),
 			Cwd:      sess.Cwd(),
@@ -202,11 +214,11 @@ func SingleSessionManager(sess *core.Session) *SessionManager {
 		addedListeners:   make(map[int]func(*ManagedSession)),
 		removedListeners: make(map[int]func(*ManagedSession)),
 	}
-	m.add(&ManagedSession{
+	_, _ = m.add(&ManagedSession{
 		ID:        store.NewSessionID(),
 		Session:   sess,
 		CreatedAt: time.Now().UnixMilli(),
-	})
+	}) // cannot fail: nothing has disposed of this manager yet
 	return m
 }
 
@@ -250,11 +262,43 @@ func (m *SessionManager) requireCreate() error {
 	return nil
 }
 
-// Create starts a new Session in the validated workspace directory.
-func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) (*ManagedSession, error) {
+func shuttingDown() error {
+	return &ManagerError{Code: ManagerErrUnsupported, Message: "The session manager is shutting down."}
+}
+
+// admit lets in an operation that adds or removes sessions, unless Dispose has begun, and has Dispose
+// wait for it. The caller calls done when the operation is over.
+func (m *SessionManager) admit() (done func(), err error) {
 	if err := m.requireCreate(); err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing.Err() != nil {
+		return nil, shuttingDown()
+	}
+	m.pending.Add(1)
+	return m.pending.Done, nil
+}
+
+// untilClosing is ctx, canceled as well once the manager starts shutting down, so that Dispose does not
+// have to sit out a slow MCP server that a new session is still connecting to.
+func (m *SessionManager) untilClosing(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(m.closing, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// Create starts a new Session in the validated workspace directory.
+func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) (*ManagedSession, error) {
+	done, err := m.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	rawCwd := opts.Cwd
 	if rawCwd == "" {
 		rawCwd = m.options.Cwd
@@ -270,7 +314,9 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	if m.options.Registry == nil || !m.options.Registry.Has(provID) {
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Unknown provider %q.", provID)}
 	}
-	sess, err := m.build(ctx, buildSessionParams{
+	buildCtx, stopBuild := m.untilClosing(ctx)
+	defer stopBuild()
+	sess, err := m.build(buildCtx, buildSessionParams{
 		cwd:      cwd,
 		provider: provID,
 		model:    opts.Model,
@@ -278,57 +324,90 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	if err != nil {
 		return nil, err
 	}
-	return m.start(sess, cwd), nil
+	return m.start(sess, cwd)
 }
 
 // Open brings a saved session into memory (single-flight by id) or returns the already-live session.
 func (m *SessionManager) Open(ctx context.Context, id string, overrides OpenOverrides) (*ManagedSession, error) {
-	if err := m.requireCreate(); err != nil {
+	done, err := m.admit()
+	if err != nil {
 		return nil, err
 	}
+	defer done()
 
-	m.mu.Lock()
+	for {
+		m.mu.Lock()
+		inflight, busy := m.opening[id]
+		if !busy {
+			break // still holding m.mu
+		}
+		m.mu.Unlock()
+		select {
+		case <-inflight.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if !inflight.deleting {
+			return inflight.managed, inflight.err
+		}
+		// A deletion has finished: look again at what it left.
+	}
 	if live, ok := m.live[id]; ok {
 		m.mu.Unlock()
 		return live, nil
 	}
-	if inflight, ok := m.opening[id]; ok {
-		m.mu.Unlock()
-		select {
-		case <-inflight.done:
-			return inflight.managed, inflight.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
+	call := m.holdLocked(id)
+	m.mu.Unlock()
+	defer m.release(id, call)
+
+	call.managed, call.err = m.restore(ctx, id, overrides)
+	return call.managed, call.err
+}
+
+// holdLocked marks id as being opened or deleted. The caller holds m.mu and has seen that it is not.
+func (m *SessionManager) holdLocked(id string) *openCall {
 	call := &openCall{done: make(chan struct{})}
 	m.opening[id] = call
+	return call
+}
+
+func (m *SessionManager) release(id string, call *openCall) {
+	m.mu.Lock()
+	delete(m.opening, id)
 	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.opening, id)
-		m.mu.Unlock()
-		close(call.done)
-	}()
-
-	managed, err := m.restore(ctx, id, overrides)
-	call.managed = managed
-	call.err = err
-	return managed, err
+	close(call.done)
 }
 
 // Delete aborts, stops recording, disposes, forgets, and deletes the saved session on disk.
 func (m *SessionManager) Delete(ctx context.Context, id string) error {
-	if err := m.requireCreate(); err != nil {
+	done, err := m.admit()
+	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	managed := m.live[id]
-	hasStore := m.options.Store != nil
-	m.mu.Unlock()
+	defer done()
 
-	if managed == nil && !hasStore {
+	// An opening under way would bring the session back after its files are gone, so let it finish
+	// first, and keep others out until the deletion is done.
+	for {
+		m.mu.Lock()
+		inflight, busy := m.opening[id]
+		if !busy {
+			break // still holding m.mu
+		}
+		m.mu.Unlock()
+		select {
+		case <-inflight.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	call := m.holdLocked(id)
+	call.deleting = true
+	managed := m.live[id]
+	m.mu.Unlock()
+	defer m.release(id, call)
+
+	if managed == nil && m.options.Store == nil {
 		return &ManagerError{Code: ManagerErrNotFound, Message: "No session with that id."}
 	}
 	if managed != nil {
@@ -357,6 +436,21 @@ func (m *SessionManager) Flush() {
 
 // Dispose aborts every live session, flushes recordings, disposes background tasks/packs, and clears timers.
 func (m *SessionManager) Dispose(ctx context.Context) error {
+	m.mu.Lock()
+	m.shutDown()
+	m.mu.Unlock()
+	// What is already under way finishes first: a session still being built finds the manager closing
+	// and is disposed of by its builder, and a deletion is not cut off half way.
+	settled := make(chan struct{})
+	go func() {
+		m.pending.Wait()
+		close(settled)
+	}()
+	select {
+	case <-settled:
+	case <-ctx.Done():
+	}
+
 	all := m.Sessions()
 	for _, ms := range all {
 		ms.Session.Abort()
@@ -725,7 +819,7 @@ func (m *SessionManager) shouldSave() bool {
 	return true
 }
 
-func (m *SessionManager) start(sess *core.Session, cwd string) *ManagedSession {
+func (m *SessionManager) start(sess *core.Session, cwd string) (*ManagedSession, error) {
 	var rec *store.Recording
 	id := store.NewSessionID()
 	if m.shouldSave() {
@@ -767,7 +861,10 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 	}
 
 	provID, modelID, _ := ResumeChoice(loaded.Meta, m.options.Registry, m.options.Provider, overrides.Provider, overrides.Model)
-	sess, err := m.build(context.Background(), buildSessionParams{
+	// Not the caller's context: others may be waiting for this same opening.
+	buildCtx, stopBuild := m.untilClosing(context.Background())
+	defer stopBuild()
+	sess, err := m.build(buildCtx, buildSessionParams{
 		cwd:      cwd,
 		provider: provID,
 		model:    modelID,
@@ -793,10 +890,11 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 		Session:   sess,
 		CreatedAt: loaded.Meta.CreatedAt,
 		Recording: rec,
-	}), nil
+	})
 }
 
-func (m *SessionManager) add(ms *ManagedSession) *ManagedSession {
+// add registers a session. A manager that is shutting down disposes of it instead.
+func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 	sess := ms.Session
 	offEv := sess.On(func(ev core.LoggedEvent) {
 		if ev.Type == core.EventProviderChanged && ms.Recording != nil {
@@ -821,6 +919,15 @@ func (m *SessionManager) add(ms *ManagedSession) *ManagedSession {
 	}
 
 	m.mu.Lock()
+	if m.closing.Err() != nil {
+		m.mu.Unlock()
+		stopFn()
+		if ms.Recording != nil {
+			ms.Recording.Stop()
+		}
+		_ = sess.Dispose(context.Background())
+		return nil, shuttingDown()
+	}
 	m.live[ms.ID] = ms
 	m.liveOrder = append(m.liveOrder, ms.ID)
 	if m.primaryID == nil {
@@ -838,7 +945,7 @@ func (m *SessionManager) add(ms *ManagedSession) *ManagedSession {
 		fn(ms)
 	}
 	m.changed()
-	return ms
+	return ms, nil
 }
 
 func (m *SessionManager) stop(ctx context.Context, ms *ManagedSession) {
