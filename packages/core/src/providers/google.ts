@@ -1,5 +1,5 @@
 import { type HistoryTarget, normalizeHistory, replaysNatively } from "../history.js";
-import { isPlainObject, parseSseData, truncatedStreamError } from "../internal.js";
+import { isPlainObject, parseSseData, sameOriginFetch, truncatedStreamError } from "../internal.js";
 import type {
   ContentPart,
   Message,
@@ -101,7 +101,7 @@ export class GoogleProvider implements Provider {
     this.headers = opts.headers;
     this.compat = opts.compat ? { ...opts.compat } : {};
     this.modelOverrides = opts.modelOverrides ? { ...opts.modelOverrides } : {};
-    this.fetchFn = opts.fetch ?? globalThis.fetch;
+    this.fetchFn = opts.fetch ?? sameOriginFetch;
   }
 
   async runTurn(req: TurnRequest, onEvent: (e: StreamEvent) => void): Promise<TurnResult> {

@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { builtinTools, ProviderRegistry, ScriptedProvider, Session } from "@albiagent/core";
 import { SessionStore } from "@albiagent/store";
+import { VaultStore } from "@albiagent/vault";
 import {
   chooseSession,
   defaultSessionsDir,
@@ -343,6 +344,111 @@ test("the command line saves a conversation and continues it later", { timeout: 
   }
 });
 
+/** Starts the real CLI in serve mode and waits for it to print the panel URL. */
+async function serveCli(home, args) {
+  const env = { ...process.env, APPDATA: home, XDG_CONFIG_HOME: home, HOME: home, USERPROFILE: home };
+  const child = spawn(process.execPath, [CLI, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  const url = await new Promise((resolve, reject) => {
+    const fail = (why) => {
+      child.kill();
+      reject(new Error(`${why}; got: ${out}`));
+    };
+    const timer = setTimeout(() => fail("no panel URL"), 30_000);
+    child.stdout.on("data", (c) => {
+      out += c;
+      const m = out.match(/GUI panel: (\S+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolve(m[1]);
+      }
+    });
+    child.once("exit", () => fail("exited early"));
+  });
+  const headers = { "x-albiagent-token": new URL(url).searchParams.get("token") };
+  /** The first thing a panel connecting now would get. */
+  const snapshot = async () => {
+    const ctl = new AbortController();
+    const res = await fetch(new URL("/events", url), { headers, signal: ctl.signal });
+    const reader = res.body.getReader();
+    let buffer = "";
+    while (!buffer.includes("\n\n")) {
+      const { value, done } = await reader.read();
+      assert.ok(!done, "the stream ended before the snapshot");
+      buffer += Buffer.from(value).toString("utf8");
+    }
+    ctl.abort();
+    return JSON.parse(buffer.split("\n\n")[0].replace(/^data: /, ""));
+  };
+  const post = (route, body) =>
+    fetch(new URL(route, url), {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const get = async (route) => (await fetch(new URL(route, url), { headers })).json();
+  return { output: () => out, snapshot, post, get, kill: () => child.kill() };
+}
+
+// Only on Windows can a test use the system credential store without leaving anything behind: DPAPI
+// seals a file in the vault's own directory.
+const needsKeychain = { skip: process.platform !== "win32" && "needs a vault in the system credential store" };
+
+/** The mock provider with an os-keychain vault beside it. */
+async function configureWithVault(s, mock, auth) {
+  const config = await configure(s, mock);
+  const file = path.join(config.configDir, "providers.json");
+  await writeFile(file, (await readFile(file, "utf8")).replace('"auth":"none"', `"auth":"${auth}"`));
+  const vault = await VaultStore.open({ dir: config.configDir });
+  await vault.initialize();
+  return { ...config, vault };
+}
+
+test("a headless run with a provider that needs no key still follows the vault's overrides", {
+  ...needsKeychain,
+  timeout: 120_000,
+}, async () => {
+  const s = await sandbox();
+  const mock = await mockOpenAI(["one"]);
+  try {
+    const { home, vault } = await configureWithVault(s, mock, "none");
+    await vault.updateProvider("mock", { model: "chosen-1" });
+    const run = await runCli(home, ["--no-panel", "-p", "mock", "--cwd", s.cwd, "--prompt", "hi"]);
+    assert.equal(run.code, 0, run.stderr);
+    assert.equal(mock.requests.at(-1).model, "chosen-1");
+  } finally {
+    mock.close();
+    await s.done();
+  }
+});
+
+test("a session continued on the vault's model keeps following the vault", {
+  ...needsKeychain,
+  timeout: 120_000,
+}, async () => {
+  const s = await sandbox();
+  const mock = await mockOpenAI(["one"]);
+  try {
+    const { home, vault } = await configureWithVault(s, mock, "bearer");
+    await vault.updateProvider("mock", { model: "chosen-1", apiKey: "test-key-0123456789" });
+    const first = await runCli(home, ["--no-panel", "-p", "mock", "--cwd", s.cwd, "--prompt", "hi"]);
+    assert.equal(first.code, 0, first.stderr);
+
+    // The session never chose a model of its own, so it must not come back pinned to the override.
+    const panel = await serveCli(home, ["--cwd", s.cwd, "--continue"]);
+    try {
+      assert.equal((await panel.snapshot()).model, "chosen-1");
+      assert.equal((await panel.post("/secrets/provider", { provider: "mock", model: "chosen-2" })).status, 200);
+      assert.equal((await panel.snapshot()).model, "chosen-2");
+    } finally {
+      panel.kill();
+    }
+  } finally {
+    mock.close();
+    await s.done();
+  }
+});
+
 test("a panel that connects to a continued session is shown the earlier conversation", {
   timeout: 120_000,
 }, async () => {
@@ -354,41 +460,12 @@ test("a panel that connects to a continued session is shown the earlier conversa
     const first = await runCli(home, [...base, "--prompt", "the earlier question"]);
     assert.equal(first.code, 0, first.stderr);
 
-    // Serve mode: no --prompt. Read the panel URL it prints, then the first thing the panel would get.
-    const env = { ...process.env, APPDATA: home, XDG_CONFIG_HOME: home, HOME: home, USERPROFILE: home };
-    const child = spawn(process.execPath, [CLI, "-p", "mock", "--cwd", s.cwd, "--continue"], {
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    // Serve mode: no --prompt.
+    const panel = await serveCli(home, ["-p", "mock", "--cwd", s.cwd, "--continue"]);
     try {
-      let out = "";
-      const url = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`no panel URL; got: ${out}`)), 30_000);
-        child.stdout.on("data", (c) => {
-          out += c;
-          const m = out.match(/GUI panel: (\S+)/);
-          if (m) {
-            clearTimeout(timer);
-            resolve(m[1]);
-          }
-        });
-        child.once("exit", () => reject(new Error(`exited early; got: ${out}`)));
-      });
-      assert.match(out, /Session: \S+ \(continued, 2 messages so far\)/);
+      assert.match(panel.output(), /Session: \S+ \(continued, 2 messages so far\)/);
 
-      const events = new URL("/events", url);
-      events.searchParams.set("token", new URL(url).searchParams.get("token"));
-      const ctl = new AbortController();
-      const res = await fetch(events, { signal: ctl.signal });
-      const reader = res.body.getReader();
-      let buffer = "";
-      while (!buffer.includes("\n\n")) {
-        const { value, done } = await reader.read();
-        assert.ok(!done, "the stream ended before the snapshot");
-        buffer += Buffer.from(value).toString("utf8");
-      }
-      ctl.abort();
-      const snapshot = JSON.parse(buffer.split("\n\n")[0].replace(/^data: /, ""));
+      const snapshot = await panel.snapshot();
       assert.equal(snapshot.type, "snapshot");
       assert.equal(snapshot.status, "idle");
       assert.equal(snapshot.provider, "mock");
@@ -401,8 +478,7 @@ test("a panel that connects to a continued session is shown the earlier conversa
       );
 
       // The panel can also see this session in the list and start another one beside it.
-      const headers = { "x-albiagent-token": new URL(url).searchParams.get("token") };
-      const listed = await (await fetch(new URL("/sessions", url), { headers })).json();
+      const listed = await panel.get("/sessions");
       assert.equal(listed.canCreate, true);
       assert.deepEqual(
         listed.sessions.map((x) => [x.live, x.title, x.cwd]),
@@ -410,17 +486,13 @@ test("a panel that connects to a continued session is shown the earlier conversa
       );
       assert.equal(listed.primary, listed.sessions[0].id);
 
-      const made = await fetch(new URL("/sessions", url), {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify({ cwd: s.cwd }),
-      });
+      const made = await panel.post("/sessions", { cwd: s.cwd });
       assert.equal(made.status, 200);
-      const after = await (await fetch(new URL("/sessions", url), { headers })).json();
+      const after = await panel.get("/sessions");
       assert.equal(after.sessions.length, 2);
       assert.equal(after.primary, listed.primary, "the continued session is still the default");
     } finally {
-      child.kill();
+      panel.kill();
     }
   } finally {
     mock.close();

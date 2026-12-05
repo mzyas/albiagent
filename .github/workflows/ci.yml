@@ -37,7 +37,7 @@ jobs:
           node -e '
             const { execFileSync } = require("node:child_process");
             const fs = require("node:fs");
-            const exts = /\.(ts|tsx|cts|mjs|js|json|css|md|yml|yaml|html)$/;
+            const exts = /\.(ts|tsx|cts|mjs|js|json|jsonl|css|md|yml|yaml|html|go|mod|sum|gitattributes)$/;
             const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
             const bad = files.filter((f) => exts.test(f) && fs.readFileSync(f).includes("\r\n"));
             if (bad.length > 0) { console.error("CRLF found:", bad.join(", ")); process.exit(1); }
@@ -69,3 +69,53 @@ jobs:
       - name: Verify panel bundle
         run: node -e "const fs = require('node:fs'); if (fs.statSync('packages/panel/dist/index.html').size <= 0) process.exit(1);"
       - run: pnpm test
+
+  go:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows has code of its own (DPAPI, job objects, the console) that only builds and runs there.
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      # The Go tests load the built panel and run the built TS packages; without them some fail and others skip.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime/go.mod
+          cache-dependency-path: runtime/go.sum
+      - name: Check Go formatting
+        if: runner.os == 'Linux'
+        working-directory: runtime
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            printf 'Not gofmt-formatted:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - run: go vet ./...
+        working-directory: runtime
+      # No job runs on macOS; compiling and vetting for it at least keeps its own files building.
+      - name: Vet the macOS build
+        if: runner.os == 'Linux'
+        working-directory: runtime
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+        run: go vet ./...
+      - name: Test with the race detector
+        if: runner.os == 'Linux'
+        working-directory: runtime
+        run: go test -race ./...
+      - name: Test
+        if: runner.os != 'Linux'
+        working-directory: runtime
+        run: go test ./...

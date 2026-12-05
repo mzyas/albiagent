@@ -284,6 +284,24 @@ test("diff and preview refuse paths outside the workspace and do not echo them",
   }
 });
 
+test("diff and preview do not read through a directory link that leads out", needsGit, async () => {
+  const dir = await repo();
+  const outside = await tempDir();
+  try {
+    await writeFile(path.join(outside, "secret.txt"), "TOPSECRET\n");
+    // A junction on Windows, which git reads right through; an ordinary symlink elsewhere.
+    await symlink(outside, path.join(dir, "out"), "junction");
+    const workspace = new Workspace(dir);
+    const refused = (err) => err instanceof WorkspaceError && err.code === "invalid";
+    await assert.rejects(workspace.diff("out/secret.txt"), refused);
+    await assert.rejects(workspace.diff("a.txt", "out/secret.txt"), refused);
+    await assert.rejects(workspace.preview("out/secret.txt"), refused);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
 test("changes and diff never run a program named in the repository's config", needsGit, async () => {
   const dir = await repo();
   const marker = path.join(dir, "..", `ran-${path.basename(dir)}`);

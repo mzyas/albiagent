@@ -20,25 +20,95 @@ export function parseToolArgs(raw: string): unknown {
   }
 }
 
-/** Terminates a spawned subprocess and its descendants without waiting for orphan children. */
+const KILL_GRACE_MS = 200;
+
+/**
+ * Terminates a spawned subprocess and its descendants without waiting for orphan children. On Unix
+ * its process group gets SIGTERM, then SIGKILL for whatever is still in it after a grace period: the
+ * group can outlive the subprocess, and its members can ignore SIGTERM. Spawn the child `detached`.
+ */
 export function killProcessTree(child: ChildProcess): Promise<void> {
   const pid = child.pid;
-  if (pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  if (pid === undefined) return Promise.resolve();
+  const exited = child.exitCode !== null || child.signalCode !== null;
   if (process.platform === "win32") {
+    // taskkill walks the tree from its root, so there is nothing for it to do once that is gone.
+    if (exited) return Promise.resolve();
     return new Promise<void>((resolve) => {
       execFile("taskkill", ["/pid", String(pid), "/t", "/f"], { timeout: 2000, windowsHide: true }, () => resolve());
     });
   }
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // Process may have exited already.
-    }
+  if (!signalGroup(pid, "SIGTERM")) {
+    if (!exited) child.kill("SIGTERM");
+    return Promise.resolve();
   }
-  return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const deadline = Date.now() + KILL_GRACE_MS;
+    const check = () => {
+      if (signalGroup(pid, 0) && Date.now() < deadline) {
+        setTimeout(check, 10);
+        return;
+      }
+      signalGroup(pid, "SIGKILL");
+      resolve();
+    };
+    setTimeout(check, 10);
+  });
+}
+
+/** Signals the process group that `pid` leads; false if there is none to signal. */
+function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 10;
+const BODY_HEADERS = ["content-encoding", "content-language", "content-length", "content-location", "content-type"];
+
+/**
+ * `fetch` that follows redirects only within the origin of the request: model and MCP requests carry
+ * keys in headers, and conversations in bodies, that another host was never meant to see (`fetch`
+ * itself drops only `authorization` and a few others across origins). A refused redirect comes back
+ * as the 3xx response with the reason as its body, so a caller reports it like any HTTP error.
+ */
+export async function sameOriginFetch(input: Parameters<typeof fetch>[0], init: RequestInit = {}): Promise<Response> {
+  let url: URL;
+  let request = init;
+  if (input instanceof Request) {
+    url = new URL(input.url);
+    const body = input.body ? await input.arrayBuffer() : null;
+    request = { method: input.method, headers: input.headers, body, signal: input.signal, ...init };
+  } else {
+    url = new URL(input);
+  }
+  for (let followed = 0; ; followed++) {
+    const response = await fetch(url, { ...request, redirect: "manual" });
+    const location = response.headers.get("location");
+    if (location === null || !REDIRECT_STATUSES.has(response.status)) return response;
+    await response.body?.cancel().catch(() => {});
+    const next = new URL(location, url);
+    const refusal =
+      next.origin !== url.origin
+        ? "refused a redirect to another origin"
+        : followed === MAX_REDIRECTS
+          ? "stopped after too many redirects"
+          : undefined;
+    if (refusal) return new Response(`${refusal}; set the URL to the final address`, { status: response.status });
+    // As `fetch` does: after a 303, and after a 301 or 302 to a POST, what follows is a GET without a body.
+    const method = request.method?.toUpperCase() ?? "GET";
+    const { status } = response;
+    if (status === 303 ? method !== "HEAD" : (status === 301 || status === 302) && method === "POST") {
+      const headers = new Headers(request.headers);
+      for (const name of BODY_HEADERS) headers.delete(name);
+      request = { ...request, method: "GET", body: null, headers };
+    }
+    url = next;
+  }
 }
 
 function abortError(signal: AbortSignal): Error {

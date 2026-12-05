@@ -715,17 +715,22 @@ export class Session {
   async compact(opts: CompactOptions = {}): Promise<CompactResult> {
     this.assertNotDisposed();
     if (this.running) throw new Error("Cannot compact while a turn is running");
-    this.running = true;
-    this.abortCtl = new AbortController();
-    const signal = this.abortCtl.signal;
-    this.emit({ type: "status", state: "running" });
+    const signal = this.startTurn();
+    let compacted = false;
     try {
-      return await this.compactInternal(opts, signal);
+      const result = await this.compactInternal(opts, signal);
+      compacted = true;
+      return result;
     } finally {
-      this.running = false;
-      this.abortCtl = undefined;
-      this.emit({ type: "status", state: "idle", canRetry: this.canRetry });
-      this.wakeIdleWaiters();
+      // Input queued meanwhile saw a running session and is waiting to be taken, so a turn starts for it,
+      // still under this one's "running". After a failure or an abort it stays queued, as after a turn.
+      const waiting = this.steerQueue.length > 0 || this.followUpQueue.length > 0;
+      if (compacted && waiting && !signal.aborted && !this.disposed) {
+        this.abortCtl = new AbortController();
+        void this.runStartedLoop({ kind: "drain" }, this.abortCtl.signal);
+      } else {
+        this.endTurn();
+      }
     }
   }
 
@@ -833,11 +838,29 @@ export class Session {
       this.emit({ type: "error", message: "A turn is already running" });
       return;
     }
+    await this.runStartedLoop(entry, this.startTurn());
+  }
+
+  /** Takes the session for a turn and returns the signal that aborts it. */
+  private startTurn(): AbortSignal {
     this.running = true;
     this.abortCtl = new AbortController();
-    const signal = this.abortCtl.signal;
     this.emit({ type: "status", state: "running" });
+    return this.abortCtl.signal;
+  }
 
+  private endTurn(): void {
+    this.live = null;
+    this.liveTools.clear();
+    for (const resolve of [...this.pending.values()]) resolve(false);
+    this.running = false;
+    this.abortCtl = undefined;
+    this.emit({ type: "status", state: "idle", canRetry: this.canRetry });
+    this.wakeIdleWaiters();
+  }
+
+  /** The loop of a turn that has been started. */
+  private async runStartedLoop(entry: LoopEntry, signal: AbortSignal): Promise<void> {
     try {
       let first = true;
       while (!signal.aborted) {
@@ -858,13 +881,7 @@ export class Session {
       if (signal.aborted) this.emit({ type: "notice", text: "Aborted." });
       else this.emit({ type: "error", message: errorMessage(err) });
     } finally {
-      this.live = null;
-      this.liveTools.clear();
-      for (const resolve of [...this.pending.values()]) resolve(false);
-      this.running = false;
-      this.abortCtl = undefined;
-      this.emit({ type: "status", state: "idle", canRetry: this.canRetry });
-      this.wakeIdleWaiters();
+      this.endTurn();
     }
   }
 
@@ -1493,6 +1510,7 @@ export class Session {
 
   private taskHost(): TaskHost {
     return {
+      prepareProviders: () => this.registry.prepare(),
       spawnSubagent: (req) => this.spawnSubagent(req),
       tasks: () => this.tasks(),
       getTask: (id) => this.getTask(id),

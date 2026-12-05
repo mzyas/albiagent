@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { type HistoryTarget, normalizeHistory, replaysNatively } from "../history.js";
+import { sameOriginFetch } from "../internal.js";
 import type {
   ContentPart,
   Message,
@@ -90,7 +91,7 @@ export class AnthropicProvider implements Provider {
       ...authOpts,
       ...(opts.baseURL ? { baseURL: opts.baseURL } : {}),
       ...(defaultHeaders ? { defaultHeaders } : {}),
-      ...(opts.fetch ? { fetch: opts.fetch } : {}),
+      fetch: opts.fetch ?? sameOriginFetch,
     });
     this.defaultModel = opts.model ?? ANTHROPIC_DEFAULT_MODEL;
     this.compat = opts.compat ? { ...opts.compat } : {};

@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import { type HistoryTarget, normalizeHistory, replaysNatively } from "../history.js";
-import { parseToolArgs, truncatedStreamError } from "../internal.js";
+import { parseToolArgs, sameOriginFetch, truncatedStreamError } from "../internal.js";
 import type {
   ContentPart,
   Message,
@@ -85,7 +85,7 @@ export class OpenAIResponsesProvider implements Provider {
       apiKey: opts.auth === "none" ? NO_AUTH_PLACEHOLDER_KEY : opts.apiKey,
       baseURL: opts.baseURL,
       ...(defaultHeaders ? { defaultHeaders } : {}),
-      ...(opts.fetch ? { fetch: opts.fetch } : {}),
+      fetch: opts.fetch ?? sameOriginFetch,
     });
     this.defaultModel = opts.model ?? OPENAI_RESPONSES_DEFAULT_MODEL;
     this.compat = opts.compat ? { ...opts.compat } : {};

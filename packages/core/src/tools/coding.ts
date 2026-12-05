@@ -7,15 +7,24 @@ import type { CapabilityPack } from "../capability.js";
 import { killProcessTree } from "../internal.js";
 import { type AnyTool, defineTool } from "../tool.js";
 import { applyEdit } from "./edit.js";
+import { followLinks } from "./links.js";
 import { formatSearchResult, runSearch } from "./search.js";
 
-/** Model-supplied paths are untrusted: resolve and reject anything outside the workspace. */
+function isInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/**
+ * Model-supplied paths are untrusted: resolve and reject anything outside the workspace, whether the
+ * path names it outright or reaches it through a link. Returns the path as named, not the link-free one.
+ */
 export function resolveInside(cwd: string, p: string): string {
   const root = path.resolve(cwd);
   const target = path.resolve(root, p);
-  const rel = path.relative(root, target);
-  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-    throw new Error(`path escapes the workspace: ${p}`);
+  if (!isInside(root, target)) throw new Error(`path escapes the workspace: ${p}`);
+  if (!isInside(followLinks(root), followLinks(target))) {
+    throw new Error(`path escapes the workspace through a link: ${p}`);
   }
   return target;
 }
