@@ -44,7 +44,7 @@ type StreamableHttpMcpTransport struct {
 func NewStreamableHttpMcpTransport(cfg McpServerConfig, opts StreamableHttpMcpTransportOptions) *StreamableHttpMcpTransport {
 	client := cfg.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		client = provider.DefaultHTTPClient
 	}
 	secrets := opts.KnownSecrets
 	if secrets == nil {

@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import type { CapabilityPack } from "./capability.js";
-import { errorMessage, isPlainObject, killProcessTree, parseSseData } from "./internal.js";
+import { errorMessage, isPlainObject, killProcessTree, parseSseData, sameOriginFetch } from "./internal.js";
 import { compileToolInputSchema, sanitizeToolJsonSchema } from "./json-schema.js";
 import type { ToolCapability } from "./policy.js";
 import { validateImagePart } from "./providers/media.js";
@@ -578,7 +578,7 @@ export class StreamableHttpMcpTransport implements McpTransport {
     opts: { scopedSecrets?: ScopedSecretResolver; knownSecrets?: Set<string>; maxResponseBytes?: number } = {},
   ) {
     this.config = config;
-    this.fetchFn = config.fetch ?? globalThis.fetch;
+    this.fetchFn = config.fetch ?? sameOriginFetch;
     this.scopedSecrets = opts.scopedSecrets;
     this.knownSecrets = opts.knownSecrets ?? new Set();
     this.defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;

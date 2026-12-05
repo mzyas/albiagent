@@ -41,6 +41,51 @@ export function killProcessTree(child: ChildProcess): Promise<void> {
   return Promise.resolve();
 }
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 10;
+const BODY_HEADERS = ["content-encoding", "content-language", "content-length", "content-location", "content-type"];
+
+/**
+ * `fetch` that follows redirects only within the origin of the request: model and MCP requests carry
+ * keys in headers, and conversations in bodies, that another host was never meant to see (`fetch`
+ * itself drops only `authorization` and a few others across origins). A refused redirect comes back
+ * as the 3xx response with the reason as its body, so a caller reports it like any HTTP error.
+ */
+export async function sameOriginFetch(input: Parameters<typeof fetch>[0], init: RequestInit = {}): Promise<Response> {
+  let url: URL;
+  let request = init;
+  if (input instanceof Request) {
+    url = new URL(input.url);
+    const body = input.body ? await input.arrayBuffer() : null;
+    request = { method: input.method, headers: input.headers, body, signal: input.signal, ...init };
+  } else {
+    url = new URL(input);
+  }
+  for (let followed = 0; ; followed++) {
+    const response = await fetch(url, { ...request, redirect: "manual" });
+    const location = response.headers.get("location");
+    if (location === null || !REDIRECT_STATUSES.has(response.status)) return response;
+    await response.body?.cancel().catch(() => {});
+    const next = new URL(location, url);
+    const refusal =
+      next.origin !== url.origin
+        ? "refused a redirect to another origin"
+        : followed === MAX_REDIRECTS
+          ? "stopped after too many redirects"
+          : undefined;
+    if (refusal) return new Response(`${refusal}; set the URL to the final address`, { status: response.status });
+    // As `fetch` does: after a 303, and after a 301 or 302 to a POST, what follows is a GET without a body.
+    const method = request.method?.toUpperCase() ?? "GET";
+    const { status } = response;
+    if (status === 303 ? method !== "HEAD" : (status === 301 || status === 302) && method === "POST") {
+      const headers = new Headers(request.headers);
+      for (const name of BODY_HEADERS) headers.delete(name);
+      request = { ...request, method: "GET", body: null, headers };
+    }
+    url = next;
+  }
+}
+
 function abortError(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
 }

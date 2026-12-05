@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import { normalizeHistory } from "../history.js";
-import { parseToolArgs } from "../internal.js";
+import { parseToolArgs, sameOriginFetch } from "../internal.js";
 import type {
   ContentPart,
   Message,
@@ -77,7 +77,7 @@ export class OpenAIProvider implements Provider {
       apiKey: opts.auth === "none" ? NO_AUTH_PLACEHOLDER_KEY : opts.apiKey,
       baseURL: opts.baseURL,
       ...(defaultHeaders ? { defaultHeaders } : {}),
-      ...(opts.fetch ? { fetch: opts.fetch } : {}),
+      fetch: opts.fetch ?? sameOriginFetch,
     });
     this.defaultModel = opts.model ?? OPENAI_DEFAULT_MODEL;
     this.compat = opts.compat ? { ...opts.compat } : {};

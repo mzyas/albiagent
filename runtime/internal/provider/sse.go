@@ -150,5 +150,5 @@ func httpClientOrDefault(c *http.Client) *http.Client {
 	if c != nil {
 		return c
 	}
-	return http.DefaultClient
+	return DefaultHTTPClient
 }
