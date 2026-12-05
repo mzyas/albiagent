@@ -190,6 +190,36 @@ test("formatApprovalBanner shows head of multi-line commands and both old/new ed
   assert.ok(editBanner.some((l) => l.includes("(+2 more added)")));
 });
 
+// The renderer cuts what does not fit from the top, which is where the header is.
+test("formatApprovalBanner keeps the header and the answer keys when there is hardly any room", () => {
+  const style = createStyle(false);
+  const req = {
+    type: "approval_request",
+    id: "a3",
+    name: "run_command",
+    input: { command: "one\ntwo\nthree" },
+    risk: "exec",
+    scopeKey: "tool:run_command",
+  };
+  for (const width of [80, 40]) {
+    const full = formatApprovalBanner(req, 1, true, width, style).lines;
+    const keys = full.slice(6); // after the rule, the header, the label and the three command lines
+    assert.equal(keys.length > 1, width === 40, "the narrow width wraps the answer keys");
+    for (let maxRows = keys.length + 1; maxRows <= full.length; maxRows++) {
+      const { lines, complete } = formatApprovalBanner(req, 1, true, width, style, maxRows);
+      const where = `width ${width}, ${maxRows} rows: ${JSON.stringify(lines)}`;
+      assert.ok(lines.length <= maxRows, where);
+      assert.ok(
+        lines.some((l) => l.includes("Approval required")),
+        where,
+      );
+      assert.deepEqual(lines.slice(-keys.length), keys, where);
+      const hint = lines.some((l) => l.includes("Full request printed above"));
+      assert.equal(hint, !complete && maxRows >= keys.length + 2, where);
+    }
+  }
+});
+
 const liveAnswer = (text) => ({ kind: "assistant", reasoning: "", text, live: true });
 
 // Re-rendering the whole answer on every frame made a long one stall the terminal.

@@ -327,7 +327,13 @@ export function createSubagentTools(): AnyTool[] {
     }),
     async run(input, ctx) {
       if (!ctx.tasks) throw new Error("Subagent scheduler is not available in this session.");
-      if (input.provider) await ctx.tasks.prepareProviders?.();
+      // A background task outlives the turn, so an aborted turn must not start one. Preparing the
+      // providers can take a while (the OS credential store may ask the user), so look again after it.
+      ctx.signal?.throwIfAborted();
+      if (input.provider) {
+        await ctx.tasks.prepareProviders?.();
+        ctx.signal?.throwIfAborted();
+      }
       const task = ctx.tasks.spawnSubagent({
         label: input.label,
         prompt: input.prompt,

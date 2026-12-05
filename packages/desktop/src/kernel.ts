@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { builtinTools, type ProviderRegistry, type Risk } from "@albiagent/core";
+import { builtinTools, isFetchBlockedPort, type ProviderRegistry, type Risk } from "@albiagent/core";
 import {
   defaultArtifactsDir,
   defaultMcpConfigFile,
@@ -94,7 +94,7 @@ export interface KernelOptions {
   /** The workspace of the first session. */
   cwd: string;
   provider?: string;
-  /** The port to try first. If it is taken, any free one is used. */
+  /** The port to try first. If it is taken, or one the window can't open, any free one is used. */
   port?: number;
   /** Where the built panel is; the sibling `@albiagent/panel` package's `dist/` by default. */
   publicDir?: URL;
@@ -141,13 +141,16 @@ export async function startKernel(stores: Stores, opts: KernelOptions): Promise<
   try {
     await manager.create({ cwd: opts.cwd });
     const serve = (port: number | undefined) => startPanelServer(manager, { port, publicDir: opts.publicDir, secrets });
+    // The window can't open a port browsers refuse. A run may still have saved one, and trying it again
+    // would leave the window empty every time.
+    const last = opts.port !== undefined && isFetchBlockedPort(opts.port) ? undefined : opts.port;
     let panel: Awaited<ReturnType<typeof startPanelServer>>;
     try {
-      panel = await serve(opts.port);
+      panel = await serve(last);
     } catch (err) {
       // The port of the last run is taken by something else: any free one will do (the page's saved
       // preferences are lost this once, which is better than not starting).
-      if (opts.port === undefined || (err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
+      if (last === undefined || (err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
       panel = await serve(0);
     }
     return {

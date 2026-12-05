@@ -7,6 +7,7 @@ import {
   createMcpPack,
   createMemorySecretResolver,
   jsonSchemaToZod,
+  listenOnFetchablePort,
   MCP_PROTOCOL_VERSION,
   ProviderRegistry,
   parseMcpConfig,
@@ -319,7 +320,7 @@ test("Streamable HTTP MCP server handles JSON + SSE, MCP-Session-Id, secretHeade
     }
   });
 
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await listenOnFetchablePort(server, "127.0.0.1");
   const addr = server.address();
   const url = `http://127.0.0.1:${addr.port}/mcp`;
 
@@ -382,7 +383,7 @@ test("Streamable HTTP MCP enforces timeout and AbortSignal while streaming SSE r
     res.write(": keep-alive\n\n");
   });
 
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await listenOnFetchablePort(server, "127.0.0.1");
   const addr = server.address();
   const url = `http://127.0.0.1:${addr.port}/mcp`;
   const transport = new StreamableHttpMcpTransport({ id: "sse-hang", transport: "http", url });

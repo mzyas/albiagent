@@ -246,7 +246,7 @@ export interface ApprovalBanner {
 
 /**
  * The box shown while a request waits for an answer. It never takes more than `maxRows` rows (as long
- * as the header, the hint and the answer keys fit in them), so the renderer cannot cut those off.
+ * as the header and the answer keys fit in them), so the renderer cannot cut those off.
  */
 export function formatApprovalBanner(
   req: ApprovalRequest,
@@ -294,8 +294,9 @@ export function formatApprovalBanner(
   if (complete && fixed + detail.length <= maxRows) return { lines: [...top, ...detail, ...keys], complete };
   const hint = truncateWidth(style.gold("  ↑ Full request printed above"), maxW);
   const lines = [...top, ...detail.slice(0, Math.max(0, maxRows - fixed - 1)), hint, ...keys];
-  // On a very small screen the decorative rule goes first.
+  // On a very small screen the decorative rule goes first, then the hint (no detail is left by then).
   if (lines.length > maxRows) lines.shift();
+  if (lines.length > maxRows) lines.splice(1, 1);
   return { lines, complete: false };
 }
 

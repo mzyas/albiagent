@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Session } from "@albiagent/core";
+import { listenOnFetchablePort, type Session } from "@albiagent/core";
 import { type SecretManager, VaultError, type VaultErrorCode } from "@albiagent/vault";
 import { type ManagedSession, ManagerError, type ManagerErrorCode, SessionManager } from "./manager.js";
 import { Workspace, WorkspaceError } from "./workspace.js";
@@ -22,7 +22,7 @@ export type * from "./protocol.js";
 export { Workspace, WorkspaceError, type WorkspaceErrorCode } from "./workspace.js";
 
 export interface PanelServerOptions {
-  /** 0 (default) picks a free port. */
+  /** 0 (default) picks a free port that fetch and browsers will open; any other number is used as it is. */
   port?: number;
   /** Directory holding the built index.html. Defaults to the sibling @albiagent/panel package's `dist/`. */
   publicDir?: URL;
@@ -500,9 +500,11 @@ export async function startPanelServer(
     offRemoved();
   };
   try {
+    const wanted = opts.port ?? 0;
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(opts.port ?? 0, "127.0.0.1", () => resolve());
+      if (wanted === 0) listenOnFetchablePort(server, "127.0.0.1").then(() => resolve(), reject);
+      else server.listen(wanted, "127.0.0.1", () => resolve());
     });
   } catch (err) {
     // A port that is taken must not leave this server's listeners on the manager: the caller may retry.

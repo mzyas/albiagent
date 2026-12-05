@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   AnthropicProvider,
   GoogleProvider,
+  listenOnFetchablePort,
   OpenAIProvider,
   OpenAIResponsesProvider,
   StreamableHttpMcpTransport,
@@ -20,7 +21,7 @@ async function serve(handler) {
     });
     req.on("end", () => handler(req, res, body));
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await listenOnFetchablePort(server, "127.0.0.1");
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     close: () => {

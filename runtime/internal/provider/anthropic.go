@@ -224,11 +224,14 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	}
 
 	var blocks []*accBlock
-	ensureBlock := func(idx int) *accBlock {
+	ensureBlock := func(idx int) (*accBlock, error) {
+		if err := checkStreamIndex("Anthropic", idx); err != nil {
+			return nil, err
+		}
 		for len(blocks) <= idx {
 			blocks = append(blocks, &accBlock{})
 		}
-		return blocks[idx]
+		return blocks[idx], nil
 	}
 
 	var stopReason string
@@ -293,7 +296,10 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 			}
 
 		case "content_block_start":
-			blk := ensureBlock(env.Index)
+			blk, err := ensureBlock(env.Index)
+			if err != nil {
+				return err
+			}
 			blk.rawStart = env.ContentBlock
 			var startMeta struct {
 				Type     string `json:"type"`
@@ -315,7 +321,10 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 			}
 
 		case "content_block_delta":
-			blk := ensureBlock(env.Index)
+			blk, err := ensureBlock(env.Index)
+			if err != nil {
+				return err
+			}
 			switch env.Delta.Type {
 			case "text_delta":
 				if env.Delta.Text != "" {

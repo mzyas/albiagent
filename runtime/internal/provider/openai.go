@@ -232,6 +232,9 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 			onEvent(types.StreamEvent{Type: types.StreamReasoningDelta, Text: ch.Delta.ReasoningContent})
 		}
 		for _, tc := range ch.Delta.ToolCalls {
+			if err := checkStreamIndex("Chat Completions", tc.Index); err != nil {
+				return err
+			}
 			for len(calls) <= tc.Index {
 				calls = append(calls, accCall{})
 			}

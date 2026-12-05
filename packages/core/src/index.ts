@@ -7,6 +7,7 @@ export * from "./instructions.js";
 export * from "./json-schema.js";
 export * from "./mcp.js";
 export * from "./policy.js";
+export * from "./ports.js";
 export * from "./providers/index.js";
 export * from "./replay.js";
 export * from "./secrets.js";

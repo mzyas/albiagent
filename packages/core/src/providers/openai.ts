@@ -23,6 +23,8 @@ export const OPENAI_DEFAULT_MODEL = "gpt-5";
 export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
 /** Chat Completions rejects tool_call ids longer than 40 characters. */
 const MAX_TOOL_ID = 40;
+/** The highest index a stream may give a tool call. The Go runtime has the same limit. */
+const MAX_STREAM_INDEX = 10_000;
 const NO_AUTH_PLACEHOLDER_KEY = "albiagent-none";
 
 /** Compatibility toggles for OpenAI Chat Completions endpoints. */
@@ -121,6 +123,10 @@ export class OpenAIProvider implements Provider {
       const reasoning = (delta as { reasoning_content?: string }).reasoning_content;
       if (reasoning) onEvent({ type: "reasoning_delta", text: reasoning });
       for (const tc of delta.tool_calls ?? []) {
+        // A negative index would leave the call out of `calls` without a word.
+        if (tc.index < 0 || tc.index > MAX_STREAM_INDEX) {
+          throw new Error(`Chat Completions stream sent out of range index ${tc.index}.`);
+        }
         let slot = calls[tc.index];
         if (!slot) {
           slot = { id: "", name: "", args: "" };

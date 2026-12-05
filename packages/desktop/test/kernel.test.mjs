@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { listenOnFetchablePort } from "@albiagent/core";
 import { MemoryKeyProtector } from "@albiagent/vault";
 import { openStores, recentUse, startKernel } from "../dist/kernel.js";
 
@@ -102,8 +103,7 @@ test("the port of the last run is used again, or any free one if it is taken", a
   try {
     // A port that was free a moment ago comes back as it was.
     const probe = net.createServer();
-    await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const wanted = probe.address().port;
+    const wanted = await listenOnFetchablePort(probe, "127.0.0.1");
     await new Promise((resolve) => probe.close(resolve));
     const first = await t.start({ port: wanted });
     assert.equal(Number(new URL(first.url).port), wanted);
@@ -116,6 +116,33 @@ test("the port of the last run is used again, or any free one if it is taken", a
     assert.equal((await call(second, "/sessions")).status, 200);
   } finally {
     await new Promise((resolve) => blocker.close(resolve));
+    await t.cleanup();
+  }
+});
+
+/** One of the ports fetch and browsers refuse that nothing on this machine holds. */
+async function freeRefusedPort() {
+  for (const port of [6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]) {
+    const probe = net.createServer();
+    const free = await new Promise((resolve) => {
+      probe.once("error", () => resolve(false));
+      probe.listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (!free) continue;
+    await new Promise((resolve) => probe.close(resolve));
+    return port;
+  }
+  throw new Error("every refused port tried is taken");
+}
+
+test("a saved port that browsers refuse is not used again", async () => {
+  const t = await setup();
+  try {
+    const refused = await freeRefusedPort();
+    const kernel = await t.start({ port: refused });
+    assert.notEqual(Number(new URL(kernel.url).port), refused);
+    assert.equal((await call(kernel, "/sessions")).status, 200);
+  } finally {
     await t.cleanup();
   }
 });

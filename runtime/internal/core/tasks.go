@@ -531,9 +531,13 @@ func CreateSubagentTools() []*Tool {
 			"required":             []string{"label", "prompt"},
 			"additionalProperties": false,
 		},
-		Run: func(_ context.Context, input map[string]any, tctx ToolContext) (types.ToolOutput, error) {
+		Run: func(ctx context.Context, input map[string]any, tctx ToolContext) (types.ToolOutput, error) {
 			if tctx.Tasks == nil {
 				return types.ToolOutput{}, errors.New("Subagent scheduler is not available in this session.")
+			}
+			// A background task outlives the turn, so an aborted turn must not start one.
+			if err := ctx.Err(); err != nil {
+				return types.ToolOutput{}, err
 			}
 			deliver := types.TaskDeliveryMode(InputString(input, "deliver"))
 			effectiveDeliver := deliver
