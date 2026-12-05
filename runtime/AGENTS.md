@@ -31,6 +31,7 @@
 
 - **事件流不跳事件**：SSE 客户端跟不上时，`internal/server` 超过 `maxSSEBacklogBytes` 就断开连接，让它重连后从新快照开始；绝不能丢掉中间事件后继续发。
 - **断流不算完成**：适配器没见到协议的结束标记（见 `internal/provider` 里 `truncatedStreamError` 的各处调用）就返回错误，干净的 EOF 不代表回答完整。
+- **队列判空与释放会话在同一把锁里**：否则回合收尾时 `Steer` / `FollowUp` 排进来的输入会滞留在空闲会话里。
 
 ## 性能约定
 

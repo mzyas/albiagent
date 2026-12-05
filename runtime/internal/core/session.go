@@ -1251,49 +1251,30 @@ func (s *Session) runLoop(ctx context.Context, entry loopEntry) {
 func (s *Session) runLoopStarted(turnCtx context.Context, cancel context.CancelFunc, entry loopEntry) {
 	s.emit(KernelEvent{Type: EventStatus, State: "running"})
 
+	// Set once the session has been released because both queues ran empty.
+	var ended *turnEnd
 	defer func() {
+		if ended == nil {
+			// Aborted, failed or panicking: whatever is still queued stays queued.
+			cancel()
+			s.mu.Lock()
+			ended = s.endTurnLocked()
+			s.mu.Unlock()
+		}
+		s.announceTurnEnd(ended)
 		cancel()
-		s.mu.Lock()
-		s.live = nil
-		s.liveTools = make(map[string]types.LiveToolState)
-		s.liveToolOrder = nil
-		pendingChans := make([]chan ApprovalResponse, 0, len(s.pending))
-		for _, ch := range s.pending {
-			pendingChans = append(pendingChans, ch)
-		}
-		s.running = false
-		s.turnCancel = nil
-		ch := s.idleCh
-		canRetry := s.canRetryLocked()
-		s.mu.Unlock()
-
-		for _, pch := range pendingChans {
-			select {
-			case pch <- ApprovalResponse{Allow: false}:
-			default:
-			}
-		}
-		s.emit(KernelEvent{Type: EventStatus, State: "idle", CanRetry: &canRetry})
-		if ch != nil {
-			close(ch)
-		}
 	}()
 
 	first := true
 	for turnCtx.Err() == nil {
-		if first {
-			first = false
-			switch entry.kind {
-			case "send":
-				s.commitUserText(entry.text)
-			case "drain":
-				if !s.dequeueNextUserTurn() {
-					return
-				}
+		if first && entry.kind == "send" {
+			s.commitUserText(entry.text)
+		} else if !first || entry.kind == "drain" {
+			if ended = s.dequeueNextUserTurn(); ended != nil {
+				return
 			}
-		} else if !s.dequeueNextUserTurn() {
-			return
 		}
+		first = false
 
 		if err := s.runSteps(turnCtx); err != nil {
 			if turnCtx.Err() != nil {
@@ -1303,6 +1284,41 @@ func (s *Session) runLoopStarted(turnCtx context.Context, cancel context.CancelF
 			}
 			return
 		}
+	}
+}
+
+// turnEnd is what remains to be announced after a turn has released the session.
+type turnEnd struct {
+	pending  []chan ApprovalResponse
+	idle     chan struct{}
+	canRetry bool
+}
+
+func (s *Session) endTurnLocked() *turnEnd {
+	s.live = nil
+	s.liveTools = make(map[string]types.LiveToolState)
+	s.liveToolOrder = nil
+	end := &turnEnd{pending: make([]chan ApprovalResponse, 0, len(s.pending))}
+	for _, ch := range s.pending {
+		end.pending = append(end.pending, ch)
+	}
+	s.running = false
+	s.turnCancel = nil
+	end.idle = s.idleCh
+	end.canRetry = s.canRetryLocked()
+	return end
+}
+
+func (s *Session) announceTurnEnd(end *turnEnd) {
+	for _, ch := range end.pending {
+		select {
+		case ch <- ApprovalResponse{Allow: false}:
+		default:
+		}
+	}
+	s.emit(KernelEvent{Type: EventStatus, State: "idle", CanRetry: &end.canRetry})
+	if end.idle != nil {
+		close(end.idle)
 	}
 }
 
@@ -2187,27 +2203,27 @@ func (s *Session) drainSteerQueue() {
 	}
 }
 
-func (s *Session) dequeueNextUserTurn() bool {
+// dequeueNextUserTurn commits the next queued input and returns nil. With nothing queued it ends the
+// turn under the same lock: releasing the session any later would let Steer or FollowUp see a running
+// turn and leave their input behind a loop that has already decided to stop.
+func (s *Session) dequeueNextUserTurn() *turnEnd {
 	s.mu.Lock()
 	var next types.QueuedInput
-	found := false
-	if len(s.steerQueue) > 0 {
-		next = s.steerQueue[0]
-		s.steerQueue = s.steerQueue[1:]
-		found = true
-	} else if len(s.followUpQueue) > 0 {
-		next = s.followUpQueue[0]
-		s.followUpQueue = s.followUpQueue[1:]
-		found = true
+	switch {
+	case len(s.steerQueue) > 0:
+		next, s.steerQueue = s.steerQueue[0], s.steerQueue[1:]
+	case len(s.followUpQueue) > 0:
+		next, s.followUpQueue = s.followUpQueue[0], s.followUpQueue[1:]
+	default:
+		end := s.endTurnLocked()
+		s.mu.Unlock()
+		return end
 	}
 	q := s.queuesLocked()
 	s.mu.Unlock()
-	if !found {
-		return false
-	}
 	s.emit(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp})
 	s.commitUserText(next.Text)
-	return true
+	return nil
 }
 
 func (s *Session) commitUserText(text string) {
