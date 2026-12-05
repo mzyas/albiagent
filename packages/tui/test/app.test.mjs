@@ -382,3 +382,95 @@ test("runTui handles steer, followUp, completion Esc, /new guard, Esc abort, /re
     await h.dispose();
   }
 });
+
+// What the terminal shows after everything written to it, scrollback included: replays the cursor
+// movement and erase sequences the renderer uses and ignores the rest (colour, modes).
+function screenOf(output) {
+  const lines = [""];
+  let row = 0;
+  let col = 0;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: this reads terminal escape sequences
+  for (const [token, params, command] of output.matchAll(/\x1b\[[?>=<]?([0-9;]*)([a-zA-Z~])|\r|\n|[^\x1b\r\n]+/g)) {
+    const count = Number(params) || 1;
+    if (command === "A") row = Math.max(0, row - count);
+    else if (command === "B") row += count;
+    else if (command === "C") col += count;
+    else if (command === "K") lines[row] = lines[row].slice(0, col);
+    else if (command === "J") {
+      lines.length = row + 1;
+      lines[row] = lines[row].slice(0, col);
+    } else if (command) continue;
+    else if (token === "\r") col = 0;
+    else if (token === "\n") {
+      row++;
+      col = 0;
+    } else {
+      lines[row] = lines[row].slice(0, col).padEnd(col) + token + lines[row].slice(col + token.length);
+      col += token.length;
+    }
+    while (lines.length <= row) lines.push("");
+  }
+  return lines.join("\n");
+}
+
+test("messages of the TUI's own leave a streaming answer whole and print it once", async () => {
+  const gates = [];
+  const gate = () => new Promise((resolve) => gates.push(resolve));
+  const pausing = {
+    id: "scripted",
+    defaultModel: "m1",
+    async runTurn(_req, onEvent) {
+      onEvent({ type: "text_delta", text: "The answer " });
+      await gate();
+      onEvent({ type: "text_delta", text: "is forty-two." });
+      await gate();
+      return {
+        message: { role: "assistant", content: [{ type: "text", text: "The answer is forty-two." }] },
+        stopReason: "end_turn",
+        usage: { inputTokens: 1, outputTokens: 1 },
+      };
+    },
+  };
+  const h = await setupHarness([], { scripted: pausing });
+
+  try {
+    let controller;
+    const done = runTui({
+      manager: h.manager,
+      secrets: h.secrets,
+      initialSessionId: h.managed.id,
+      terminal: h.terminal,
+      onReady: (c) => {
+        controller = c;
+      },
+    });
+    await waitFor(() => controller !== undefined, "controller ready");
+    const screen = () => screenOf(h.terminal.output());
+
+    h.terminal.emitData("go\r");
+    await waitFor(() => screen().includes("The answer"), "first part of the answer");
+    h.terminal.emitData("/help\r");
+    await waitFor(() => screen().includes("Slash commands"), "/help output");
+    gates.shift()();
+    await waitFor(() => screen().includes("is forty-two."), "second part of the answer");
+
+    // A host notice (a failed save, say) and a rejected command, with nothing more to stream after them.
+    controller.pushNotice("disk is full");
+    h.terminal.emitData("/model nowhere m1\r");
+    await waitFor(() => screen().includes("Unknown provider"), "/model error");
+    gates.shift()();
+    await waitFor(() => h.managed.session.status === "idle", "turn finished");
+
+    const shown = screen();
+    assert.equal(shown.split("is forty-two.").length - 1, 1, `the answer is printed once:\n${shown}`);
+    assert.ok(shown.includes("The answer is forty-two."), `and in one piece:\n${shown}`);
+    for (const message of ["Slash commands", "disk is full", "Unknown provider"]) {
+      assert.ok(shown.indexOf(message) < shown.indexOf("The answer"), `"${message}" goes above the answer:\n${shown}`);
+    }
+
+    h.terminal.emitData("/exit\r");
+    await done;
+  } finally {
+    await h.dispose();
+  }
+});

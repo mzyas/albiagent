@@ -112,6 +112,17 @@ function upsertTask(s: TuiChatState, task: BackgroundTaskState): void {
   else s.tasks.push(copy);
 }
 
+/**
+ * Adds one of the TUI's own messages: command output, a rejected command, a notice from the host.
+ * Unlike the kernel's `notice` and `error` events, which `applyEvent` takes as the end of the
+ * answer, these can arrive while it is still streaming, so they go above it and leave it open.
+ */
+export function addLocalMessage(s: TuiChatState, kind: "notice" | "error", text: string): void {
+  const last = lastItem(s);
+  const at = last?.kind === "assistant" && last.live ? s.items.length - 1 : s.items.length;
+  s.items.splice(at, 0, { kind, text });
+}
+
 export type TuiInputEvent = KernelEvent | ({ type: "snapshot" } & Snapshot);
 
 export function applyEvent(s: TuiChatState, ev: TuiInputEvent): void {

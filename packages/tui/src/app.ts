@@ -19,7 +19,14 @@ import {
 } from "./format.js";
 import { type KeyEvent, KeyParser } from "./keys.js";
 import { liveRegionRows, RenderScheduler, ScreenRenderer } from "./renderer.js";
-import { type ApprovalRequest, applyEvent, createChatState, drainCommittedItems, type TuiChatState } from "./state.js";
+import {
+  type ApprovalRequest,
+  addLocalMessage,
+  applyEvent,
+  createChatState,
+  drainCommittedItems,
+  type TuiChatState,
+} from "./state.js";
 import { createStyle, NodeTerminalIO, type Style, type TerminalIO, TerminalSession } from "./terminal.js";
 import { sanitizeInlineText, visibleWidth } from "./text.js";
 
@@ -100,11 +107,11 @@ export class TuiApp {
 
       this.attachSession(initial, false);
       for (const note of this.opts.initialNotices ?? []) {
-        applyEvent(this.state, { type: "notice", text: note });
+        addLocalMessage(this.state, "notice", note);
       }
       const vaultAlert = formatVaultAttention(this.opts.secrets.status(), this.state.provider);
       if (vaultAlert) {
-        applyEvent(this.state, { type: "notice", text: vaultAlert });
+        addLocalMessage(this.state, "notice", vaultAlert);
       }
 
       this.scheduler.flushNow();
@@ -126,7 +133,7 @@ export class TuiApp {
 
   pushNotice(text: string): void {
     if (this.closed) return;
-    applyEvent(this.state, { type: "notice", text });
+    addLocalMessage(this.state, "notice", text);
     this.scheduler.flushNow();
   }
 
@@ -545,21 +552,18 @@ export class TuiApp {
         this.close();
         return;
       case "help":
-        applyEvent(this.state, { type: "notice", text: formatHelpText() });
+        addLocalMessage(this.state, "notice", formatHelpText());
         return;
       case "context":
-        applyEvent(this.state, {
-          type: "notice",
-          text: formatContextSummary(this.state, this.opts.secrets.status()),
-        });
+        addLocalMessage(this.state, "notice", formatContextSummary(this.state, this.opts.secrets.status()));
         return;
       case "retry":
         if (this.state.status === "running") {
-          applyEvent(this.state, { type: "notice", text: "A turn is currently running." });
+          addLocalMessage(this.state, "notice", "A turn is currently running.");
           return;
         }
         if (!this.state.canRetry) {
-          applyEvent(this.state, { type: "notice", text: "Nothing to retry." });
+          addLocalMessage(this.state, "notice", "Nothing to retry.");
           return;
         }
         void session.retry().catch((err) => {
@@ -568,14 +572,14 @@ export class TuiApp {
         return;
       case "clear":
         if (this.state.status === "running") {
-          applyEvent(this.state, { type: "notice", text: "Wait for the running turn to finish before /clear." });
+          addLocalMessage(this.state, "notice", "Wait for the running turn to finish before /clear.");
           return;
         }
         session.clear();
         return;
       case "compact":
         if (this.state.status === "running") {
-          applyEvent(this.state, { type: "notice", text: "Wait for the running turn to finish before /compact." });
+          addLocalMessage(this.state, "notice", "Wait for the running turn to finish before /compact.");
           return;
         }
         void session
@@ -592,7 +596,7 @@ export class TuiApp {
       case "model": {
         const req = resolveModelArgs(args, this.state.providers, this.state.provider);
         if ("error" in req) {
-          applyEvent(this.state, { type: "error", message: req.error });
+          addLocalMessage(this.state, "error", req.error);
           return;
         }
         if (req.show) {
@@ -604,35 +608,33 @@ export class TuiApp {
           const models = status.providers[this.state.provider]?.models.map((m) => m.id) ?? [];
           if (models.length > 0) lines.push(`Suggested models (${this.state.provider}): ${models.join(", ")}`);
           lines.push("Usage: /model [provider] [model]");
-          applyEvent(this.state, { type: "notice", text: lines.join("\n") });
+          addLocalMessage(this.state, "notice", lines.join("\n"));
           return;
         }
         if (this.state.status === "running") {
-          applyEvent(this.state, {
-            type: "notice",
-            text: "Wait for the running turn to finish before switching models.",
-          });
+          addLocalMessage(this.state, "notice", "Wait for the running turn to finish before switching models.");
           return;
         }
         try {
           session.switchProvider(req.provider, req.model);
           const vaultAlert = formatVaultAttention(this.opts.secrets.status(), session.providerId);
-          if (vaultAlert) applyEvent(this.state, { type: "notice", text: vaultAlert });
+          if (vaultAlert) addLocalMessage(this.state, "notice", vaultAlert);
         } catch (err) {
-          applyEvent(this.state, { type: "error", message: err instanceof Error ? err.message : String(err) });
+          addLocalMessage(this.state, "error", err instanceof Error ? err.message : String(err));
         }
         return;
       }
       case "new":
         if (this.state.status === "running") {
-          applyEvent(this.state, {
-            type: "notice",
-            text: "Wait for the running turn to finish (or press Esc to abort) before /new.",
-          });
+          addLocalMessage(
+            this.state,
+            "notice",
+            "Wait for the running turn to finish (or press Esc to abort) before /new.",
+          );
           return;
         }
         if (!this.opts.manager.canCreate) {
-          applyEvent(this.state, { type: "notice", text: "Creating new sessions is disabled in single-session mode." });
+          addLocalMessage(this.state, "notice", "Creating new sessions is disabled in single-session mode.");
           return;
         }
         void this.opts.manager

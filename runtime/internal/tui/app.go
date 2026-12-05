@@ -216,10 +216,10 @@ func (a *TuiApp) Run(ctx context.Context) error {
 
 	a.attachSession(initial, false)
 	for _, note := range a.opts.InitialNotices {
-		ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: note})
+		AddLocalMessage(a.state, ItemNotice, note)
 	}
 	if vaultAlert := FormatVaultAttention(a.opts.Secrets.Status(), a.state.Provider); vaultAlert != "" {
-		ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: vaultAlert})
+		AddLocalMessage(a.state, ItemNotice, vaultAlert)
 	}
 
 	a.flushRender()
@@ -281,7 +281,7 @@ func (a *TuiApp) processBatch(msgs []uiMsg) (flushNow, schedule bool) {
 			a.closed = true
 			return false, false
 		case msgNotice:
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: m.text})
+			AddLocalMessage(a.state, ItemNotice, m.text)
 			flushNow = true
 		case msgResize:
 			flushNow = true
@@ -337,21 +337,21 @@ func (a *TuiApp) processBatch(msgs []uiMsg) (flushNow, schedule bool) {
 			schedule = true
 		case msgSessionCreated:
 			if m.err != nil {
-				ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: m.err.Error()})
+				AddLocalMessage(a.state, ItemNotice, m.err.Error())
 			} else if m.created != nil {
 				a.attachSession(m.created, true)
 			}
 			flushNow = true
 		case msgCompactResult:
 			if m.err != nil {
-				ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: m.err.Error()})
+				AddLocalMessage(a.state, ItemNotice, m.err.Error())
 				flushNow = true
 			} else if !m.compactRes.Compacted {
 				msg := m.compactRes.Summary
 				if msg == "" {
 					msg = "Nothing to compact."
 				}
-				ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: msg})
+				AddLocalMessage(a.state, ItemNotice, msg)
 				flushNow = true
 			}
 		case msgInput:
@@ -634,7 +634,7 @@ func (a *TuiApp) handleInput(ev KeyEvent) (needFlush bool) {
 					a.composer.Clear()
 					a.completion = nil
 					if _, err := a.active.Session.FollowUp(text); err != nil {
-						ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: err.Error()})
+						AddLocalMessage(a.state, ItemNotice, err.Error())
 					}
 					return true
 				}
@@ -795,7 +795,7 @@ func (a *TuiApp) submitComposer() {
 
 	if a.state.Status == "running" {
 		if _, err := a.active.Session.Steer(trimmed); err != nil {
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: err.Error()})
+			AddLocalMessage(a.state, ItemNotice, err.Error())
 		}
 		return
 	}
@@ -814,20 +814,17 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 	case "exit":
 		a.closed = true
 	case "help":
-		ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: FormatHelpText()})
+		AddLocalMessage(a.state, ItemNotice, FormatHelpText())
 	case "context":
 		status := a.opts.Secrets.Status()
-		ApplyEvent(a.state, core.KernelEvent{
-			Type: core.EventNotice,
-			Text: FormatContextSummary(a.state, &status),
-		})
+		AddLocalMessage(a.state, ItemNotice, FormatContextSummary(a.state, &status))
 	case "retry":
 		if a.state.Status == "running" {
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: "A turn is currently running."})
+			AddLocalMessage(a.state, ItemNotice, "A turn is currently running.")
 			return
 		}
 		if !a.state.CanRetry {
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: "Nothing to retry."})
+			AddLocalMessage(a.state, ItemNotice, "Nothing to retry.")
 			return
 		}
 		go func() {
@@ -837,15 +834,15 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 		}()
 	case "clear":
 		if a.state.Status == "running" {
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: "Wait for the running turn to finish before /clear."})
+			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /clear.")
 			return
 		}
 		if err := sess.Clear(); err != nil {
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: err.Error()})
+			AddLocalMessage(a.state, ItemNotice, err.Error())
 		}
 	case "compact":
 		if a.state.Status == "running" {
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: "Wait for the running turn to finish before /compact."})
+			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /compact.")
 			return
 		}
 		opts := core.CompactOptions{Instructions: cmd.RawArgs}
@@ -856,7 +853,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 	case "model":
 		req := ResolveModelArgs(cmd.Args, a.state.Providers, a.state.Provider)
 		if req.Error != "" {
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventError, Message: req.Error})
+			AddLocalMessage(a.state, ItemError, req.Error)
 			return
 		}
 		if req.Show {
@@ -873,14 +870,11 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 				lines = append(lines, fmt.Sprintf("Suggested models (%s): %s", a.state.Provider, strings.Join(ids, ", ")))
 			}
 			lines = append(lines, "Usage: /model [provider] [model]")
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventNotice, Text: strings.Join(lines, "\n")})
+			AddLocalMessage(a.state, ItemNotice, strings.Join(lines, "\n"))
 			return
 		}
 		if a.state.Status == "running" {
-			ApplyEvent(a.state, core.KernelEvent{
-				Type: core.EventNotice,
-				Text: "Wait for the running turn to finish before switching models.",
-			})
+			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before switching models.")
 			return
 		}
 		var err error
@@ -890,7 +884,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			err = sess.SwitchProvider(req.Provider)
 		}
 		if err != nil {
-			ApplyEvent(a.state, core.KernelEvent{Type: core.EventError, Message: err.Error()})
+			AddLocalMessage(a.state, ItemError, err.Error())
 			return
 		}
 		if vaultAlert := FormatVaultAttention(a.opts.Secrets.Status(), sess.ProviderID()); vaultAlert != "" {
@@ -898,17 +892,11 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 		}
 	case "new":
 		if a.state.Status == "running" {
-			ApplyEvent(a.state, core.KernelEvent{
-				Type: core.EventNotice,
-				Text: "Wait for the running turn to finish (or press Esc to abort) before /new.",
-			})
+			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish (or press Esc to abort) before /new.")
 			return
 		}
 		if !a.opts.Manager.CanCreate() {
-			ApplyEvent(a.state, core.KernelEvent{
-				Type: core.EventNotice,
-				Text: "Creating new sessions is disabled in single-session mode.",
-			})
+			AddLocalMessage(a.state, ItemNotice, "Creating new sessions is disabled in single-session mode.")
 			return
 		}
 		cwd := sess.Cwd()

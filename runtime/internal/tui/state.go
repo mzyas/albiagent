@@ -429,6 +429,17 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 	}
 }
 
+// AddLocalMessage adds one of the TUI's own messages: command output, a rejected command, a notice
+// from the host. Unlike the kernel's notice and error events, which ApplyEvent takes as the end of
+// the answer, these can arrive while it is still streaming, so they go above it and leave it open.
+func AddLocalMessage(s *TuiChatState, kind ChatItemKind, text string) {
+	at := len(s.Items)
+	if last := lastChatItem(s); last != nil && last.Kind == ItemAssistant && last.Live {
+		at--
+	}
+	s.Items = slices.Insert(s.Items, at, &ChatItem{Kind: kind, Text: text})
+}
+
 // DrainCommittedItems extracts finalized items safe to emit once into terminal scrollback.
 func DrainCommittedItems(s *TuiChatState) DrainedCommit {
 	resetBanner := s.ResetPending

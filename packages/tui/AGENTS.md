@@ -23,6 +23,7 @@
 - **终端控制序列注入防护**：模型输出、推理文本、工具入参/输出、文件名、路径与错误信息一律不可信；渲染前必须先经 `sanitizeTerminalText` 剥离 OSC（含 OSC 52）、DCS/APC/PM/SOS、CSI 及控制字符，只允许本包自己生成的安全 SGR 样式。
 - **物理行宽与动态区高度硬约束**：每条传给 `ScreenRenderer` 的物理行都必须满足 `visibleWidth(line) <= columns`（禁止终端自动软折行错乱光标上移计数）；底部动态区高度严格限制在 `<= Math.max(4, rows - 1)`，避免 CSI 光标上移越出可视区顶部。
 - **审批内容必须看得全**：审批框只能占动态区里剩下的行数（`app.ts` 用 `liveRegionRows` 扣掉下方区域后传给 `formatApprovalBanner`）；请求有任何部分放不进框里时，先用 `formatApprovalRequest` 把完整请求写进 scrollback（每个请求一次），框里始终保留标题、提示和按键。Go 版 `runtime/internal/tui` 同样。
+- **自己的消息不打断回答**：斜杠命令的输出、拒绝提示和宿主的 `pushNotice` 走 `addLocalMessage`（插在正在生成的回答上面），不能当成内核的 `notice` / `error` 事件喂给 `applyEvent`：那两个事件表示回答到此为止，生成中收到会把回答拆开，结束时再整段打印一遍。Go 版 `runtime/internal/tui` 的 `AddLocalMessage` 同样。
 - **终端状态必复原**：正常退出、信号中断、异常或测试结束时，`TerminalSession.exit()` 与 `ScreenRenderer.finalize()` 必须幂等地关闭 Bracketed Paste（`\x1b[?2004l`）、关闭同步输出（`\x1b[?2026l`）、恢复光标（`\x1b[?25h`）、重置 SGR 并关闭 raw mode。
 - **TUI 运行期禁止裸写 `stdout`/`stderr`**：所有诊断提示、包加载错误（`onPackError`）和落盘错误（`onSaveError`）必须通过 `TuiController.pushNotice` 进入事件流，不能直接写终端破坏渲染区。
 - **审批焦点保护**：存在待审批工具调用且输入框为空时，可用 `y`/`Enter`/`a`/`n`/`Esc` 快速审批；输入框非空时普通按键归编辑器，不抢焦点（仍可通过 `Ctrl+Y` / `Ctrl+N` 快捷审批）。
