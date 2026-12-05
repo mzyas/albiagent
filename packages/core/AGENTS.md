@@ -51,7 +51,7 @@
 - **异步子代理与后台任务**：`spawnSubagent` / `startBackgroundTask` 由 `TaskManager` 管控并发上限与递归深度（默认只能单层只读子代理，不携带父历史，不继承 `secretScope` 凭据且默认排除 `mcp.call` 工具，有 Skills 时连同 L0 目录与 `read_skill` 一起继承），策略统一套用 `createNonInteractiveChildPolicy`（`ask → deny`）实现权限衰减，完成或失败按配置自动注入父会话 `followUp`/`steer` 队列；`Session.dispose()` 先中止前台轮次再同步中止子任务并卸载全部能力包，已销毁会话拒绝新的入口调用。
 - **上下文管线与压缩/分支**：每步调用模型前依次执行 `shouldAutoCompact` 阈值与最小收益检查（`minDroppedMessages`/`minDroppedTokens`，若摘要未能净缩减则在本轮暂停再触发）、`transformContext`、`convertToLlm`（默认过滤 `notice`、将 `compaction` 规范为普通 `user` 摘要）与 `beforeModelCall`，均不污染 `Session.history`。`findCompactionCut` 绝不拆散助手 `tool_call` 与后续 `tool_result`；`clear()` 与 `branch()` 在 `history_reset` 通知里附带外部副作用不可撤回提示。
 - **Artifact 非破坏性卸载**：配置 `artifacts` 时，超出阈值的工具文本输出自动落盘并在 `tool_result` 中附带预览与 `artifact_ref` 指针（落盘失败则平滑降级截断）。
-- **双层循环与并发工具**：内层在安全边界轮询 `steer` 队列，外层依次消费 `steer`（优先）和 `followUp`；`abort()` 清空未决队列并中止当前步骤。相邻且 `concurrency === "parallel"` 的工具调用合并为并发批次，结果仍按原调用序提交；`toAnthropicMessages` 在线协议层合并相邻 `user` 消息以维持交替约束。
+- **双层循环与并发工具**：内层在安全边界轮询 `steer` 队列，外层依次消费 `steer`（优先）和 `followUp`；手动 `compact` 期间排队的输入在压缩成功后接着跑一轮，失败或中止时留在队列里；`abort()` 清空未决队列并中止当前步骤。相邻且 `concurrency === "parallel"` 的工具调用合并为并发批次，结果仍按原调用序提交；`toAnthropicMessages` 在线协议层合并相邻 `user` 消息以维持交替约束。
 - **流式工具输出**：`run_command` 经 `spawn` 增量吐出 `onUpdate` 并保留 `commandEnv()` 剥离、超时与缓冲上限；工具结束或中止后屏蔽迟到的 `onUpdate`。
 - `Session` 在 `assistant_end` 之后给助手消息补上 `meta`；适配器不用自己填。
 - **重试不改历史**：`Session.retry()` 只在历史以真实用户消息结尾时可用（上一轮出错、被中止或被拒绝，`compaction`/`notice` 节点不算，见 `canRetry`），它原样重跑，不追加任何消息。`canRetry` 随 `snapshot()` 和每个 `status: idle` 事件发出，界面据此显示“重试”。

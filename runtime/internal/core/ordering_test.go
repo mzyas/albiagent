@@ -253,3 +253,59 @@ func TestListenersMayCallBackIntoTheSession(t *testing.T) {
 	}
 	settle(t, sess)
 }
+
+func TestInputQueuedDuringCompactionRunsAfterIt(t *testing.T) {
+	for name, enqueue := range map[string]func(*Session, string) (types.QueuedInput, error){
+		"steer":     (*Session).Steer,
+		"follow-up": (*Session).FollowUp,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := newScriptedSession(t, replyingProvider(nil))
+			for _, text := range []string{"one", "two", "three"} {
+				if err := sess.Send(context.Background(), text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := sess.Compact(context.Background(), CompactOptions{
+				KeepRecent: intPtr(2),
+				Summarizer: func(context.Context, []types.Message, string) (string, error) {
+					_, err := enqueue(sess, "while compacting")
+					return "summary", err
+				},
+			})
+			if err != nil || !res.Compacted {
+				t.Fatalf("compaction failed: %+v, %v", res, err)
+			}
+			settle(t, sess)
+			hist := sess.History()
+			n := len(hist)
+			if n < 2 || hist[n-2].Content[0].Text != "while compacting" || hist[n-1].Role != "assistant" {
+				t.Fatalf("expected the queued input to be answered, got %+v", hist)
+			}
+		})
+	}
+}
+
+func TestInputQueuedDuringAFailedCompactionStaysQueued(t *testing.T) {
+	sess := newScriptedSession(t, replyingProvider(nil))
+	for _, text := range []string{"one", "two", "three"} {
+		if err := sess.Send(context.Background(), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := sess.Compact(context.Background(), CompactOptions{
+		KeepRecent: intPtr(2),
+		Summarizer: func(context.Context, []types.Message, string) (string, error) {
+			if _, err := sess.FollowUp("while compacting"); err != nil {
+				return "", err
+			}
+			return "", errors.New("summary failed")
+		},
+	})
+	if err == nil {
+		t.Fatal("expected the compaction to fail")
+	}
+	if q := sess.Queues(); sess.Status() != "idle" || len(q.FollowUp) != 1 {
+		t.Fatalf("a failed compaction should leave the input queued on an idle session: %s %+v", sess.Status(), q)
+	}
+}

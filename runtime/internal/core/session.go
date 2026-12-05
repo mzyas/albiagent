@@ -1167,7 +1167,7 @@ func (s *Session) Branch(targetID *string) error {
 	return nil
 }
 
-func (s *Session) Compact(ctx context.Context, opts CompactOptions) (CompactResult, error) {
+func (s *Session) Compact(ctx context.Context, opts CompactOptions) (result CompactResult, err error) {
 	s.mu.Lock()
 	if s.disposed {
 		s.mu.Unlock()
@@ -1182,15 +1182,28 @@ func (s *Session) Compact(ctx context.Context, opts CompactOptions) (CompactResu
 	s.mu.Unlock()
 	s.deliver()
 
+	compacted := false
 	defer func() {
+		aborted := turnCtx.Err() != nil
 		cancel()
 		s.mu.Lock()
+		// Input queued meanwhile saw a running session and is waiting to be taken, so a turn starts for it,
+		// still under this one's "running". After a failure or an abort it stays queued, as after a turn.
+		if compacted && !aborted && !s.disposed && len(s.steerQueue)+len(s.followUpQueue) > 0 {
+			nextCtx, nextCancel := context.WithCancel(context.Background())
+			s.turnCancel = nextCancel
+			s.mu.Unlock()
+			go s.runLoopStarted(nextCtx, nextCancel, loopEntry{kind: "drain"})
+			return
+		}
 		end := s.endTurnLocked()
 		s.mu.Unlock()
 		s.announceTurnEnd(end)
 	}()
 
-	return s.compactInternal(turnCtx, opts)
+	result, err = s.compactInternal(turnCtx, opts)
+	compacted = err == nil
+	return result, err
 }
 
 func (s *Session) Send(ctx context.Context, text string) error {
