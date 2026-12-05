@@ -74,7 +74,7 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 	if rawCwd == "" {
 		rawCwd = tio.WorkingDir
 	}
-	cwd, err := server.CheckWorkspace(rawCwd)
+	cwd, err := interactiveWorkspace(rawCwd)
 	if err != nil {
 		return fail(err.Error(), 1)
 	}

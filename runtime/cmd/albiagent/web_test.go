@@ -221,6 +221,35 @@ snapOK:
 	var _ json.RawMessage
 }
 
+// --cwd may be written relative to where the command runs, as with --prompt and the TypeScript CLI.
+func TestInteractiveModesAcceptARelativeCwd(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "work"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	cfgDir := filepath.Join(root, "config")
+	// An unknown provider stops each command soon after its workspace check.
+	args, err := parseRootArgs([]string{"--cwd", "work", "--provider", "nope", "--config-dir", cfgDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for name, run := range map[string]func(stderr io.Writer) int{
+		"--web": func(stderr io.Writer) int {
+			return RunWebCommand(ctx, args, WebIO{Stdout: io.Discard, Stderr: stderr, DisableProtector: true})
+		},
+		"--tui": func(stderr io.Writer) int {
+			return RunTuiCommand(ctx, args, TuiIO{Stderr: stderr, DisableProtector: true})
+		},
+	} {
+		var errBuf bytes.Buffer
+		if code := run(&errBuf); code != 1 || !strings.Contains(errBuf.String(), `unknown provider "nope"`) {
+			t.Errorf("%s --cwd work: exit %d, %q", name, code, errBuf.String())
+		}
+	}
+}
+
 type syncWriter struct {
 	mu  *sync.Mutex
 	buf *bytes.Buffer

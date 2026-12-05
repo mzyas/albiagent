@@ -32,7 +32,7 @@ Conversations are saved there too (never inside a workspace).
       --tui             start the interactive terminal UI (requires a TTY)
       --web             start the browser GUI panel server instead of the TUI
       --port <n>        panel port (with --web)       (default: random free port)
-      --no-panel        with --prompt: do not start the panel server
+      --no-panel        with --prompt: changes nothing (a headless run starts no panel server)
       --yolo            auto-approve write + exec tools (use with care)
       --prompt <text>   run one prompt headlessly, print the result, exit
   -c, --continue        continue the latest saved session of this workspace
@@ -67,6 +67,11 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 	parsed, err := parseRootArgs(args)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "albiagent: %s\n", err.Error())
+		return 2
+	}
+	if len(parsed.positionals) > 0 {
+		// The argument is not echoed: it could be anything, a pasted key included.
+		_, _ = io.WriteString(stderr, "albiagent: unexpected argument: only options are taken here (a prompt goes after --prompt, a subcommand comes first)\n")
 		return 2
 	}
 	if parsed.help {

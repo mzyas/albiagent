@@ -26,6 +26,10 @@ func ResolveCLIMode(args rootCLIArgs, isTTY bool) (CLIMode, error) {
 	if args.prompt != nil && args.web {
 		return "", fmt.Errorf("--web cannot be used together with --prompt")
 	}
+	// A headless run starts no panel, so a port for it would be silently ignored.
+	if args.prompt != nil && args.port != nil {
+		return "", fmt.Errorf("--port cannot be used together with --prompt (a headless run starts no panel server)")
+	}
 	if args.noPanel && args.web {
 		return "", fmt.Errorf("--no-panel and --web cannot be used together")
 	}

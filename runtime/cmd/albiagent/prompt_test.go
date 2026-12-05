@@ -180,6 +180,35 @@ func TestPromptFlagValidation(t *testing.T) {
 	}
 }
 
+// Arguments that would be ignored are refused, so a typo never passes silently.
+func TestArgumentsThatWouldBeIgnoredAreRefused(t *testing.T) {
+	cfgDir := t.TempDir()
+	// A stray argument can be anything, a pasted key included, so it must not come back.
+	const stray = "stray-argument-0123456789"
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--config-dir", cfgDir, "--prompt", "hi", stray}, "unexpected argument"},
+		{[]string{"--config-dir", cfgDir, "--prompt", "hi", "--", stray}, "unexpected argument"},
+		// A headless run starts no panel.
+		{[]string{"--config-dir", cfgDir, "--prompt", "hi", "--port", "8080"}, "--port cannot be used together with --prompt"},
+		{[]string{"--config-dir", cfgDir, "--prompt", "hi", "--port=nonsense"}, "--port cannot be used together with --prompt"},
+	} {
+		var out, errBuf bytes.Buffer
+		if code := runMain(c.args, &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), c.want) {
+			t.Errorf("%q: exit %d, %q", c.args[2:], code, errBuf.String())
+		}
+		if strings.Contains(errBuf.String()+out.String(), stray) {
+			t.Errorf("%q: the argument was echoed", c.args[2:])
+		}
+	}
+	// Scripts shared with the TypeScript CLI pass it.
+	if mode, err := ResolveCLIMode(rootCLIArgs{prompt: strPtrTest("hi"), noPanel: true}, false); err != nil || mode != ModePrompt {
+		t.Errorf("--prompt --no-panel: mode %q, %v", mode, err)
+	}
+}
+
 func TestPromptWithCodingToolsAndSkills(t *testing.T) {
 	var mu sync.Mutex
 	var reqCount int

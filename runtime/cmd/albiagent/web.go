@@ -49,6 +49,16 @@ func defaultWebIO(stdout, stderr io.Writer) WebIO {
 	}
 }
 
+// interactiveWorkspace checks the folder of `--web` and `--tui` by the rules for a session's
+// workspace. Those take only an absolute path; on the command line a relative one is fine.
+func interactiveWorkspace(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", errors.New("invalid workspace directory")
+	}
+	return server.CheckWorkspace(abs)
+}
+
 // RunWebCommand starts the loopback HTTP/SSE panel server and waits for ctx cancellation or SIGINT/SIGTERM.
 func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 	fail := func(msg string, code int) int {
@@ -68,7 +78,7 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 	if rawCwd == "" {
 		rawCwd = wio.WorkingDir
 	}
-	cwd, err := server.CheckWorkspace(rawCwd)
+	cwd, err := interactiveWorkspace(rawCwd)
 	if err != nil {
 		return fail(err.Error(), 1)
 	}
