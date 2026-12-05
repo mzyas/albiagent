@@ -58,8 +58,9 @@ export function resolveCliMode(input: CliModeInput, isTTY: boolean): CliModeResu
  *   panel asks for that when it shows the vault (its routes call `SecretManager.ready`).
  * - An os-keychain vault holds keys. A provider that needs one needs it for the first turn; the
  *   TUI and the panel show the keys at once and can switch to such a provider. Only a headless run
- *   with a provider that needs no key (`auth: "none"`) leaves it shut; tool secrets open it on
- *   first use (`VaultSecretResolver`).
+ *   with a provider that needs no key (`auth: "none"`) leaves it shut; tool secrets
+ *   (`VaultSecretResolver`) and subagents that name a provider (`ProviderRegistry.prepare`) open it
+ *   on first use.
  */
 export function vaultNeededAtStart(
   mode: CliMode,

@@ -175,7 +175,7 @@ if (!def) {
 
 // Unlock an os-keychain vault now if this run needs its keys from the start; the registry was built
 // without them. Otherwise whatever needs the vault later finishes opening it on first use: the
-// panel's /secrets routes and tool secrets.
+// panel's /secrets routes, tool secrets, and subagents that name a provider.
 if (vaultNeededAtStart(mode, vault, def.auth)) {
   await vault.ready();
   registerVaultProviders(registry, vault, {}, config);

@@ -119,13 +119,13 @@ export class SecretManager {
   private changeSeq = 0;
   private listeners = new Set<() => void>();
   private unwatch?: () => void;
-  /** The vault was opened with `deferKeychain` and the registry was built before it was ready. */
+  /** The registry was built before a vault opened with `deferKeychain` was ready. */
   private readonly deferredVault: boolean;
   private readied?: Promise<void>;
 
   constructor(opts: SecretManagerOptions) {
     this.vault = opts.vault;
-    this.deferredVault = opts.vault.keychainPending;
+    this.deferredVault = opts.vault.keychainPending || opts.registry.needsPreparation;
     this.config = opts.config;
     this.registry = opts.registry;
     this.factories = opts.factories ?? {};
