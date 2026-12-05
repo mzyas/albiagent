@@ -10,6 +10,11 @@ export interface RenderFrame {
   cursor: { row: number; col: number } | null;
 }
 
+/** The most rows the bottom region may take on a terminal this tall; anything above that is cut off. */
+export function liveRegionRows(rows: number): number {
+  return Math.max(4, Math.max(4, rows) - 1);
+}
+
 /**
  * Primary-screen streaming renderer with line-level differential updates for the bottom live zone.
  * Finalized items scroll naturally into native terminal scrollback; the live zone stays bounded
@@ -26,7 +31,7 @@ export class ScreenRenderer {
   render(frame: RenderFrame): void {
     const width = Math.max(10, this.terminal.columns);
     const rows = Math.max(4, this.terminal.rows);
-    const maxLive = Math.max(4, rows - 1);
+    const maxLive = liveRegionRows(rows);
 
     const commits = (frame.commitLines ?? []).map((line) => truncateWidth(line.replace(/\r?\n/g, " "), width));
     let live = frame.liveLines.map((line) => truncateWidth(line.replace(/\r?\n/g, " "), width));

@@ -163,7 +163,7 @@ test("formatApprovalBanner shows head of multi-line commands and both old/new ed
     true,
     80,
     style,
-  );
+  ).lines;
   assert.ok(cmdBanner.some((l) => l.includes("rm -rf ./important")));
   assert.ok(cmdBanner.some((l) => l.includes("(+2 more lines)")));
 
@@ -183,7 +183,7 @@ test("formatApprovalBanner shows head of multi-line commands and both old/new ed
     true,
     80,
     style,
-  );
+  ).lines;
   assert.ok(editBanner.some((l) => l.includes("- const dangerous = true;")));
   assert.ok(editBanner.some((l) => l.includes("+ a")));
   assert.ok(editBanner.some((l) => l.includes("(+2 more added)")));

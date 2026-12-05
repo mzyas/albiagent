@@ -42,11 +42,16 @@ func flattenInlineLine(s string) string {
 	return s
 }
 
+// liveRegionRows is the most rows the bottom region may take; anything above that is cut off.
+func liveRegionRows(rows int) int {
+	return max(4, max(4, rows)-1)
+}
+
 // Render writes the minimal terminal control sequences required to transition to frame.
 func (r *ScreenRenderer) Render(frame RenderFrame) {
 	width := max(10, r.terminal.Columns())
 	rows := max(4, r.terminal.Rows())
-	maxLive := max(4, rows-1)
+	maxLive := liveRegionRows(rows)
 
 	commits := make([]string, len(frame.CommitLines))
 	for i, line := range frame.CommitLines {

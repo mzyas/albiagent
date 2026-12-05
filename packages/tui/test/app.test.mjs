@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { builtinTools, ProviderRegistry, ScriptedProvider } from "@albiagent/core";
+import { builtinTools, defineTool, jsonSchemaToZod, ProviderRegistry, ScriptedProvider } from "@albiagent/core";
 import { SessionManager } from "@albiagent/server";
 import { MemoryKeyProtector, ProviderConfigStore, SecretManager, VaultStore } from "@albiagent/vault";
 import { MemoryTerminalIO, PASTE_OFF, PASTE_ON, runTui, SHOW_CURSOR } from "../dist/index.js";
@@ -151,6 +151,89 @@ test("runTui handles streaming turns, approval focus guard, commands, and clean 
     assert.equal(h.terminal.rawMode, false);
     assert.ok(h.terminal.output().includes(PASTE_OFF));
     assert.ok(h.terminal.output().includes(SHOW_CURSOR));
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("a request too long for the approval box is printed in full while it waits for an answer", async () => {
+  const lines = (n, line) => Array.from({ length: n }, (_, i) => line(i)).join("\n");
+  const manyLines = `echo FIRST-MARKER\n${lines(30, (i) => `echo step ${i}`)}\necho LAST-MARKER`;
+  const oneLongLine = `echo WIDE-START ${"x".repeat(2400)} ; echo WIDE-END`;
+  const edit = {
+    path: "README.md",
+    old_string: lines(12, (i) => `OLD-${i};`),
+    new_string: lines(12, (i) => `NEW-${i};`),
+  };
+  const mcpLike = { query: `${"q".repeat(3000)} ARGS-END` };
+  const h = await setupHarness([
+    { toolCalls: [{ name: "run_command", input: { command: manyLines } }] },
+    { toolCalls: [{ name: "run_command", input: { command: oneLongLine } }] },
+    { toolCalls: [{ name: "edit_file", input: edit }] },
+    { toolCalls: [{ name: "remote_search", input: mcpLike }] },
+    { toolCalls: [{ name: "run_command", input: { command: "echo SHORT" } }] },
+    { text: "All answered." },
+  ]);
+  h.managed.session.setTools([
+    ...builtinTools,
+    defineTool({
+      name: "remote_search",
+      description: "stands in for a tool the approval box has no special layout for",
+      risk: "exec",
+      input: jsonSchemaToZod({ type: "object", properties: { query: { type: "string" } } }),
+      run: async () => "ok",
+    }),
+  ]);
+  h.terminal.rows = 24;
+
+  try {
+    let controller;
+    const done = runTui({
+      manager: h.manager,
+      secrets: h.secrets,
+      initialSessionId: h.managed.id,
+      terminal: h.terminal,
+      onReady: (c) => {
+        controller = c;
+      },
+    });
+    await waitFor(() => controller !== undefined, "controller ready");
+    // Long lines wrap, so look for markers in the output with the line breaks removed.
+    const printed = () => h.terminal.output().replaceAll("\n", "");
+    // A resize redraws the whole bottom region at once: exactly what is on screen below the scrollback.
+    const bottomRegion = () => {
+      h.terminal.clearWrites();
+      h.terminal.resize(h.terminal.columns, h.terminal.rows === 24 ? 23 : 24);
+      return h.terminal.writes[0];
+    };
+
+    h.terminal.emitData("go\r");
+    for (const markers of [
+      ["echo FIRST-MARKER", "echo step 29", "echo LAST-MARKER"],
+      ["WIDE-START", "WIDE-END"],
+      ["- OLD-0;", "- OLD-11;", "+ NEW-0;", "+ NEW-11;"],
+      ["ARGS-END"],
+    ]) {
+      const last = markers.at(-1);
+      await waitFor(() => markers.every((m) => printed().includes(m)), `the whole request up to ${last}`);
+      assert.equal(h.managed.session.pendingApprovals, 1);
+      const screen = bottomRegion();
+      assert.ok(screen.includes("Approval required"), `header stays on screen (${last})`);
+      assert.ok(screen.includes("Full request printed above"), `truncation is announced (${last})`);
+      assert.ok(screen.includes("Allow once"), `answer keys stay on screen (${last})`);
+      assert.ok(screen.split("\n").length < h.terminal.rows, "bottom region stays inside the viewport");
+      assert.ok(!screen.includes("awaiting approval"), "the full request is printed once, not on every frame");
+      h.terminal.clearWrites();
+      h.terminal.emitData("n");
+    }
+
+    await waitFor(() => printed().includes("echo SHORT") && printed().includes("Allow once"), "short request");
+    assert.ok(!printed().includes("awaiting approval"), "a request that fits is not printed twice");
+    h.terminal.emitData("n");
+    await waitFor(() => printed().includes("All answered."), "turn finished");
+
+    h.terminal.emitData("/exit\r");
+    await done;
   } finally {
     await h.dispose();
   }

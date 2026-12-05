@@ -5,7 +5,14 @@ import { COMMANDS } from "./commands.js";
 import { renderMarkdown } from "./markdown.js";
 import type { ApprovalRequest, ChatItem, ToolCall, TuiChatState } from "./state.js";
 import type { Style } from "./terminal.js";
-import { sanitizeInlineText, sanitizeTerminalText, truncateWidth, wrapStyledLine, wrapStyledText } from "./text.js";
+import {
+  sanitizeInlineText,
+  sanitizeTerminalText,
+  truncateWidth,
+  visibleWidth,
+  wrapStyledLine,
+  wrapStyledText,
+} from "./text.js";
 
 export function formatTokens(n: number): string {
   if (n < 1000) return String(n);
@@ -48,46 +55,49 @@ export function toolSummary(input: unknown): string {
   return sanitizeInlineText(json ?? String(input)).slice(0, 120);
 }
 
-function prefixDiffLines(raw: string, prefix: "- " | "+ ", verb: "removed" | "added"): string[] {
-  const all = sanitizeTerminalText(raw).split("\n");
-  const shown = all.slice(0, 4).map((l) => `${prefix}${l}`);
-  if (all.length > 4) shown.push(`… (+${all.length - 4} more ${verb})`);
-  return shown;
+/** What a request would run or write, in full. The approval box previews the head of each section. */
+export interface ApprovalBody {
+  label: string;
+  sections: { lines: string[]; noun: "lines" | "removed" | "added" }[];
+  /** True for diffs: every line starts with its `- ` or `+ ` marker. */
+  preformatted?: boolean;
 }
 
-export function approvalBody(
-  name: string,
-  input: unknown,
-): { label: string; text: string; preformatted?: boolean } | null {
-  if (typeof input !== "object" || input === null) return null;
-  const o = input as Record<string, unknown>;
+export function approvalBody(name: string, input: unknown): ApprovalBody {
+  const o = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
   if (name === "run_command" && typeof o.command === "string") {
-    return { label: "Command", text: sanitizeTerminalText(o.command) };
+    return { label: "Command", sections: [{ lines: splitCleanLines(o.command), noun: "lines" }] };
   }
   if (name === "write_file" && typeof o.path === "string" && typeof o.contents === "string") {
-    const max = 2000;
-    const more = o.contents.length > max ? `\n…[${o.contents.length - max} more characters]` : "";
-    return { label: sanitizeInlineText(o.path), text: sanitizeTerminalText(o.contents.slice(0, max) + more) };
+    return { label: sanitizeInlineText(o.path), sections: [{ lines: splitCleanLines(o.contents), noun: "lines" }] };
   }
   if (name === "edit_file" && typeof o.path === "string") {
-    const oldStr = typeof o.old_string === "string" ? o.old_string : "";
-    const newStr = typeof o.new_string === "string" ? o.new_string : "";
-    const lines = [...prefixDiffLines(oldStr, "- ", "removed"), ...prefixDiffLines(newStr, "+ ", "added")];
-    return { label: sanitizeInlineText(o.path), text: lines.join("\n"), preformatted: true };
+    const side = (raw: unknown, marker: "- " | "+ ") =>
+      sanitizeTerminalText(typeof raw === "string" ? raw : "")
+        .split("\n")
+        .map((line) => `${marker}${line}`);
+    return {
+      label: sanitizeInlineText(o.path),
+      sections: [
+        { lines: side(o.old_string, "- "), noun: "removed" },
+        { lines: side(o.new_string, "+ "), noun: "added" },
+      ],
+      preformatted: true,
+    };
   }
-  return null;
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(input, null, 2);
+  } catch {
+    json = String(input);
+  }
+  return { label: "Input", sections: [{ lines: splitCleanLines(json ?? String(input)), noun: "lines" }] };
 }
 
 function splitCleanLines(raw: string): string[] {
   const all = sanitizeTerminalText(raw).split("\n");
   while (all.length > 0 && all[all.length - 1] === "") all.pop();
   return all;
-}
-
-function headLines(raw: string, maxLines: number): { lines: string[]; hidden: number } {
-  const all = splitCleanLines(raw);
-  if (all.length <= maxLines) return { lines: all, hidden: 0 };
-  return { lines: all.slice(0, maxLines), hidden: all.length - maxLines };
 }
 
 function tailLines(raw: string, maxLines: number): { lines: string[]; hidden: number } {
@@ -193,37 +203,51 @@ export function formatLiveItems(items: readonly ChatItem[], width: number, style
   return out;
 }
 
+const PREVIEW_LINES = 8;
+const PREVIEW_DIFF_LINES = 4;
+/** No line needs more than this to fill the approval box; the rest only costs time on every frame. */
+const PREVIEW_LINE_CHARS = 2000;
+
+/** A request can carry a whole file, and the box is redrawn on every frame. */
+const bodies = new WeakMap<ApprovalRequest, ApprovalBody>();
+
+function bodyOf(req: ApprovalRequest): ApprovalBody {
+  let body = bodies.get(req);
+  if (!body) {
+    body = approvalBody(req.name, req.input);
+    bodies.set(req, body);
+  }
+  return body;
+}
+
+function styleBodyLine(line: string, body: ApprovalBody, style: Style): string {
+  const text = `  │ ${line}`;
+  if (!body.preformatted) return text;
+  return line.startsWith("- ") ? style.red(text) : style.green(text);
+}
+
+export interface ApprovalBanner {
+  lines: string[];
+  /** False when part of the request is missing from `lines`: print `formatApprovalRequest` above them. */
+  complete: boolean;
+}
+
+/**
+ * The box shown while a request waits for an answer. It never takes more than `maxRows` rows (as long
+ * as the header, the hint and the answer keys fit in them), so the renderer cannot cut those off.
+ */
 export function formatApprovalBanner(
   req: ApprovalRequest,
   pendingCount: number,
   composerEmpty: boolean,
   width: number,
   style: Style,
-): string[] {
+  maxRows = Number.POSITIVE_INFINITY,
+): ApprovalBanner {
   const maxW = Math.max(10, width);
   const more = pendingCount > 1 ? ` (+${pendingCount - 1} more)` : "";
   const header = `${style.bold(style.gold("⚠ Approval required"))} ${style.bold(sanitizeInlineText(req.name))} ${style.dim(`[${req.risk}]${more}`)}`;
-  const out: string[] = [style.gold("─".repeat(Math.min(maxW, 60))), truncateWidth(header, maxW)];
-  if (req.reason) {
-    out.push(...wrapStyledText(style.dim(`  ${sanitizeTerminalText(req.reason)}`), maxW));
-  }
-  const body = approvalBody(req.name, req.input);
-  if (body) {
-    out.push(truncateWidth(style.dim(`  ${sanitizeInlineText(body.label)}:`), maxW));
-    const { lines, hidden } = headLines(body.text, body.preformatted ? 10 : 8);
-    for (const l of lines) {
-      let styled = `  │ ${l}`;
-      if (body.preformatted) {
-        if (l.startsWith("- ")) styled = style.red(styled);
-        else if (l.startsWith("+ ")) styled = style.green(styled);
-        else styled = style.dim(styled);
-      }
-      out.push(...wrapStyledLine(styled, maxW));
-    }
-    if (hidden > 0) out.push(style.dim(`  … (+${hidden} more lines)`));
-  } else {
-    out.push(truncateWidth(style.dim(`  ${toolSummary(req.input)}`), maxW));
-  }
+  const top = [style.gold("─".repeat(Math.min(maxW, 60))), truncateWidth(header, maxW)];
 
   const actions = composerEmpty
     ? [
@@ -232,7 +256,55 @@ export function formatApprovalBanner(
         `${style.red("[n / Esc]")} Deny`,
       ]
     : [`${style.green("[Ctrl+Y]")} Allow once`, `${style.red("[Ctrl+N]")} Deny`, style.dim("(clear input for y/a/n)")];
-  out.push(...wrapStyledLine(`  ${actions.join("  ")}`, maxW));
+  const keys = wrapStyledLine(`  ${actions.join("  ")}`, maxW);
+
+  const body = bodyOf(req);
+  const label = style.dim(`  ${body.label}:`);
+  let complete = visibleWidth(header) <= maxW && visibleWidth(label) <= maxW;
+  const detail: string[] = [];
+  if (req.reason) {
+    detail.push(...wrapStyledText(style.dim(`  ${sanitizeTerminalText(req.reason)}`), maxW));
+  }
+  detail.push(truncateWidth(label, maxW));
+  const limit = body.preformatted ? PREVIEW_DIFF_LINES : PREVIEW_LINES;
+  for (const { lines, noun } of body.sections) {
+    for (const line of lines.slice(0, limit)) {
+      if (line.length > PREVIEW_LINE_CHARS) complete = false;
+      detail.push(...wrapStyledLine(styleBodyLine(line.slice(0, PREVIEW_LINE_CHARS), body, style), maxW));
+    }
+    if (lines.length > limit) {
+      complete = false;
+      detail.push(style.dim(`  … (+${lines.length - limit} more ${noun})`));
+    }
+  }
+
+  const fixed = top.length + keys.length;
+  if (complete && fixed + detail.length <= maxRows) return { lines: [...top, ...detail, ...keys], complete };
+  const hint = truncateWidth(style.gold("  ↑ Full request printed above"), maxW);
+  const lines = [...top, ...detail.slice(0, Math.max(0, maxRows - fixed - 1)), hint, ...keys];
+  // On a very small screen the decorative rule goes first.
+  if (lines.length > maxRows) lines.shift();
+  return { lines, complete: false };
+}
+
+/** The whole request, for the terminal's scrollback: nothing in it is shortened. */
+export function formatApprovalRequest(req: ApprovalRequest, width: number, style: Style): string[] {
+  const maxW = Math.max(10, width);
+  const body = bodyOf(req);
+  const out: string[] = [""];
+  const push = (line: string) => {
+    for (const piece of wrapStyledLine(line, maxW)) out.push(piece);
+  };
+  push(
+    `${style.gold("⚠ Full request awaiting approval:")} ${style.bold(sanitizeInlineText(req.name))} ${style.dim(`[${req.risk}]`)}`,
+  );
+  if (req.reason) {
+    for (const line of sanitizeTerminalText(req.reason).split("\n")) push(style.dim(`  ${line}`));
+  }
+  push(style.dim(`  ${body.label}:`));
+  for (const section of body.sections) {
+    for (const line of section.lines) push(styleBodyLine(line, body, style));
+  }
   return out;
 }
 

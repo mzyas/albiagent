@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -83,72 +86,59 @@ func ToolSummary(input json.RawMessage) string {
 	return sliceFirstRunes(SanitizeInlineText(raw), 120)
 }
 
-func prefixDiffLines(raw, prefix, verb string) []string {
-	all := strings.Split(SanitizeTerminalText(raw), "\n")
-	shown := make([]string, 0, min(5, len(all)+1))
-	for i := 0; i < len(all) && i < 4; i++ {
-		shown = append(shown, prefix+all[i])
-	}
-	if len(all) > 4 {
-		shown = append(shown, fmt.Sprintf("… (+%d more %s)", len(all)-4, verb))
-	}
-	return shown
+// ApprovalSection is one part of a request body; the approval box previews its head.
+type ApprovalSection struct {
+	Lines []string
+	Noun  string // "lines" | "removed" | "added"
 }
 
-// ApprovalBannerBody holds structured preview lines for an approval prompt.
+// ApprovalBannerBody holds everything a request would run or write.
 type ApprovalBannerBody struct {
 	Label        string
-	Text         string
-	Preformatted bool
+	Sections     []ApprovalSection
+	Preformatted bool // a diff: every line starts with its "- " or "+ " marker
 }
 
-// ApprovalBody formats high-signal previews for run_command, write_file, and edit_file.
-func ApprovalBody(name string, input json.RawMessage) *ApprovalBannerBody {
-	if len(input) == 0 {
-		return nil
-	}
+// ApprovalBody lays out run_command, write_file and edit_file in full, and any other input as indented JSON.
+func ApprovalBody(name string, input json.RawMessage) ApprovalBannerBody {
 	var obj map[string]any
-	if err := json.Unmarshal(input, &obj); err != nil || obj == nil {
-		return nil
+	_ = json.Unmarshal(input, &obj)
+	text := func(label, raw string) ApprovalBannerBody {
+		return ApprovalBannerBody{Label: label, Sections: []ApprovalSection{{Lines: splitCleanLines(raw), Noun: "lines"}}}
 	}
 	switch name {
 	case "run_command":
 		if cmd, ok := obj["command"].(string); ok {
-			return &ApprovalBannerBody{
-				Label: "Command",
-				Text:  SanitizeTerminalText(cmd),
-			}
+			return text("Command", cmd)
 		}
 	case "write_file":
 		p, pOK := obj["path"].(string)
 		contents, cOK := obj["contents"].(string)
 		if pOK && cOK {
-			const maxChars = 2000
-			runes := []rune(contents)
-			head := contents
-			more := ""
-			if len(runes) > maxChars {
-				head = string(runes[:maxChars])
-				more = fmt.Sprintf("\n…[%d more characters]", len(runes)-maxChars)
-			}
-			return &ApprovalBannerBody{
-				Label: SanitizeInlineText(p),
-				Text:  SanitizeTerminalText(head + more),
-			}
+			return text(SanitizeInlineText(p), contents)
 		}
 	case "edit_file":
 		if p, ok := obj["path"].(string); ok {
-			oldStr, _ := obj["old_string"].(string)
-			newStr, _ := obj["new_string"].(string)
-			lines := append(prefixDiffLines(oldStr, "- ", "removed"), prefixDiffLines(newStr, "+ ", "added")...)
-			return &ApprovalBannerBody{
+			side := func(key, marker, noun string) ApprovalSection {
+				raw, _ := obj[key].(string)
+				lines := strings.Split(SanitizeTerminalText(raw), "\n")
+				for i := range lines {
+					lines[i] = marker + lines[i]
+				}
+				return ApprovalSection{Lines: lines, Noun: noun}
+			}
+			return ApprovalBannerBody{
 				Label:        SanitizeInlineText(p),
-				Text:         strings.Join(lines, "\n"),
+				Sections:     []ApprovalSection{side("old_string", "- ", "removed"), side("new_string", "+ ", "added")},
 				Preformatted: true,
 			}
 		}
 	}
-	return nil
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, input, "", "  "); err != nil {
+		return text("Input", string(input))
+	}
+	return text("Input", indented.String())
 }
 
 func splitCleanLines(raw string) []string {
@@ -157,14 +147,6 @@ func splitCleanLines(raw string) []string {
 		all = all[:len(all)-1]
 	}
 	return all
-}
-
-func headLines(raw string, maxLines int) (lines []string, hidden int) {
-	all := splitCleanLines(raw)
-	if len(all) <= maxLines {
-		return all, 0
-	}
-	return all[:maxLines], len(all) - maxLines
 }
 
 func tailLines(raw string, maxLines int) (lines []string, hidden int) {
@@ -312,48 +294,52 @@ func FormatLiveItems(items []*ChatItem, width int, style Style) []string {
 	return out
 }
 
-// FormatApprovalBanner renders the interactive approval prompt banner.
-func FormatApprovalBanner(req ApprovalRequest, pendingCount int, composerEmpty bool, width int, style Style) []string {
+const (
+	previewLines     = 8
+	previewDiffLines = 4
+	// previewLineBytes is more than the approval box needs of any line; the rest only costs time on every frame.
+	previewLineBytes = 2000
+)
+
+// layout returns the request body, kept on the request because it can hold a whole file and the box is
+// redrawn on every frame.
+func (r *ApprovalRequest) layout() *ApprovalBannerBody {
+	if r.body == nil {
+		body := ApprovalBody(r.Name, r.Input)
+		r.body = &body
+	}
+	return r.body
+}
+
+func styleBodyLine(line string, body *ApprovalBannerBody, style Style) string {
+	text := "  │ " + line
+	switch {
+	case !body.Preformatted:
+		return text
+	case strings.HasPrefix(line, "- "):
+		return style.Red(text)
+	default:
+		return style.Green(text)
+	}
+}
+
+// ApprovalBanner is the box shown while a request waits for an answer.
+type ApprovalBanner struct {
+	Lines []string
+	// Complete is false when part of the request is missing from Lines: print FormatApprovalRequest above them.
+	Complete bool
+}
+
+// FormatApprovalBanner renders the approval box. It takes no more than maxRows rows (as long as the
+// header, the hint and the answer keys fit in them), so the renderer cannot cut those off.
+func FormatApprovalBanner(req *ApprovalRequest, pendingCount int, composerEmpty bool, width int, style Style, maxRows int) ApprovalBanner {
 	maxW := max(10, width)
 	more := ""
 	if pendingCount > 1 {
 		more = fmt.Sprintf(" (+%d more)", pendingCount-1)
 	}
 	header := style.Bold(style.Gold("⚠ Approval required")) + " " + style.Bold(SanitizeInlineText(req.Name)) + " " + style.Dim(fmt.Sprintf("[%s]%s", req.Risk, more))
-	out := []string{
-		style.Gold(strings.Repeat("─", min(maxW, 60))),
-		TruncateWidth(header, maxW),
-	}
-	if req.Reason != "" {
-		out = append(out, WrapStyledText(style.Dim("  "+SanitizeTerminalText(req.Reason)), maxW)...)
-	}
-	if body := ApprovalBody(req.Name, req.Input); body != nil {
-		out = append(out, TruncateWidth(style.Dim("  "+SanitizeInlineText(body.Label)+":"), maxW))
-		limit := 8
-		if body.Preformatted {
-			limit = 10
-		}
-		lines, hidden := headLines(body.Text, limit)
-		for _, l := range lines {
-			styled := "  │ " + l
-			if body.Preformatted {
-				switch {
-				case strings.HasPrefix(l, "- "):
-					styled = style.Red(styled)
-				case strings.HasPrefix(l, "+ "):
-					styled = style.Green(styled)
-				default:
-					styled = style.Dim(styled)
-				}
-			}
-			out = append(out, WrapStyledLine(styled, maxW)...)
-		}
-		if hidden > 0 {
-			out = append(out, style.Dim(fmt.Sprintf("  … (+%d more lines)", hidden)))
-		}
-	} else {
-		out = append(out, TruncateWidth(style.Dim("  "+ToolSummary(req.Input)), maxW))
-	}
+	top := []string{style.Gold(strings.Repeat("─", min(maxW, 60))), TruncateWidth(header, maxW)}
 
 	var actions []string
 	if composerEmpty {
@@ -365,7 +351,69 @@ func FormatApprovalBanner(req ApprovalRequest, pendingCount int, composerEmpty b
 	} else {
 		actions = append(actions, style.Green("[Ctrl+Y]")+" Allow once", style.Red("[Ctrl+N]")+" Deny", style.Dim("(clear input for y/a/n)"))
 	}
-	out = append(out, WrapStyledLine("  "+strings.Join(actions, "  "), maxW)...)
+	keys := WrapStyledLine("  "+strings.Join(actions, "  "), maxW)
+
+	body := req.layout()
+	label := style.Dim("  " + body.Label + ":")
+	complete := VisibleWidth(header) <= maxW && VisibleWidth(label) <= maxW
+	var detail []string
+	if req.Reason != "" {
+		detail = append(detail, WrapStyledText(style.Dim("  "+SanitizeTerminalText(req.Reason)), maxW)...)
+	}
+	detail = append(detail, TruncateWidth(label, maxW))
+	limit := previewLines
+	if body.Preformatted {
+		limit = previewDiffLines
+	}
+	for _, section := range body.Sections {
+		for _, line := range section.Lines[:min(limit, len(section.Lines))] {
+			if len(line) > previewLineBytes {
+				cut := previewLineBytes
+				for !utf8.RuneStart(line[cut]) {
+					cut--
+				}
+				line, complete = line[:cut], false
+			}
+			detail = append(detail, WrapStyledLine(styleBodyLine(line, body, style), maxW)...)
+		}
+		if hidden := len(section.Lines) - limit; hidden > 0 {
+			complete = false
+			detail = append(detail, style.Dim(fmt.Sprintf("  … (+%d more %s)", hidden, section.Noun)))
+		}
+	}
+
+	fixed := len(top) + len(keys)
+	if complete && fixed+len(detail) <= maxRows {
+		return ApprovalBanner{Lines: slices.Concat(top, detail, keys), Complete: true}
+	}
+	hint := TruncateWidth(style.Gold("  ↑ Full request printed above"), maxW)
+	room := min(len(detail), max(0, maxRows-fixed-1))
+	lines := slices.Concat(top, detail[:room], []string{hint}, keys)
+	// On a very small screen the decorative rule goes first.
+	if len(lines) > maxRows {
+		lines = lines[1:]
+	}
+	return ApprovalBanner{Lines: lines}
+}
+
+// FormatApprovalRequest renders the whole request for the terminal's scrollback: nothing in it is shortened.
+func FormatApprovalRequest(req *ApprovalRequest, width int, style Style) []string {
+	maxW := max(10, width)
+	body := req.layout()
+	out := []string{""}
+	push := func(line string) { out = append(out, WrapStyledLine(line, maxW)...) }
+	push(style.Gold("⚠ Full request awaiting approval:") + " " + style.Bold(SanitizeInlineText(req.Name)) + " " + style.Dim(fmt.Sprintf("[%s]", req.Risk)))
+	if req.Reason != "" {
+		for _, line := range strings.Split(SanitizeTerminalText(req.Reason), "\n") {
+			push(style.Dim("  " + line))
+		}
+	}
+	push(style.Dim("  " + body.Label + ":"))
+	for _, section := range body.Sections {
+		for _, line := range section.Lines {
+			push(styleBodyLine(line, body, style))
+		}
+	}
 	return out
 }
 

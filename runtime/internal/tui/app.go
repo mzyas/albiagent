@@ -954,14 +954,8 @@ func (a *TuiApp) flushRender() {
 	if queueLines := FormatQueuesStrip(a.state.Queues, width, a.style); len(queueLines) > 0 {
 		liveLines = append(liveLines, queueLines...)
 	}
-	if len(a.state.Pending) > 0 {
-		liveLines = append(liveLines,
-			FormatApprovalBanner(a.state.Pending[0], len(a.state.Pending), a.composer.Text() == "", width, a.style)...,
-		)
-	}
-
-	liveLines = append(liveLines, a.style.Dim(strings.Repeat("─", width)))
-	composerRowOffset := len(liveLines)
+	// Everything below the approval box, laid out first: the box gets the rows that are left.
+	footer := []string{a.style.Dim(strings.Repeat("─", width))}
 
 	placeholderText := "Ask Albiagent anything… (/help for commands)"
 	if a.state.Status == "running" {
@@ -976,10 +970,10 @@ func (a *TuiApp) flushRender() {
 		maxComposerRows,
 		a.style.Dim(placeholderText),
 	)
-	liveLines = append(liveLines, laid.Lines...)
+	footer = append(footer, laid.Lines...)
 
 	if a.completion != nil {
-		liveLines = append(liveLines, FormatCompletionMenu(a.completion.items, a.completion.selectedIndex, width, a.style)...)
+		footer = append(footer, FormatCompletionMenu(a.completion.items, a.completion.selectedIndex, width, a.style)...)
 	}
 
 	secretsStatus := a.opts.Secrets.Status()
@@ -992,7 +986,7 @@ func (a *TuiApp) flushRender() {
 		}
 	}
 
-	liveLines = append(liveLines, FormatStatusBar(StatusBarInfo{
+	footer = append(footer, FormatStatusBar(StatusBarInfo{
 		Provider:         a.state.Provider,
 		Model:            a.state.Model,
 		Cwd:              a.state.Cwd,
@@ -1004,6 +998,23 @@ func (a *TuiApp) flushRender() {
 		VaultWarning:     vaultWarning,
 		Hint:             a.hintMessage,
 	}, width, a.style)...)
+
+	if len(a.state.Pending) > 0 {
+		pending := &a.state.Pending[0]
+		room := liveRegionRows(a.terminal.Rows()) - len(footer)
+		if len(liveLines) > 0 {
+			room-- // for the renderer's "lines above" marker, so it never lands on the box
+		}
+		banner := FormatApprovalBanner(pending, len(a.state.Pending), a.composer.Text() == "", width, a.style, room)
+		if !banner.Complete && !pending.printed {
+			pending.printed = true
+			commitLines = append(commitLines, FormatApprovalRequest(pending, width, a.style)...)
+		}
+		liveLines = append(liveLines, banner.Lines...)
+	}
+
+	composerRowOffset := len(liveLines) + 1
+	liveLines = append(liveLines, footer...)
 
 	cursor := &CursorPos{
 		Row: composerRowOffset + laid.Cursor.Row,

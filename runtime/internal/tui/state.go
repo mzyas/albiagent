@@ -23,6 +23,9 @@ type ApprovalRequest struct {
 	Risk     core.Risk
 	Reason   string
 	ScopeKey string
+
+	body    *ApprovalBannerBody // laid out on first use
+	printed bool                // copied to scrollback because the approval box cannot show all of it
 }
 
 // ToolLiveState holds streaming progress for an in-flight tool execution.

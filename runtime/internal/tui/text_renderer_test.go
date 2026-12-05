@@ -198,12 +198,12 @@ func TestFormatApprovalBanner(t *testing.T) {
 		cmdParts[i] = fmt.Sprintf("echo step %d", i)
 	}
 	cmdJSON, _ := json.Marshal(map[string]any{"command": strings.Join(cmdParts, "\n")})
-	cmdBanner := FormatApprovalBanner(ApprovalRequest{
+	cmdBanner := FormatApprovalBanner(&ApprovalRequest{
 		ID:    "a1",
 		Name:  "run_command",
 		Input: cmdJSON,
 		Risk:  core.RiskExec,
-	}, 1, true, 80, style)
+	}, 1, true, 80, style, 100).Lines
 	if !slices.ContainsFunc(cmdBanner, func(l string) bool { return strings.Contains(l, "rm -rf ./important") }) ||
 		!slices.ContainsFunc(cmdBanner, func(l string) bool { return strings.Contains(l, "(+2 more lines)") }) {
 		t.Fatalf("unexpected run_command banner: %v", cmdBanner)
@@ -214,12 +214,12 @@ func TestFormatApprovalBanner(t *testing.T) {
 		"old_string": "const dangerous = true;\nline2",
 		"new_string": "a\nb\nc\nd\ne\nf",
 	})
-	editBanner := FormatApprovalBanner(ApprovalRequest{
+	editBanner := FormatApprovalBanner(&ApprovalRequest{
 		ID:    "a2",
 		Name:  "edit_file",
 		Input: editJSON,
 		Risk:  core.RiskWrite,
-	}, 1, true, 80, style)
+	}, 1, true, 80, style, 100).Lines
 	if !slices.ContainsFunc(editBanner, func(l string) bool { return strings.Contains(l, "- const dangerous = true;") }) ||
 		!slices.ContainsFunc(editBanner, func(l string) bool { return strings.Contains(l, "+ a") }) ||
 		!slices.ContainsFunc(editBanner, func(l string) bool { return strings.Contains(l, "(+2 more added)") }) {

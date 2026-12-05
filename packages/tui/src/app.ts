@@ -6,6 +6,7 @@ import {
   activeModelContextWindow,
   type CompletionDisplayItem,
   formatApprovalBanner,
+  formatApprovalRequest,
   formatCommittedItem,
   formatCompletionMenu,
   formatContextSummary,
@@ -17,8 +18,8 @@ import {
   formatVaultAttention,
 } from "./format.js";
 import { type KeyEvent, KeyParser } from "./keys.js";
-import { RenderScheduler, ScreenRenderer } from "./renderer.js";
-import { applyEvent, createChatState, drainCommittedItems, type TuiChatState } from "./state.js";
+import { liveRegionRows, RenderScheduler, ScreenRenderer } from "./renderer.js";
+import { type ApprovalRequest, applyEvent, createChatState, drainCommittedItems, type TuiChatState } from "./state.js";
 import { createStyle, NodeTerminalIO, type Style, type TerminalIO, TerminalSession } from "./terminal.js";
 import { sanitizeInlineText, visibleWidth } from "./text.js";
 
@@ -65,6 +66,8 @@ export class TuiApp {
   private unsubSession?: () => void;
   private unsubs: Array<() => void> = [];
   private pendingScrollback: string[] = [];
+  /** Requests already copied to scrollback because their box cannot show all of them. */
+  private printedRequests = new WeakSet<ApprovalRequest>();
   private completion: ActiveCompletion | null = null;
   private mentionSeq = 0;
   private exitArmedUntil = 0;
@@ -159,6 +162,7 @@ export class TuiApp {
     this.mentionSeq++;
 
     this.state = createChatState();
+    this.printedRequests = new WeakSet();
     const snap = managed.session.snapshot();
     applyEvent(this.state, { type: "snapshot", ...snap });
 
@@ -676,15 +680,7 @@ export class TuiApp {
       liveLines.push(...queueLines);
     }
 
-    const pending = this.state.pending[0];
-    if (pending) {
-      liveLines.push(
-        ...formatApprovalBanner(pending, this.state.pending.length, this.composer.text === "", width, this.style),
-      );
-    }
-
-    liveLines.push(this.style.dim("─".repeat(width)));
-    const composerRowOffset = liveLines.length;
+    // Everything below the approval box, laid out first: the box gets the rows that are left.
     const placeholder =
       this.state.status === "running"
         ? this.style.dim("Type to steer (Enter) or follow up (Alt+Enter)…")
@@ -697,16 +693,16 @@ export class TuiApp {
       MAX_COMPOSER_LINES,
       placeholder,
     );
-    liveLines.push(...laid.lines);
+    const footer: string[] = [this.style.dim("─".repeat(width)), ...laid.lines];
 
     if (this.completion) {
-      liveLines.push(...formatCompletionMenu(this.completion.items, this.completion.selectedIndex, width, this.style));
+      footer.push(...formatCompletionMenu(this.completion.items, this.completion.selectedIndex, width, this.style));
     }
 
     const secretsStatus = this.opts.secrets.status();
     const vaultWarning = formatVaultAttention(secretsStatus, this.state.provider) !== null;
     const contextWindow = activeModelContextWindow(secretsStatus, this.state.provider, this.state.model);
-    liveLines.push(
+    footer.push(
       ...formatStatusBar(
         {
           provider: this.state.provider,
@@ -724,6 +720,28 @@ export class TuiApp {
         this.style,
       ),
     );
+
+    const pending = this.state.pending[0];
+    if (pending) {
+      // Keep a row free for the renderer's "lines above" marker so it never lands on the box.
+      const room = liveRegionRows(this.terminal.rows) - footer.length - (liveLines.length > 0 ? 1 : 0);
+      const banner = formatApprovalBanner(
+        pending,
+        this.state.pending.length,
+        this.composer.text === "",
+        width,
+        this.style,
+        room,
+      );
+      if (!banner.complete && !this.printedRequests.has(pending)) {
+        this.printedRequests.add(pending);
+        for (const line of formatApprovalRequest(pending, width, this.style)) commitLines.push(line);
+      }
+      liveLines.push(...banner.lines);
+    }
+
+    const composerRowOffset = liveLines.length + 1;
+    liveLines.push(...footer);
 
     this.renderer.render({
       ...(commitLines.length > 0 ? { commitLines } : {}),

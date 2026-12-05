@@ -10,10 +10,13 @@ export {
 } from "./commands.js";
 export { activeTrigger, applyCompletion, Composer, formatMention, type Trigger } from "./composer.js";
 export {
+  type ApprovalBanner,
+  type ApprovalBody,
   activeModelContextWindow,
   approvalBody,
   type CompletionDisplayItem,
   formatApprovalBanner,
+  formatApprovalRequest,
   formatCommittedItem,
   formatCompletionMenu,
   formatContextSummary,
@@ -30,7 +33,7 @@ export {
 } from "./format.js";
 export { type KeyEvent, KeyParser } from "./keys.js";
 export { renderMarkdown } from "./markdown.js";
-export { type RenderFrame, RenderScheduler, ScreenRenderer } from "./renderer.js";
+export { liveRegionRows, type RenderFrame, RenderScheduler, ScreenRenderer } from "./renderer.js";
 export {
   type ApprovalRequest,
   applyEvent,
