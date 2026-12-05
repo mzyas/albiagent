@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveCliMode } from "../dist/mode.js";
+import { resolveCliMode, vaultNeededAtStart } from "../dist/mode.js";
 
 test("resolveCliMode defaults to TUI in TTY and web panel outside TTY", () => {
   assert.deepEqual(resolveCliMode({ tui: false, web: false, noPanel: false }, true), {
@@ -42,4 +42,25 @@ test("resolveCliMode rejects conflicting flags, non-TTY --tui, and --port in TUI
   const portInTui = resolveCliMode({ tui: false, web: false, noPanel: false, port: "3000" }, true);
   assert.equal(portInTui.ok, false);
   if (!portInTui.ok) assert.match(portInTui.message, /--web/);
+});
+
+test("vaultNeededAtStart asks the OS credential store only when keys are needed right away", () => {
+  const missing = { keychainPending: true, state: "uninitialized" };
+  const keychain = { keychainPending: true, state: "locked" };
+  const opened = { keychainPending: false, state: "unlocked" };
+
+  // A missing vault holds no keys: nothing to unlock, whatever the mode or provider.
+  for (const mode of ["prompt", "tui", "web"]) {
+    assert.equal(vaultNeededAtStart(mode, missing, "api-key"), false);
+    assert.equal(vaultNeededAtStart(mode, missing, "none"), false);
+  }
+  // An os-keychain vault: a headless run with a provider that needs no key leaves it shut.
+  assert.equal(vaultNeededAtStart("prompt", keychain, "none"), false);
+  assert.equal(vaultNeededAtStart("prompt", keychain, "api-key"), true);
+  assert.equal(vaultNeededAtStart("prompt", keychain, "bearer"), true);
+  // The TUI and the panel show the keys at once, and may switch to a provider that needs one.
+  assert.equal(vaultNeededAtStart("tui", keychain, "none"), true);
+  assert.equal(vaultNeededAtStart("web", keychain, "none"), true);
+  // Nothing left to do.
+  assert.equal(vaultNeededAtStart("web", opened, "api-key"), false);
 });
