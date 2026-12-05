@@ -92,11 +92,9 @@ func DefaultCapabilitiesForRisk(risk Risk) []ToolCapability {
 	}
 }
 
-// CreateRiskPolicy creates an ApprovalPolicy backed by an auto-approved Risk allowlist.
+// CreateRiskPolicy creates an ApprovalPolicy backed by an auto-approved Risk allowlist. With an empty
+// list every call asks; the default for a session that names no list is NewSession's.
 func CreateRiskPolicy(autoApprove ...Risk) ApprovalPolicy {
-	if len(autoApprove) == 0 {
-		autoApprove = []Risk{RiskRead}
-	}
 	allowed := make(map[Risk]struct{}, len(autoApprove))
 	for _, r := range autoApprove {
 		allowed[r] = struct{}{}
