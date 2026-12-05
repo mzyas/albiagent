@@ -1,5 +1,5 @@
 import { type HistoryTarget, normalizeHistory, replaysNatively } from "../history.js";
-import { isPlainObject, parseSseData } from "../internal.js";
+import { isPlainObject, parseSseData, truncatedStreamError } from "../internal.js";
 import type {
   ContentPart,
   Message,
@@ -71,6 +71,7 @@ interface GoogleStreamChunk {
     content?: { parts?: GoogleWirePart[]; role?: string };
     finishReason?: string;
   }>;
+  promptFeedback?: { blockReason?: string };
   usageMetadata?: {
     promptTokenCount?: number;
     candidatesTokenCount?: number;
@@ -130,6 +131,8 @@ export class GoogleProvider implements Provider {
 
     let text = "";
     let finishReason: string | undefined;
+    let sawCandidate = false;
+    let promptBlocked = false;
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheReadTokens: number | undefined;
@@ -152,8 +155,11 @@ export class GoogleProvider implements Provider {
         }
       }
 
+      if (chunk.promptFeedback?.blockReason) promptBlocked = true;
+
       const candidate = chunk.candidates?.[0];
       if (!candidate) continue;
+      sawCandidate = true;
       if (candidate.finishReason) finishReason = candidate.finishReason;
 
       for (const rawPart of candidate.content?.parts ?? []) {
@@ -181,6 +187,10 @@ export class GoogleProvider implements Provider {
           }
         }
       }
+    }
+    // A blocked prompt is answered with the block reason alone: there is no candidate to finish.
+    if (!finishReason && !(promptBlocked && !sawCandidate)) {
+      throw truncatedStreamError("Google", "a finishReason", req.signal);
     }
 
     const content: ContentPart[] = [];
