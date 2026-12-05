@@ -129,11 +129,16 @@ const cwd = path.resolve(values.cwd ?? process.cwd());
 
 // Credentials come only from the vault; endpoint definitions come from providers.json.
 // Missing keys become placeholder providers, so the panel can still start and be used to add them.
-// The vault is opened without asking the OS credential store yet (a process spawn: PowerShell on
-// Windows); see vaultNeededAtStart below for when that happens.
+// Opening the vault does not ask the OS credential store yet (a process spawn: PowerShell on Windows).
 const [vault, config] = await Promise.all([VaultStore.open({ deferKeychain: true }), ProviderConfigStore.open()]);
 const registry = createVaultRegistry(vault, {}, config);
 process.once("exit", () => vault.lock());
+// An existing os-keychain vault is unlocked now, before anything reads the registry, which was built
+// without its keys and overrides. With no vault there is nothing to ask until the panel shows one.
+if (vaultNeededAtStart(vault)) {
+  await vault.ready();
+  registerVaultProviders(registry, vault, {}, config);
+}
 
 // Saved conversations live beside the vault. `--continue` / `--resume` pick one to carry on.
 const store = new SessionStore(defaultSessionsDir());
@@ -171,14 +176,6 @@ const def = config.get(providerId);
 if (!def) {
   const extra = config.error ? ` (${config.error})` : "";
   fail(`unknown provider "${providerId}". Available: ${config.ids().join(", ")}${extra}`);
-}
-
-// Unlock an os-keychain vault now if this run needs its keys from the start; the registry was built
-// without them. Otherwise whatever needs the vault later finishes opening it on first use: the
-// panel's /secrets routes, tool secrets, and subagents that name a provider.
-if (vaultNeededAtStart(mode, vault, def.auth)) {
-  await vault.ready();
-  registerVaultProviders(registry, vault, {}, config);
 }
 
 if (values.prompt !== undefined) {
@@ -303,8 +300,7 @@ const vaultLine = (() => {
   if (vault.error) return `Vault: ${vault.error}`;
   const activeDef = config.get(session.providerId);
   if (activeDef?.auth === "none" && vault.state !== "unlocked") {
-    const state = vault.keychainPending && vault.state === "locked" ? "not opened yet" : vault.state;
-    return `Vault: ${state} (${session.providerId} requires no API key)`;
+    return `Vault: ${vault.state} (${session.providerId} requires no API key)`;
   }
   if (vault.state === "uninitialized") return `Vault: empty — add API keys under "API Keys" in the panel`;
   if (vault.state === "locked") return `Vault: locked — unlock it under "API Keys" in the panel`;

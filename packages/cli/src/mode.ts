@@ -52,21 +52,14 @@ export function resolveCliMode(input: CliModeInput, isTTY: boolean): CliModeResu
 }
 
 /**
- * Whether the vault must finish opening (`VaultStore.ready`: asking the OS credential store, which
- * spawns PowerShell on Windows) before the CLI starts, for a vault opened with `deferKeychain`.
- * - A missing vault holds no keys. Only the mode a new one would get depends on the store, and the
+ * Whether the CLI must finish opening a vault opened with `deferKeychain` (`VaultStore.ready`: asking
+ * the OS credential store, which spawns PowerShell on Windows) before it goes on.
+ * - A missing vault holds nothing. Only the mode a new one would get depends on the store, and the
  *   panel asks for that when it shows the vault (its routes call `SecretManager.ready`).
- * - An os-keychain vault holds keys. A provider that needs one needs it for the first turn; the
- *   TUI and the panel show the keys at once and can switch to such a provider. Only a headless run
- *   with a provider that needs no key (`auth: "none"`) leaves it shut; tool secrets
- *   (`VaultSecretResolver`) and subagents that name a provider (`ProviderRegistry.prepare`) open it
- *   on first use.
+ * - An os-keychain vault must be open whatever the run needs: besides keys it holds each provider's
+ *   model and base URL overrides, also for providers that need no key (`auth: "none"`), and a resumed
+ *   session's model is compared with them (`resumeChoice`).
  */
-export function vaultNeededAtStart(
-  mode: CliMode,
-  vault: { keychainPending: boolean; state: string },
-  providerAuth: string,
-): boolean {
-  if (!vault.keychainPending || vault.state === "uninitialized") return false;
-  return mode !== "prompt" || providerAuth !== "none";
+export function vaultNeededAtStart(vault: { keychainPending: boolean; state: string }): boolean {
+  return vault.keychainPending && vault.state !== "uninitialized";
 }
