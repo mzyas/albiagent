@@ -148,6 +148,8 @@ export type ProviderHeaders = Record<string, string | null>;
 export interface AnthropicCompat {
   supportsEagerToolInputStreaming?: boolean;
   supportsFallbacks?: boolean;
+  /** Send `cache_control` so the provider can cache the prompt. On unless false. */
+  supportsPromptCaching?: boolean;
   thinkingMode?: "adaptive" | "none";
 }
 
@@ -173,6 +175,8 @@ export interface GoogleCompat {
   includeThoughts?: boolean;
   thinkingBudget?: number;
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
+  /** Keep the start of the prompt in a `cachedContents` resource. Off unless true. */
+  explicitCaching?: boolean;
 }
 
 export type ProviderCompat = AnthropicCompat | OpenAICompletionsCompat | OpenAIResponsesCompat | GoogleCompat;

@@ -150,6 +150,157 @@ func TestListModelsGoogleFiltersAndPages(t *testing.T) {
 	}
 }
 
+func TestListModelsGoogleVertex(t *testing.T) {
+	var gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path + "?" + r.URL.RawQuery
+		gotAuth = r.Header.Get("authorization")
+		_, _ = w.Write([]byte(`{"models":[
+			{"name":"projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-pro","inputTokenLimit":1048576,"supportedGenerationMethods":["generateContent"]}
+		]}`))
+	}))
+	defer srv.Close()
+
+	got, err := ListModels(context.Background(), nil, ResolvedProviderConfig{
+		API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeBearer, APIKey: "gcp-tok",
+		BaseURL: srv.URL + "/v1/projects/my-proj/locations/us-central1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer gcp-tok" || !strings.HasPrefix(gotPath, "/v1/projects/my-proj/locations/us-central1/publishers/google/models?") || !strings.Contains(gotPath, "pageSize=1000") {
+		t.Fatalf("unexpected vertex models request: auth=%q path=%q", gotAuth, gotPath)
+	}
+	if len(got) != 1 || got[0].ID != "gemini-2.5-pro" || got[0].ContextWindow != 1048576 {
+		t.Fatalf("unexpected vertex models parsed: %+v", got)
+	}
+}
+
+func TestListModelsGoogleHybridGateway(t *testing.T) {
+	t.Run("parses OpenAI-style data list from hybrid gateway", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1beta/models" || r.Header.Get("x-goog-api-key") != "gw-key" {
+				http.Error(w, "bad request: "+r.URL.Path, http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"google-vertex/gemini-3.8-flash","context_length":1048576}]}`))
+		}))
+		defer srv.Close()
+
+		got, err := ListModels(context.Background(), nil, ResolvedProviderConfig{
+			API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey, APIKey: "gw-key",
+			BaseURL: srv.URL + "/v1beta",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].ID != "google-vertex/gemini-3.8-flash" || got[0].ContextWindow != 1048576 {
+			t.Fatalf("unexpected hybrid models: %+v", got)
+		}
+	})
+
+	t.Run("vertex baseURL falls back to apiRoot/models when publisher models returns 404", func(t *testing.T) {
+		var paths []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			if r.Header.Get("x-goog-api-key") != "gw-key" {
+				http.Error(w, "missing key", http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Path == "/v1/projects/my-proj/locations/global/publishers/google/models" {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			if r.URL.Path == "/v1/models" {
+				_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"google-vertex/gemini-3.8-flash","context_window":1048576}]}`))
+				return
+			}
+			http.Error(w, "unexpected: "+r.URL.Path, http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		got, err := ListModels(context.Background(), nil, ResolvedProviderConfig{
+			API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey, APIKey: "gw-key",
+			BaseURL: srv.URL + "/v1/projects/my-proj/locations/global",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(paths) != 2 || paths[0] != "/v1/projects/my-proj/locations/global/publishers/google/models" || paths[1] != "/v1/models" {
+			t.Fatalf("expected fallback from publisher models to apiRoot/models, got %v", paths)
+		}
+		if len(got) != 1 || got[0].ID != "google-vertex/gemini-3.8-flash" || got[0].ContextWindow != 1048576 {
+			t.Fatalf("unexpected fallback models: %+v", got)
+		}
+	})
+
+	t.Run("vertex baseURL returns clean error when both models endpoints return 404", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "not found", http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		_, err := ListModels(context.Background(), nil, ResolvedProviderConfig{
+			API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey, APIKey: "gw-key",
+			BaseURL: srv.URL + "/v1/projects/my-proj/locations/global",
+		})
+		if err == nil || !strings.Contains(err.Error(), "does not offer a model list") {
+			t.Fatalf("expected clean 404 message, got %v", err)
+		}
+	})
+
+	t.Run("bare baseURL tries /v1beta/models first and succeeds when served there", func(t *testing.T) {
+		var gotPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-2.5-pro"}]}`))
+		}))
+		defer srv.Close()
+
+		got, err := ListModels(context.Background(), nil, ResolvedProviderConfig{
+			API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey, APIKey: "gw-key",
+			BaseURL: srv.URL,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotPath != "/v1beta/models" || len(got) != 1 || got[0].ID != "gemini-2.5-pro" {
+			t.Fatalf("gotPath=%q got=%+v", gotPath, got)
+		}
+	})
+
+	t.Run("bare baseURL falls back to root /models when /v1beta/models returns 404", func(t *testing.T) {
+		var paths []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			if r.URL.Path == "/v1beta/models" {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			if r.URL.Path == "/models" {
+				_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"google-vertex/gemini-3.8-flash","context_length":1048576}]}`))
+				return
+			}
+			http.Error(w, "unexpected: "+r.URL.Path, http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		got, err := ListModels(context.Background(), nil, ResolvedProviderConfig{
+			API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey, APIKey: "gw-key",
+			BaseURL: srv.URL,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(paths) != 2 || paths[0] != "/v1beta/models" || paths[1] != "/models" {
+			t.Fatalf("expected fallback from /v1beta/models to /models, got %v", paths)
+		}
+		if len(got) != 1 || got[0].ID != "google-vertex/gemini-3.8-flash" || got[0].ContextWindow != 1048576 {
+			t.Fatalf("unexpected fallback models: %+v", got)
+		}
+	})
+}
+
 func TestListModelsErrors(t *testing.T) {
 	cfg := func(url string) ResolvedProviderConfig {
 		return ResolvedProviderConfig{API: types.WireAPIOpenAICompletions, Auth: types.AuthModeAPIKey, APIKey: "k", BaseURL: url}

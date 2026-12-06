@@ -30,11 +30,13 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: () =
   const [thinkingMode, setThinkingMode] = createSignal("none");
   const [eagerToolInput, setEagerToolInput] = createSignal(false);
   const [fallbacks, setFallbacks] = createSignal(false);
+  const [promptCaching, setPromptCaching] = createSignal(true);
   const [respStore, setRespStore] = createSignal(false);
   const [respEncrypted, setRespEncrypted] = createSignal(false);
   const [respEffort, setRespEffort] = createSignal("");
   const [googleThoughts, setGoogleThoughts] = createSignal(true);
   const [googleThinkingLevel, setGoogleThinkingLevel] = createSignal("");
+  const [googleExplicitCaching, setGoogleExplicitCaching] = createSignal(false);
   const [key, setKey] = createSecretSignal();
 
   const blocked = () => addProviderBlock(props.status);
@@ -59,9 +61,18 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: () =
         nonNullContent: nonNullContent(),
         developerRole: developerRole(),
       },
-      anthropic: { thinkingMode: thinkingMode(), eagerToolInput: eagerToolInput(), fallbacks: fallbacks() },
+      anthropic: {
+        thinkingMode: thinkingMode(),
+        eagerToolInput: eagerToolInput(),
+        fallbacks: fallbacks(),
+        promptCaching: promptCaching(),
+      },
       responses: { store: respStore(), includeEncryptedReasoning: respEncrypted(), reasoningEffort: respEffort() },
-      google: { includeThoughts: googleThoughts(), thinkingLevel: googleThinkingLevel() },
+      google: {
+        includeThoughts: googleThoughts(),
+        thinkingLevel: googleThinkingLevel(),
+        explicitCaching: googleExplicitCaching(),
+      },
     });
     // A key typed before switching the authentication to "none" is not sent.
     const saved = await addProvider(payload, String(payload.id), auth() === "none" ? "" : key());
@@ -162,6 +173,9 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: () =
             <Checkbox checked={fallbacks()} onChange={setFallbacks}>
               Enable Anthropic fallbacks
             </Checkbox>
+            <Checkbox checked={promptCaching()} onChange={setPromptCaching}>
+              Prompt caching (send cache_control; turn off if the endpoint rejects it)
+            </Checkbox>
           </div>
         </Match>
         <Match when={wire() === "openai-responses"}>
@@ -199,6 +213,9 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: () =
             </Field>
             <Checkbox checked={googleThoughts()} onChange={setGoogleThoughts}>
               Include thought summaries
+            </Checkbox>
+            <Checkbox checked={googleExplicitCaching()} onChange={setGoogleExplicitCaching}>
+              Explicit context caching (cachedContents; billed for storage, off by default)
             </Checkbox>
           </div>
         </Match>

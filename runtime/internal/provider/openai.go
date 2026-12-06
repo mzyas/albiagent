@@ -184,9 +184,11 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 				Message string `json:"message"`
 			} `json:"error"`
 			Usage *struct {
-				PromptTokens        int `json:"prompt_tokens"`
-				CompletionTokens    int `json:"completion_tokens"`
-				PromptTokensDetails *struct {
+				PromptTokens int `json:"prompt_tokens"`
+				// DeepSeek reports its cache hits here instead of in prompt_tokens_details.
+				PromptCacheHitTokens *int `json:"prompt_cache_hit_tokens"`
+				CompletionTokens     int  `json:"completion_tokens"`
+				PromptTokensDetails  *struct {
 					CachedTokens *int `json:"cached_tokens"`
 				} `json:"prompt_tokens_details"`
 			} `json:"usage"`
@@ -215,8 +217,12 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 		if chunk.Usage != nil {
 			inputTokens = chunk.Usage.PromptTokens
 			outputTokens = chunk.Usage.CompletionTokens
-			if chunk.Usage.PromptTokensDetails != nil && chunk.Usage.PromptTokensDetails.CachedTokens != nil {
-				v := *chunk.Usage.PromptTokensDetails.CachedTokens
+			hits := chunk.Usage.PromptCacheHitTokens
+			if d := chunk.Usage.PromptTokensDetails; d != nil && d.CachedTokens != nil {
+				hits = d.CachedTokens
+			}
+			if hits != nil {
+				v := *hits
 				cacheRead = &v
 			}
 		}
@@ -288,7 +294,7 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 		},
 		StopReason: mapOpenAIFinish(finishReason),
 		Usage: types.Usage{
-			InputTokens:     inputTokens,
+			InputTokens:     uncachedInput(inputTokens, cacheRead),
 			OutputTokens:    outputTokens,
 			CacheReadTokens: cacheRead,
 		},

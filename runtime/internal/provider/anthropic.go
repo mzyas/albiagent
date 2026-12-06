@@ -40,6 +40,7 @@ type AnthropicOptions struct {
 type AnthropicCompat struct {
 	SupportsEagerToolInputStreaming *bool
 	SupportsFallbacks               *bool
+	SupportsPromptCaching           *bool  // send cache_control; on unless false
 	ThinkingMode                    string // "adaptive" (default) | "none"
 }
 
@@ -126,6 +127,9 @@ func (p *AnthropicProvider) effectiveCompat(model string) (AnthropicCompat, *Ant
 			}
 			if m.Compat.SupportsFallbacks != nil {
 				compat.SupportsFallbacks = m.Compat.SupportsFallbacks
+			}
+			if m.Compat.SupportsPromptCaching != nil {
+				compat.SupportsPromptCaching = m.Compat.SupportsPromptCaching
 			}
 			if m.Compat.ThinkingMode != "" {
 				compat.ThinkingMode = m.Compat.ThinkingMode
@@ -236,7 +240,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 
 	var stopReason string
 	var inputTokens, outputTokens int
-	var cacheRead *int
+	var cacheRead, cacheWrite *int
 	stopped := false
 
 	err = ParseSSEData(ctx, resp.Body, DefaultMaxSSEEventBytes, func(_ string, raw string) error {
@@ -255,15 +259,17 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 			Message *struct {
 				StopReason string `json:"stop_reason"`
 				Usage      struct {
-					InputTokens          int  `json:"input_tokens"`
-					OutputTokens         int  `json:"output_tokens"`
-					CacheReadInputTokens *int `json:"cache_read_input_tokens"`
+					InputTokens              int  `json:"input_tokens"`
+					CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
+					OutputTokens             int  `json:"output_tokens"`
+					CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
 				} `json:"usage"`
 			} `json:"message"`
 			Usage *struct {
-				InputTokens          *int `json:"input_tokens"`
-				OutputTokens         int  `json:"output_tokens"`
-				CacheReadInputTokens *int `json:"cache_read_input_tokens"`
+				InputTokens              *int `json:"input_tokens"`
+				CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
+				OutputTokens             int  `json:"output_tokens"`
+				CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
 			} `json:"usage"`
 			Error *struct {
 				Message string `json:"message"`
@@ -289,6 +295,10 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 				if env.Message.Usage.CacheReadInputTokens != nil {
 					v := *env.Message.Usage.CacheReadInputTokens
 					cacheRead = &v
+				}
+				if env.Message.Usage.CacheCreationInputTokens != nil {
+					v := *env.Message.Usage.CacheCreationInputTokens
+					cacheWrite = &v
 				}
 				if env.Message.StopReason != "" {
 					stopReason = env.Message.StopReason
@@ -348,6 +358,10 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 			}
 			if env.Usage != nil {
 				outputTokens = env.Usage.OutputTokens
+				if env.Usage.CacheCreationInputTokens != nil {
+					v := *env.Usage.CacheCreationInputTokens
+					cacheWrite = &v
+				}
 				if env.Usage.InputTokens != nil {
 					inputTokens = *env.Usage.InputTokens
 				}
@@ -431,7 +445,8 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 		},
 		StopReason: mapAnthropicStop(stopReason),
 		Usage: types.Usage{
-			InputTokens:     inputTokens,
+			// Tokens written to the cache were processed afresh, so they count as input: only reads are not.
+			InputTokens:     inputTokens + valueOrZero(cacheWrite),
 			OutputTokens:    outputTokens,
 			CacheReadTokens: cacheRead,
 		},
@@ -492,11 +507,17 @@ func BuildAnthropicParams(req types.TurnRequest, opts BuildAnthropicParamsOption
 	if providerID == "" {
 		providerID = "anthropic"
 	}
+	messages := ToAnthropicMessages(req.Messages, req.Model, providerID)
+	var system any = req.System
+	if opts.Compat.SupportsPromptCaching == nil || *opts.Compat.SupportsPromptCaching {
+		system = cachedSystem(req.System)
+		markCacheBreakpoints(messages)
+	}
 	params := map[string]any{
 		"model":      req.Model,
 		"max_tokens": maxTokens,
-		"system":     req.System,
-		"messages":   ToAnthropicMessages(req.Messages, req.Model, providerID),
+		"system":     system,
+		"messages":   messages,
 		"tools":      tools,
 	}
 	if thinkingMode == "adaptive" {
@@ -662,6 +683,7 @@ func anthropicCompatFromVault(c vault.ProviderCompat) AnthropicCompat {
 	return AnthropicCompat{
 		SupportsEagerToolInputStreaming: c.SupportsEagerToolInputStreaming,
 		SupportsFallbacks:               c.SupportsFallbacks,
+		SupportsPromptCaching:           c.SupportsPromptCaching,
 		ThinkingMode:                    c.ThinkingMode,
 	}
 }

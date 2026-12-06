@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
@@ -22,6 +23,9 @@ type GoogleCompat struct {
 	IncludeThoughts *bool
 	ThinkingBudget  *int
 	ThinkingLevel   string
+	// ExplicitCaching keeps the start of the prompt in a `cachedContents` resource (see google_cache.go). Off
+	// unless true: the models already cache on their own for free, and the resource is billed for storage.
+	ExplicitCaching *bool
 }
 
 // GoogleModelOverride configures per-model overrides for GoogleProvider.
@@ -61,6 +65,7 @@ type GoogleProvider struct {
 	compat         GoogleCompat
 	modelOverrides map[string]GoogleModelOverride
 	client         *http.Client
+	cache          *googleCacheIndex
 }
 
 // NewGoogleProvider constructs a GoogleProvider.
@@ -91,6 +96,7 @@ func NewGoogleProvider(opts GoogleOptions) *GoogleProvider {
 		compat:         opts.Compat,
 		modelOverrides: opts.ModelOverrides,
 		client:         httpClientOrDefault(opts.HTTPClient),
+		cache:          newGoogleCacheIndex(),
 	}
 }
 
@@ -115,6 +121,9 @@ func (p *GoogleProvider) effectiveCompat(model string) (GoogleCompat, *GoogleMod
 			if m.Compat.ThinkingLevel != "" {
 				compat.ThinkingLevel = m.Compat.ThinkingLevel
 			}
+			if m.Compat.ExplicitCaching != nil {
+				compat.ExplicitCaching = m.Compat.ExplicitCaching
+			}
 		}
 	}
 	return compat, ov
@@ -131,51 +140,24 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 		Compat:    compat,
 		MaxTokens: maxTokens,
 	})
-	bodyBytes, err := fsutil.MarshalJSONNoEscape(body)
-	if err != nil {
-		return types.TurnResult{}, err
-	}
 	endpoint, err := BuildGoogleStreamURL(p.baseURL, req.Model)
 	if err != nil {
 		return types.TurnResult{}, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return types.TurnResult{}, err
+	sent, use := body, googleCacheUse{}
+	if compat.ExplicitCaching != nil && *compat.ExplicitCaching {
+		sent, use = p.useExplicitCache(ctx, req.Model, ov, body)
 	}
-	httpReq.Header.Set("content-type", "application/json")
-	httpReq.Header.Set("accept", "text/event-stream")
-	switch p.auth {
-	case types.AuthModeNone:
-		// No auth header
-	case types.AuthModeBearer:
-		if p.apiKey != "" {
-			httpReq.Header.Set("authorization", "Bearer "+p.apiKey)
-		}
-	default:
-		if p.apiKey != "" {
-			httpReq.Header.Set("x-goog-api-key", p.apiKey)
-		}
+	resp, err := p.postStream(ctx, endpoint, sent, ov)
+	if err != nil && use.key != "" && googleCacheRejected(err) {
+		// The cache is gone or does not fit: ask again with the whole prompt, and stop using it.
+		p.dropGoogleCache(use)
+		resp, err = p.postStream(ctx, endpoint, body, ov)
 	}
-	var ovHeaders types.ProviderHeaders
-	if ov != nil {
-		ovHeaders = ov.Headers
-	}
-	applyHeaders(httpReq.Header, p.headers, ovHeaders)
-
-	resp, err := p.client.Do(httpReq)
 	if err != nil {
 		return types.TurnResult{}, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := readErrorSnippet(resp.Body, 600)
-		if detail != "" {
-			return types.TurnResult{}, fmt.Errorf("Google API error (%d): %s", resp.StatusCode, detail)
-		}
-		return types.TurnResult{}, fmt.Errorf("Google API error (%d).", resp.StatusCode)
-	}
 
 	var textBuf strings.Builder
 	var finishReason string
@@ -317,26 +299,242 @@ func (p *GoogleProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 		},
 		StopReason: mapGoogleFinishReason(finishReason, len(calls) > 0),
 		Usage: types.Usage{
-			InputTokens:     inputTokens,
+			InputTokens:     uncachedInput(inputTokens, cacheRead),
 			OutputTokens:    outputTokens,
 			CacheReadTokens: cacheRead,
 		},
 	}, nil
 }
 
-// BuildGoogleStreamURL constructs the Gemini SSE streaming endpoint URL while preserving query params.
-func BuildGoogleStreamURL(baseURL, model string) (string, error) {
+// newRequest builds a request to the API with the provider's authentication and headers. accept, when set, is
+// sent before the configured headers so those can still override it.
+func (p *GoogleProvider) newRequest(ctx context.Context, method, endpoint string, body []byte, ov *GoogleModelOverride, accept string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("content-type", "application/json")
+	if accept != "" {
+		req.Header.Set("accept", accept)
+	}
+	switch p.auth {
+	case types.AuthModeNone:
+		// No auth header
+	case types.AuthModeBearer:
+		if p.apiKey != "" {
+			req.Header.Set("authorization", "Bearer "+p.apiKey)
+		}
+	default:
+		if p.apiKey != "" {
+			req.Header.Set("x-goog-api-key", p.apiKey)
+		}
+	}
+	var ovHeaders types.ProviderHeaders
+	if ov != nil {
+		ovHeaders = ov.Headers
+	}
+	applyHeaders(req.Header, p.headers, ovHeaders)
+	return req, nil
+}
+
+// postStream sends a generateContent request and returns its event stream, or a *googleStatusError when the API
+// answers with anything but success.
+func (p *GoogleProvider) postStream(ctx context.Context, endpoint string, body map[string]any, ov *GoogleModelOverride) (*http.Response, error) {
+	bodyBytes, err := fsutil.MarshalJSONNoEscape(body)
+	if err != nil {
+		return nil, err
+	}
+	httpReq, err := p.newRequest(ctx, http.MethodPost, endpoint, bodyBytes, ov, "text/event-stream")
+	if err != nil {
+		return nil, err
+	}
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail := readErrorSnippet(resp.Body, 600)
+		resp.Body.Close()
+		return nil, &googleStatusError{status: resp.StatusCode, detail: detail}
+	}
+	return resp, nil
+}
+
+var (
+	vertexBasePathRe       = regexp.MustCompile(`^(.*)/projects/([A-Za-z0-9][A-Za-z0-9._:-]*)/locations/([A-Za-z0-9][A-Za-z0-9_-]*)(?:/publishers/([A-Za-z0-9][A-Za-z0-9_-]*))?$`)
+	googleVersionSegmentRe = regexp.MustCompile(`^v\d+(?:alpha\d*|beta\d*)?$`)
+	googlePublisherPathRe  = regexp.MustCompile(`/publishers/[A-Za-z0-9][A-Za-z0-9_-]*$`)
+)
+
+// normalizeGoogleAPIBasePath appends "/v1beta" to a non-Vertex Gemini base path when no version
+// segment (e.g. "v1", "v1beta", "v1alpha") or publisher path (e.g. Vertex Express Mode
+// "/v1/publishers/google") is present, matching GOOGLE_GEMINI_BASE_URL and Google GenAI SDKs.
+func normalizeGoogleAPIBasePath(basePath string) (string, bool) {
+	trimmed := strings.TrimRight(basePath, "/")
+	if googlePublisherPathRe.MatchString(trimmed) {
+		return trimmed, false
+	}
+	lastSeg := trimmed
+	if _, after, ok := strings.CutLast(trimmed, "/"); ok {
+		lastSeg = after
+	}
+	if googleVersionSegmentRe.MatchString(lastSeg) {
+		return trimmed, false
+	}
+	return trimmed + "/v1beta", true
+}
+
+type vertexEndpoint struct {
+	apiRoot   string // path prefix before "/projects/..." (e.g. "/v1", "/v1beta1"), trimmed of trailing "/"
+	project   string
+	location  string
+	publisher string // defaults to "google" when omitted in baseURL
+}
+
+func (v vertexEndpoint) parent() string        { return "projects/" + v.project + "/locations/" + v.location }
+func (v vertexEndpoint) publisherPath() string { return v.parent() + "/publishers/" + v.publisher }
+
+func parseVertexBasePath(basePath string) (vertexEndpoint, bool) {
+	trimmed := strings.TrimRight(basePath, "/")
+	m := vertexBasePathRe.FindStringSubmatch(trimmed)
+	if m == nil || strings.Contains(m[2], "..") {
+		return vertexEndpoint{}, false
+	}
+	pub := m[4]
+	if pub == "" {
+		pub = "google"
+	}
+	return vertexEndpoint{
+		apiRoot:   strings.TrimRight(m[1], "/"),
+		project:   m[2],
+		location:  m[3],
+		publisher: pub,
+	}, true
+}
+
+func cleanGoogleModelID(model string) string {
+	if _, after, ok := strings.CutLast(model, "/models/"); ok && after != "" {
+		return after
+	}
+	return strings.TrimPrefix(model, "models/")
+}
+
+type googleEndpoint struct {
+	base         *url.URL
+	rawBasePath  string
+	apiBase      string
+	vertex       vertexEndpoint
+	isVertex     bool
+	defaultedVer bool
+}
+
+func parseGoogleBaseURL(baseURL string) (googleEndpoint, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return "", err
+		return googleEndpoint{}, err
 	}
-	cleanModel := strings.TrimPrefix(model, "models/")
-	basePath := strings.TrimRight(u.Path, "/")
-	u.Path = basePath + "/models/" + url.PathEscape(cleanModel) + ":streamGenerateContent"
+	rawBasePath := strings.TrimRight(u.Path, "/")
+	ep := googleEndpoint{
+		base:        u,
+		rawBasePath: rawBasePath,
+	}
+	if v, ok := parseVertexBasePath(rawBasePath); ok {
+		ep.vertex = v
+		ep.isVertex = true
+		return ep, nil
+	}
+	ep.apiBase, ep.defaultedVer = normalizeGoogleAPIBasePath(rawBasePath)
+	return ep, nil
+}
+
+func (e googleEndpoint) cloneURL(path string) *url.URL {
+	cp := *e.base
+	cp.Path = path
+	cp.RawPath = ""
+	return &cp
+}
+
+func (e googleEndpoint) modelsPrefix() string {
+	if e.isVertex {
+		return e.vertex.apiRoot + "/" + e.vertex.publisherPath() + "/models/"
+	}
+	return e.apiBase + "/models/"
+}
+
+func (e googleEndpoint) streamURL(model string) string {
+	cleanModel := cleanGoogleModelID(model)
+	prefix := e.modelsPrefix()
+	u := e.cloneURL(prefix)
+	escapedPrefix := u.EscapedPath()
+	u.Path = prefix + cleanModel + ":streamGenerateContent"
+	if escapedModel := url.PathEscape(cleanModel); escapedModel != cleanModel {
+		u.RawPath = escapedPrefix + escapedModel + ":streamGenerateContent"
+	}
 	q := u.Query()
 	q.Set("alt", "sse")
 	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return u.String()
+}
+
+func (e googleEndpoint) createCacheURL() string {
+	if e.isVertex {
+		return e.cloneURL(e.vertex.apiRoot + "/" + e.vertex.parent() + "/cachedContents").String()
+	}
+	return e.cloneURL(e.apiBase + "/cachedContents").String()
+}
+
+func (e googleEndpoint) cacheModelName(model string) string {
+	cleanModel := cleanGoogleModelID(model)
+	if e.isVertex {
+		return e.vertex.publisherPath() + "/models/" + cleanModel
+	}
+	return "models/" + cleanModel
+}
+
+func (e googleEndpoint) renewCacheURL(name string) string {
+	if e.isVertex {
+		u := e.cloneURL(e.vertex.apiRoot + "/" + name)
+		q := u.Query()
+		q.Set("updateMask", "ttl")
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	return e.cloneURL(e.apiBase + "/" + name).String()
+}
+
+func (e googleEndpoint) hasModelsFallback() bool {
+	return e.isVertex || e.defaultedVer
+}
+
+func (e googleEndpoint) modelsURL(cursor string, fallback bool) string {
+	var path string
+	switch {
+	case e.isVertex && fallback:
+		path = e.vertex.apiRoot + "/models"
+	case e.isVertex:
+		path = e.vertex.apiRoot + "/" + e.vertex.publisherPath() + "/models"
+	case fallback:
+		path = e.rawBasePath + "/models"
+	default:
+		path = e.apiBase + "/models"
+	}
+	u := e.cloneURL(path)
+	q := u.Query()
+	q.Set("pageSize", "1000")
+	if cursor != "" {
+		q.Set("pageToken", cursor)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// BuildGoogleStreamURL constructs the Gemini SSE streaming endpoint URL while preserving query params.
+func BuildGoogleStreamURL(baseURL, model string) (string, error) {
+	ep, err := parseGoogleBaseURL(baseURL)
+	if err != nil {
+		return "", err
+	}
+	return ep.streamURL(model), nil
 }
 
 // BuildGoogleParamsOptions configures BuildGoogleParams.
@@ -644,5 +842,6 @@ func googleCompatFromVault(c vault.ProviderCompat) GoogleCompat {
 		IncludeThoughts: c.IncludeThoughts,
 		ThinkingBudget:  c.ThinkingBudget,
 		ThinkingLevel:   c.ThinkingLevel,
+		ExplicitCaching: c.ExplicitCaching,
 	}
 }
