@@ -102,6 +102,28 @@ export function modelListNote(
   return { hint: `${live.models.length} models from the provider.` };
 }
 
+/**
+ * `modelListNote` for the keys dialog, which asks the provider only when "Test connection" is pressed: until then
+ * there is nothing to report, only how to get the provider's own list.
+ */
+export function connectionNote(
+  view: ProviderSecretView | undefined,
+  live: LiveModelsState | undefined,
+): { hint?: string; error?: string } {
+  if (view?.configured && !live) return { hint: "Test the connection to list the models the provider itself offers." };
+  return modelListNote(view, live);
+}
+
+/**
+ * Why "Test connection" can't run now, or "" if it can. The server asks with the saved key and address, so what
+ * is typed but not saved would not be tested.
+ */
+export function testConnectionBlock(view: ProviderSecretView, unsaved: { key: boolean; baseURL: boolean }): string {
+  if (!view.configured) return "Save a key first";
+  if (unsaved.key || unsaved.baseURL) return "Save your changes first: the test uses what is saved";
+  return "";
+}
+
 export interface CustomProviderInput {
   id: string;
   name: string;
