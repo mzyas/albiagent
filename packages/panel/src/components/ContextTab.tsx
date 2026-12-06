@@ -1,7 +1,8 @@
-import { For, Show } from "solid-js";
+import { createEffect, For, Show } from "solid-js";
 import { formatTokens } from "../lib/format.ts";
 import { activeModelContextWindow, formatContextUsage } from "../lib/vault.ts";
 import { formatBytes } from "../lib/workspace.ts";
+import { liveModels, loadLiveModels } from "../state/models.ts";
 import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { openPane } from "../state/ui.ts";
@@ -11,7 +12,16 @@ import { Button } from "../ui/index.ts";
 /** What the model is working with: the workspace, the instructions it was given, and how much it has used. */
 export function ContextTab() {
   const git = () => dataOf(changes());
-  const contextWindow = () => activeModelContextWindow(vault(), chat.provider, chat.model);
+  const contextWindow = () =>
+    activeModelContextWindow(vault(), chat.provider, chat.model, liveModels(chat.provider)?.models);
+
+  // A window nobody configured may still be known to the provider: ask once the key is there to ask with.
+  createEffect(() => {
+    const p = chat.provider;
+    if (p && vault()?.providers[p]?.configured && !activeModelContextWindow(vault(), p, chat.model)) {
+      void loadLiveModels(p);
+    }
+  });
   return (
     <div class="context">
       <section>

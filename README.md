@@ -30,7 +30,7 @@ bin/albiagent keys set anthropic  # 在终端里保存 API 密钥（输入不回
 bin/albiagent --help       # 全部参数
 ```
 
-内置的 provider 是 Anthropic（Anthropic Messages）和 OpenAI（Chat Completions）。其它端点在面板的 **API Keys** 里添加，或者写进用户配置目录（和加密 vault 同目录）的 `providers.json`，线协议可以选 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Generative AI；DeepSeek、OpenRouter、Ollama、LiteLLM、自建网关这类兼容端点，按它们兼容的协议选。可用字段以 `runtime/internal/vault` 里 `providers.json` 的校验逻辑为准。这个文件只放非敏感配置，key 一律存进加密 vault。
+内置的 provider 是 Anthropic（Anthropic Messages）和 OpenAI（Chat Completions）。常见的其它厂商有预设（目录在 `runtime/internal/vault/presets.go`）：在面板的 **API Keys** → **Add provider** 里选一个，填上密钥就能用。模型选择器会向厂商自己的模型列表接口（`GET /models`）要最新的清单，随厂商更新；预设里自带的清单只是要不到时的备选，别的模型 ID 也能手填。不在预设里的端点选 **Custom API (compatible mode)** 添加，或者写进用户配置目录（和加密 vault 同目录）的 `providers.json`，线协议可以选 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Generative AI；DeepSeek、OpenRouter、Ollama、LiteLLM、自建网关这类兼容端点，按它们兼容的协议选。可用字段以 `runtime/internal/vault` 里 `providers.json` 的校验逻辑为准。这个文件只放非敏感配置，key 一律存进加密 vault。
 
 面板服务只监听本机回环地址，每次启动都会生成新的访问 token。需要写文件或执行命令的工具调用默认要先在 TUI 或面板里批准。
 

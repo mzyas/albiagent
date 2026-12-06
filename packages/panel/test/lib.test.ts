@@ -7,14 +7,18 @@ import {
   activeModelContextWindow,
   addProviderBlock,
   attention,
+  availablePresets,
   buildCustomProviderPayload,
+  buildPresetProviderPayload,
   type CustomProviderInput,
   formatContextUsage,
   formsUsable,
+  type LiveModelsState,
+  modelListNote,
   modelSuggestions,
   providerBadge,
 } from "../src/lib/vault.ts";
-import type { ProviderSecretView, SecretsStatus } from "../src/protocol.ts";
+import type { ProviderPreset, ProviderSecretView, SecretsStatus } from "../src/protocol.ts";
 
 test("decodeEntities handles the entities the lexer leaves in text", () => {
   assert.equal(decodeEntities("a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39; &#x41;"), `a & b <c> "d" 'e' A`);
@@ -141,14 +145,100 @@ test("provider badge and model suggestions", () => {
   assert.deepEqual(modelSuggestions(undefined), []);
 });
 
+test("the provider's own model list replaces the shipped one, but the override and default stay", () => {
+  const v = view({ model: "mine", models: [{ id: "old-1" }, { id: "old-2" }] });
+  assert.deepEqual(modelSuggestions(v, [{ id: "new-1" }, { id: "default-model" }]), ["mine", "default-model", "new-1"]);
+  // Nothing listed (or not asked yet) falls back to the shipped list.
+  assert.deepEqual(modelSuggestions(v, []), ["mine", "default-model", "old-1", "old-2"]);
+  assert.deepEqual(modelSuggestions(v, undefined), ["mine", "default-model", "old-1", "old-2"]);
+});
+
+test("modelListNote says where the suggestions come from and warns when the model in use is not offered", () => {
+  const ready = (ids: string[]): LiveModelsState => ({
+    status: "ready",
+    models: ids.map((id) => ({ id })),
+    error: "",
+  });
+  assert.deepEqual(modelListNote(undefined, undefined), { text: "", warn: false });
+  assert.match(modelListNote(view({ configured: false }), undefined).text, /Save a key/);
+  const configured = view({ configured: true, hasKey: true });
+  assert.match(modelListNote(configured, undefined).text, /Asking the provider/);
+  assert.match(modelListNote(configured, { status: "loading", models: [], error: "" }).text, /Asking the provider/);
+
+  const failed = modelListNote(configured, { status: "failed", models: [], error: "HTTP 401" });
+  assert.equal(failed.warn, true);
+  assert.match(failed.text, /HTTP 401/);
+
+  assert.deepEqual(modelListNote(configured, ready(["default-model", "b"])), {
+    text: "2 models from the provider.",
+    warn: false,
+  });
+  // The override wins over the default when both are set.
+  const warned = modelListNote(view({ configured: true, model: "gone" }), ready(["default-model"]));
+  assert.equal(warned.warn, true);
+  assert.match(warned.text, /gone is not in the provider's list/);
+  // An empty answer proves nothing about the model in use.
+  assert.equal(modelListNote(configured, ready([])).warn, false);
+});
+
+const deepseekPreset: ProviderPreset = {
+  id: "deepseek",
+  name: "DeepSeek",
+  api: "openai-completions",
+  auth: "api-key",
+  baseURL: "https://api.deepseek.com/v1",
+  defaultModel: "deepseek-v4-flash",
+  models: [{ id: "deepseek-v4-flash" }, { id: "deepseek-v4-pro" }],
+  compat: { maxTokensField: "max_tokens" },
+};
+
+test("presets that are already added are not offered again", () => {
+  const ollama = { ...deepseekPreset, id: "ollama", name: "Ollama" };
+  assert.deepEqual(
+    availablePresets([deepseekPreset, ollama], status()).map((p) => p.id),
+    ["deepseek", "ollama"],
+  );
+  const added = status({ providers: { anthropic: view({ id: "anthropic" }), deepseek: view({ id: "deepseek" }) } });
+  assert.deepEqual(
+    availablePresets([deepseekPreset, ollama], added).map((p) => p.id),
+    ["ollama"],
+  );
+  assert.deepEqual(availablePresets([], status()), []);
+});
+
+test("the preset payload names the preset and sends only what differs from it", () => {
+  const same = { id: "deepseek", baseURL: "https://api.deepseek.com/v1", defaultModel: "deepseek-v4-flash" };
+  assert.deepEqual(buildPresetProviderPayload(deepseekPreset, same), { preset: "deepseek" });
+  // Blank and padded values are the preset's own.
+  assert.deepEqual(
+    buildPresetProviderPayload(deepseekPreset, { id: " ", baseURL: "", defaultModel: " deepseek-v4-flash " }),
+    {
+      preset: "deepseek",
+    },
+  );
+  assert.deepEqual(
+    buildPresetProviderPayload(deepseekPreset, {
+      id: " deepseek-work ",
+      baseURL: " https://proxy.example.com/v1 ",
+      defaultModel: "deepseek-v4-pro",
+    }),
+    {
+      preset: "deepseek",
+      id: "deepseek-work",
+      baseURL: "https://proxy.example.com/v1",
+      defaultModel: "deepseek-v4-pro",
+    },
+  );
+});
+
 const customInput: CustomProviderInput = {
   id: " deepseek ",
   name: " ",
   api: "openai-completions",
   auth: "api-key",
   baseURL: " https://api.deepseek.com/v1 ",
-  defaultModel: "deepseek-chat",
-  extraModels: " deepseek-reasoner, ,deepseek-chat ",
+  defaultModel: "deepseek-v4-flash",
+  extraModels: " deepseek-v4-pro, ,deepseek-v4-flash ",
   openai: { maxTokensField: "max_tokens", usageInStreaming: true, nonNullContent: false, developerRole: false },
   anthropic: { thinkingMode: "none", eagerToolInput: false, fallbacks: false },
 };
@@ -159,8 +249,8 @@ test("the custom provider payload is trimmed, de-duplicated, and carries only it
     api: "openai-completions",
     auth: "api-key",
     baseURL: "https://api.deepseek.com/v1",
-    defaultModel: "deepseek-chat",
-    models: [{ id: "deepseek-chat" }, { id: "deepseek-reasoner" }],
+    defaultModel: "deepseek-v4-flash",
+    models: [{ id: "deepseek-v4-flash" }, { id: "deepseek-v4-pro" }],
     compat: {
       maxTokensField: "max_tokens",
       supportsUsageInStreaming: true,
@@ -219,6 +309,14 @@ test("activeModelContextWindow and formatContextUsage show window percentage whe
   });
   assert.equal(activeModelContextWindow(st, "gem", "gemini-2.5-pro"), 200_000);
   assert.equal(activeModelContextWindow(st, "gem", "other"), undefined);
+  // What the provider reports fills in a window nobody configured, but never overrides a configured one.
+  const live = [
+    { id: "other", contextWindow: 1_000_000 },
+    { id: "gemini-2.5-pro", contextWindow: 123 },
+  ];
+  assert.equal(activeModelContextWindow(st, "gem", "other", live), 1_000_000);
+  assert.equal(activeModelContextWindow(st, "gem", "gemini-2.5-pro", live), 200_000);
+  assert.equal(activeModelContextWindow(st, "gem", "unlisted", live), undefined);
   assert.equal(formatContextUsage(50_000, 200_000), "50k / 200k (25%)");
   assert.equal(formatContextUsage(50_000, undefined), "50k");
 });

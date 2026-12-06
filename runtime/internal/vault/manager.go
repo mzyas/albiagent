@@ -523,6 +523,23 @@ func (m *SecretManager) UpsertProviderConfig(ctx context.Context, id string, raw
 	return m.Status(), nil
 }
 
+// AddPresetProvider adds a provider from a preset (see PresetEntry for the body). Unlike UpsertProviderConfig it
+// refuses an ID that is taken: the entry already there may have been edited by hand, and a preset would
+// silently replace it.
+func (m *SecretManager) AddPresetProvider(ctx context.Context, body map[string]any) (SecretsStatus, error) {
+	if m.Config == nil {
+		return SecretsStatus{}, NewError(ErrUnavailable, "Provider configuration store is not enabled.")
+	}
+	id, entry, err := PresetEntry(body)
+	if err != nil {
+		return SecretsStatus{}, err
+	}
+	if m.Config.Has(id) {
+		return SecretsStatus{}, NewError(ErrInvalid, fmt.Sprintf("A provider with id %q already exists. Delete it first, or add this one under another id.", id))
+	}
+	return m.UpsertProviderConfig(ctx, id, entry)
+}
+
 // DeleteCustomProvider deletes a custom provider from providers.json and cleans its vault entry.
 func (m *SecretManager) DeleteCustomProvider(ctx context.Context, id string) (SecretsStatus, error) {
 	if m.Config == nil {

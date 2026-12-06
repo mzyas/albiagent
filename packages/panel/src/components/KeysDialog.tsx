@@ -3,10 +3,19 @@ import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import { describeVault, formsUsable } from "../lib/vault.ts";
 import type { SecretsStatus } from "../protocol.ts";
-import { clearTick, keysMessage, keysMsg, loadSecrets, setClearTick, setSecrets, vault } from "../state/secrets.ts";
+import {
+  clearTick,
+  keysMessage,
+  keysMsg,
+  loadPresets,
+  loadSecrets,
+  setClearTick,
+  setSecrets,
+  vault,
+} from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { Button, Dialog, Field } from "../ui/index.ts";
-import { CustomProviderForm } from "./CustomProviderForm.tsx";
+import { AddProviderForm } from "./AddProviderForm.tsx";
 import { ProviderForm } from "./ProviderForm.tsx";
 
 function UnlockForm(props: { status: SecretsStatus }) {
@@ -106,7 +115,7 @@ function KeysBody(props: { status: SecretsStatus }) {
           )}
         </For>
       </div>
-      <CustomProviderForm status={props.status} />
+      <AddProviderForm status={props.status} />
       <Show when={props.status.state === "unlocked" && props.status.protection === "passphrase"}>
         <div class="actions">
           <Button onClick={lock}>Lock vault</Button>
@@ -121,6 +130,7 @@ export function KeysDialog(props: { open: boolean; onClose: () => void }) {
     if (props.open) {
       keysMsg("");
       void loadSecrets();
+      void loadPresets();
     }
   });
 

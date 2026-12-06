@@ -696,6 +696,22 @@ func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, esca
 		return
 	}
 
+	if r.Method == http.MethodGet && escapedPath == "/providers/presets" {
+		replyJSON(w, http.StatusOK, map[string]any{"presets": vault.ProviderPresets()})
+		return
+	}
+
+	if r.Method == http.MethodGet && strings.HasPrefix(escapedPath, "/providers/") && strings.HasSuffix(escapedPath, "/models") {
+		rawID := strings.TrimSuffix(strings.TrimPrefix(escapedPath, "/providers/"), "/models")
+		id, err := url.PathUnescape(rawID)
+		if err != nil || id == "" {
+			replyErr(vault.NewError(vault.ErrInvalid, "Expected /providers/<id>/models."))
+			return
+		}
+		s.handleProviderModels(w, r, id, replyErr)
+		return
+	}
+
 	if r.Method != http.MethodPost {
 		replyJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
@@ -761,6 +777,15 @@ func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, esca
 		return
 
 	case "/providers":
+		if _, fromPreset := body["preset"]; fromPreset {
+			status, err := secrets.AddPresetProvider(r.Context(), body)
+			if err != nil {
+				replyErr(err)
+				return
+			}
+			replyJSON(w, http.StatusOK, status)
+			return
+		}
 		idStr, _ := body["id"].(string)
 		entry := make(map[string]any, len(body))
 		for k, v := range body {

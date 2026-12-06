@@ -1,9 +1,10 @@
 import { createEffect, createSignal, For, on, Show } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
-import { providerBadge } from "../lib/vault.ts";
+import { modelSuggestions, providerBadge } from "../lib/vault.ts";
 import type { ProviderPatchBody, ProviderSecretView, SecretsStatus } from "../protocol.ts";
 import { clearDraft, getDraft, setDraft } from "../state/drafts.ts";
+import { forgetLiveModels, liveModels } from "../state/models.ts";
 import { clearTick, keysMsg, setSecrets } from "../state/secrets.ts";
 import { Badge, Button, Field } from "../ui/index.ts";
 
@@ -37,7 +38,8 @@ export function ProviderForm(props: {
       : props.needsUnlock
         ? "Unlock the vault before deleting, so the stored key is deleted too"
         : "";
-  const modelIds = () => [...new Set([props.view.defaultModel, ...(props.view.models ?? []).map((m) => m.id)])];
+  // What the provider itself listed, when this page has already asked (the model switcher and Context tab do).
+  const modelIds = () => modelSuggestions(props.view, liveModels(props.id)?.models);
 
   async function save(patch: Omit<ProviderPatchBody, "provider">) {
     keysMsg("Saving…");
@@ -45,6 +47,8 @@ export function ProviderForm(props: {
       const next = await api<SecretsStatus>("/secrets/provider", { provider: props.id, ...patch });
       setSecrets(next);
       setKey("");
+      // A new key or address may list other models than the ones remembered.
+      forgetLiveModels(props.id);
       // Only a field that was sent and is unchanged since becomes clean: "Clear key", saving another
       // field, or edits typed while the save was in flight keep their unsaved edits.
       for (const field of ["baseURL", "model"] as const) {
