@@ -134,7 +134,7 @@ func TestEventsReachAListenerOneAtATimeAndInOrder(t *testing.T) {
 }
 
 func TestStatusEventsAlternateThroughBackToBackTurns(t *testing.T) {
-	for round := 0; round < 40; round++ {
+	for round := range 40 {
 		sess := newScriptedSession(t, replyingProvider(nil))
 		var mu sync.Mutex
 		var got []LoggedEvent
@@ -144,17 +144,15 @@ func TestStatusEventsAlternateThroughBackToBackTurns(t *testing.T) {
 			mu.Unlock()
 		})
 		var wg sync.WaitGroup
-		for g := 0; g < 4; g++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for i := 0; i < 25; i++ {
+		for range 4 {
+			wg.Go(func() {
+				for i := range 25 {
 					if _, err := sess.FollowUp(strconv.Itoa(i)); err != nil {
 						t.Error(err)
 					}
 					time.Sleep(time.Duration(i%5) * 20 * time.Microsecond)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 		settle(t, sess)

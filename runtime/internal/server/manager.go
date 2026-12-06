@@ -150,11 +150,6 @@ type openCall struct {
 	err      error
 }
 
-type eachBinding struct {
-	added   func(*ManagedSession)
-	removed func(*ManagedSession)
-}
-
 // SessionManager orchestrates multiple concurrent live and persisted Sessions.
 type SessionManager struct {
 	options   ManagerOptions
@@ -456,7 +451,7 @@ func (m *SessionManager) Dispose(ctx context.Context) error {
 		ms.Session.Abort()
 	}
 	// Turns run on their own goroutines and may still be committing a message, so let the aborted ones
-	// wind down before their recordings close. (The TS manager can close them at once: it is single-threaded.)
+	// wind down before their recordings close.
 	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	for _, ms := range all {
 		_ = ms.Session.WaitForIdle(waitCtx)
@@ -1029,12 +1024,10 @@ func isDirExists(p string) bool {
 }
 
 func toManagerError(err error) *ManagerError {
-	var me *ManagerError
-	if errors.As(err, &me) {
+	if me, ok := errors.AsType[*ManagerError](err); ok {
 		return me
 	}
-	var se *store.Error
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*store.Error](err); ok {
 		code := ManagerErrInvalid
 		if se.Code == store.ErrNotFound {
 			code = ManagerErrNotFound

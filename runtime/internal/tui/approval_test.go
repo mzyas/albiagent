@@ -50,8 +50,7 @@ func TestApprovalTooLongForItsBoxIsPrintedInFull(t *testing.T) {
 	var mu sync.Mutex
 	var controller TuiController
 	doneCh := make(chan error, 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go func() {
 		doneCh <- RunTui(ctx, TuiOptions{
 			Manager:          h.manager,

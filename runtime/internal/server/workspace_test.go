@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -137,7 +136,7 @@ func TestParseStatusAndRankPaths(t *testing.T) {
 
 	var manyParts []string
 	manyParts = append(manyParts, "## main")
-	for i := 0; i < MaxChangedFiles+5; i++ {
+	for i := range MaxChangedFiles + 5 {
 		manyParts = append(manyParts, "?? f"+strconv.Itoa(i)+".txt")
 	}
 	manyParts = append(manyParts, "")
@@ -389,17 +388,6 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 
 func makeServerScriptedRegistry(p types.Provider) *provider.Registry {
 	return provider.NewRegistry().Register(p.ID(), func() types.Provider { return p })
-}
-
-func assertSnapshotJSONTypes(t *testing.T, ch Changes) {
-	t.Helper()
-	b, err := json.Marshal(ch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ch.Git && !strings.Contains(string(b), `"detached"`) {
-		t.Fatalf("expected detached field when git=true: %s", string(b))
-	}
 }
 
 var _ = (*core.Session)(nil)

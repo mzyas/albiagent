@@ -26,7 +26,7 @@ var (
 	}
 )
 
-// ParseBaseURL validates a provider base URL using the exact rules from @albiagent/vault.
+// ParseBaseURL validates a provider base URL with the vault's rules.
 func ParseBaseURL(raw string, label string, api ...types.WireAPI) (*url.URL, error) {
 	if raw == "" || strings.ContainsAny(raw, "\x00\r\n\t ") {
 		return nil, NewError(ErrInvalid, fmt.Sprintf("%s is not a valid URL.", label))

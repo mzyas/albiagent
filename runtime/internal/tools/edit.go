@@ -72,7 +72,7 @@ func ApplyEdit(text, oldString, newString string, replaceAll bool) (EditOutcome,
 	if len(at) > 1 && !replaceAll {
 		limit := min(len(at), 8)
 		lines := make([]string, limit)
-		for i := 0; i < limit; i++ {
+		for i := range limit {
 			lines[i] = strconv.Itoa(lineOfOffset(text, at[i]))
 		}
 		suffix := ""

@@ -123,7 +123,7 @@ func NewStdioMcpTransport(cfg McpServerConfig, opts StdioMcpTransportOptions) (*
 		secrets.Add(v)
 	}
 
-	cmd := exec.Command(cfg.Command, cfg.Args...)
+	cmd := exec.Command(cfg.Command, cfg.Args...) //nolint:noctx // the server lives as long as the client, not this call; the managed process ends it
 	if cfg.Cwd != "" {
 		cmd.Dir = cfg.Cwd
 	}
@@ -236,10 +236,7 @@ func (t *StdioMcpTransport) runLoops() {
 	stdoutOverflow := false
 	go func() {
 		defer wg.Done()
-		bufSize := min(t.maxMessageSize+1, 64*1024)
-		if bufSize < 256 {
-			bufSize = 256
-		}
+		bufSize := max(min(t.maxMessageSize+1, 64*1024), 256)
 		br := bufio.NewReaderSize(t.stdout, bufSize)
 		for {
 			lineBytes, overflowed, err := readBoundedStdioLine(br, t.maxMessageSize)
@@ -295,7 +292,7 @@ func readBoundedStdioLine(br *bufio.Reader, maxBytes int) ([]byte, bool, error) 
 			return nil, true, nil
 		}
 		line = append(line, frag...)
-		if err != bufio.ErrBufferFull {
+		if !errors.Is(err, bufio.ErrBufferFull) {
 			return line, false, err
 		}
 	}

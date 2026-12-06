@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -244,18 +245,16 @@ func validateValue(schema map[string]any, val any, path string, depth int) (any,
 		}
 
 		// Apply schema defaults for omitted properties
-		if props != nil {
-			for k, rawPropSchema := range props {
-				if _, present := out[k]; present {
-					continue
-				}
-				propSchema, ok := rawPropSchema.(map[string]any)
-				if !ok || propSchema == nil {
-					continue
-				}
-				if defVal, hasDef := propSchema["default"]; hasDef {
-					out[k] = defVal
-				}
+		for k, rawPropSchema := range props {
+			if _, present := out[k]; present {
+				continue
+			}
+			propSchema, ok := rawPropSchema.(map[string]any)
+			if !ok || propSchema == nil {
+				continue
+			}
+			if defVal, hasDef := propSchema["default"]; hasDef {
+				out[k] = defVal
 			}
 		}
 
@@ -426,8 +425,6 @@ func cloneInputMap(in map[string]any) map[string]any {
 		return nil
 	}
 	out := make(map[string]any, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
+	maps.Copy(out, in)
 	return out
 }

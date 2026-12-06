@@ -114,7 +114,6 @@ func (p *OpenAIResponsesProvider) effectiveCompat(model string) (OpenAIResponses
 }
 
 type rawResponseOutputItem struct {
-	raw     json.RawMessage
 	Type    string `json:"type"`
 	ID      string `json:"id"`
 	CallID  string `json:"call_id"`

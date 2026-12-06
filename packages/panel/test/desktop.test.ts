@@ -57,11 +57,10 @@ test("classifyWailsLink blocks same-origin navigation, relative paths, and unsaf
   }
 });
 
-test("desktopBridge and wailsApp support Electron precedence, Wails normalization, and plain browser", async () => {
+test("desktopBridge and wailsApp support Wails normalization and plain browser", async () => {
   assert.equal(wailsApp({}), undefined);
   assert.equal(desktopBridge({}), undefined);
 
-  const electronPick = async () => "/from-electron";
   const wailsCalls: string[] = [];
   const wailsObj = {
     PickDirectory: async (startIn: string) => {
@@ -70,16 +69,10 @@ test("desktopBridge and wailsApp support Electron precedence, Wails normalizatio
     },
   };
 
-  // Electron takes precedence when both are present.
-  const bothWin = {
-    albiagent: { pickDirectory: electronPick },
-    go: { main: { App: wailsObj } },
-  };
-  assert.equal(wailsApp(bothWin), wailsObj);
-  assert.equal(await desktopBridge(bothWin)?.pickDirectory("/x"), "/from-electron");
-
-  // Wails-only normalizes undefined startIn to "" and empty return string to null.
   const wailsWin = { go: { main: { App: wailsObj } } };
+  assert.equal(wailsApp(wailsWin), wailsObj);
+
+  // The bridge normalizes undefined startIn to "" and empty return string to null.
   const bridge = desktopBridge(wailsWin);
   assert.ok(bridge);
   assert.equal(await bridge.pickDirectory(), null);

@@ -530,7 +530,7 @@ func executeShellCommand(
 		mu.Unlock()
 		proc.KillTree()
 		select {
-		case <-waitDone:
+		case <-waitDone: //nolint:errcheck // the process was killed on purpose; how it exited is not the result
 		case <-time.After(killGraceDelay):
 			proc.Close()
 		}

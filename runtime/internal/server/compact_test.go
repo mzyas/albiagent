@@ -10,7 +10,7 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/store"
 )
 
-// keepRecent 0 summarizes the whole conversation, as it does in the TS runtime.
+// keepRecent 0 summarizes the whole conversation.
 func TestCompactKeepingNoRecentMessages(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

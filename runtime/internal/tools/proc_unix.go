@@ -11,7 +11,7 @@ import (
 )
 
 func newShellCommand(cwd, command string, env []string) *exec.Cmd {
-	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd := exec.Command("/bin/sh", "-c", command) //nolint:noctx // an abort kills the whole process group; CommandContext would only kill the shell
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

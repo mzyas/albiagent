@@ -3,6 +3,7 @@ package provider
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,13 +49,13 @@ func ParseSSEData(ctx context.Context, r io.Reader, maxEventBytes int, onEvent f
 			return err
 		}
 		lineBytes, err := readLineLimited(br, maxEventBytes)
-		if err != nil && err != io.EOF {
+		if err != nil && !errors.Is(err, io.EOF) {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return err
 		}
-		if len(lineBytes) > 0 || err != io.EOF {
+		if len(lineBytes) > 0 || !errors.Is(err, io.EOF) {
 			line := strings.TrimRight(string(lineBytes), "\r\n")
 			switch {
 			case line == "":
@@ -78,7 +79,7 @@ func ParseSSEData(ctx context.Context, r io.Reader, maxEventBytes int, onEvent f
 				dataLines = append(dataLines, piece)
 			}
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return flush()
 		}
 	}
@@ -89,7 +90,7 @@ func ParseSSEData(ctx context.Context, r io.Reader, maxEventBytes int, onEvent f
 const maxStreamIndex = 10_000
 
 // checkStreamIndex refuses an index sent by the server that cannot be used: a slice is grown to reach
-// it, and a negative one is no position at all. The TS openai-completions adapter has the same limit.
+// it, and a negative one is no position at all. The limit is far above any real index.
 func checkStreamIndex(stream string, index int) error {
 	if index < 0 || index > maxStreamIndex {
 		return fmt.Errorf("%s stream sent out of range index %d.", stream, index)
@@ -99,7 +100,7 @@ func checkStreamIndex(stream string, index int) error {
 
 // truncatedStreamError reports a response stream that closed before its protocol marked it finished.
 // A proxy or server can end such a stream cleanly, so a clean EOF alone says nothing about completeness.
-// An aborted request is still reported as an abort. Rules and wording follow the TS adapters.
+// An aborted request is still reported as an abort.
 func truncatedStreamError(ctx context.Context, stream, marker string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -115,7 +116,7 @@ func readLineLimited(br *bufio.Reader, maxBytes int) ([]byte, error) {
 			return nil, fmt.Errorf("SSE event exceeded %d byte limit.", maxBytes)
 		}
 		line = append(line, frag...)
-		if err != bufio.ErrBufferFull {
+		if !errors.Is(err, bufio.ErrBufferFull) {
 			return line, err
 		}
 	}

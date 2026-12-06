@@ -308,7 +308,7 @@ func TestVaultStoreStateMachineAndConcurrency(t *testing.T) {
 
 	// Concurrent updates must not lose each other's writes
 	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

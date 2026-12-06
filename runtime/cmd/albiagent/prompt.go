@@ -243,8 +243,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
 	resumed, choiceNote, err := ChooseSession(ss, args.continueLast, args.resume, cwd)
 	if err != nil {
-		var se *store.Error
-		if errors.As(err, &se) {
+		if se, ok := errors.AsType[*store.Error](err); ok {
 			return fail(se.Message, 1)
 		}
 		return fail("could not read the saved sessions", 1)
@@ -295,8 +294,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 			return fail(perr.Error(), 1)
 		}
 		if uerr := vstore.Unlock(ctx, &pass); uerr != nil {
-			var ve *vault.Error
-			if errors.As(uerr, &ve) {
+			if ve, ok := errors.AsType[*vault.Error](uerr); ok {
 				return fail(ve.Message, 1)
 			}
 			return fail("could not unlock the vault", 1)

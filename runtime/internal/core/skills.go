@@ -60,7 +60,7 @@ func ParseSkillFrontmatter(raw string) (name, description, body string) {
 	}
 	fmText := normalized[loc[2]:loc[3]]
 	body = normalized[loc[1]:]
-	for _, line := range strings.Split(fmText, "\n") {
+	for line := range strings.SplitSeq(fmText, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		colon := strings.IndexByte(line, ':')
 		if colon <= 0 {
@@ -125,7 +125,7 @@ func isRootDir(root SkillRoot) bool {
 		}
 		dir, below = root.Base, rel
 	}
-	for _, part := range strings.Split(below, string(filepath.Separator)) {
+	for part := range strings.SplitSeq(below, string(filepath.Separator)) {
 		dir = filepath.Join(dir, part)
 		info, err := os.Lstat(dir)
 		if err != nil || !isRealDir(info) {

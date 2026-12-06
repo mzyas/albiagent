@@ -416,7 +416,7 @@ func FormatApprovalRequest(req *ApprovalRequest, width int, style Style) []strin
 	push := func(line string) { out = append(out, WrapStyledLine(line, maxW)...) }
 	push(style.Gold("⚠ Full request awaiting approval:") + " " + style.Bold(SanitizeInlineText(req.Name)) + " " + style.Dim(fmt.Sprintf("[%s]", req.Risk)))
 	if req.Reason != "" {
-		for _, line := range strings.Split(SanitizeTerminalText(req.Reason), "\n") {
+		for line := range strings.SplitSeq(SanitizeTerminalText(req.Reason), "\n") {
 			push(style.Dim("  " + line))
 		}
 	}

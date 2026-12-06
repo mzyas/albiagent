@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// DefaultConfigDir returns the per-user Albiagent configuration directory, matching @albiagent/vault.
+// DefaultConfigDir returns the per-user Albiagent configuration directory.
 func DefaultConfigDir() string {
 	home, _ := os.UserHomeDir()
 	switch runtime.GOOS {

@@ -21,7 +21,7 @@ func formatTerminalWrite(data string, raw bool) string {
 	}
 	var b strings.Builder
 	b.Grow(len(data) + 16)
-	for i := 0; i < len(data); i++ {
+	for i := range len(data) {
 		if data[i] == '\n' && (i == 0 || data[i-1] != '\r') {
 			b.WriteByte('\r')
 		}

@@ -202,7 +202,7 @@ func validateMcpCommon(id string, obj map[string]any) (McpServerConfig, error) {
 			if !isStr || s == "" {
 				return McpServerConfig{}, fmt.Errorf("mcpServers.%s.defaultCapabilities must be an array of strings.", id)
 			}
-			caps[i] = core.ToolCapability(s)
+			caps[i] = s
 		}
 		out.DefaultCapabilities = caps
 	}

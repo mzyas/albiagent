@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -532,8 +533,7 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 	}
 
 	replyErr := func(err error) {
-		var me *ManagerError
-		if errors.As(err, &me) {
+		if me, ok := errors.AsType[*ManagerError](err); ok {
 			status, ok := sessionHTTPStatus[me.Code]
 			if !ok {
 				status = http.StatusBadRequest
@@ -634,8 +634,7 @@ func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, esca
 	secrets := s.opts.Secrets
 
 	replyErr := func(err error) {
-		var ve *vault.Error
-		if errors.As(err, &ve) {
+		if ve, ok := errors.AsType[*vault.Error](err); ok {
 			status, ok := vaultHTTPStatus[ve.Code]
 			if !ok {
 				status = http.StatusInternalServerError
@@ -875,8 +874,7 @@ func (s *PanelServer) handleWorkspace(w http.ResponseWriter, r *http.Request, es
 	}
 
 	if err != nil {
-		var we *WorkspaceError
-		if errors.As(err, &we) {
+		if we, ok := errors.AsType[*WorkspaceError](err); ok {
 			status := http.StatusBadRequest
 			if we.Code == WorkspaceErrNotFound {
 				status = http.StatusNotFound
@@ -1163,9 +1161,7 @@ func marshalWithExtra(base any, extra map[string]any) ([]byte, error) {
 	if m == nil {
 		m = make(map[string]any, len(extra))
 	}
-	for k, v := range extra {
-		m[k] = v
-	}
+	maps.Copy(m, extra)
 	return fsutil.MarshalJSONNoEscape(m)
 }
 

@@ -307,7 +307,7 @@ func TestGrepMultiCoreDeterminismAndRE2Safety(t *testing.T) {
 		"long.js":           strings.Repeat("a", 500) + "NEEDLE" + strings.Repeat("b", 500) + "\n",
 		"big.txt":           strings.Repeat("x", 1_100_000) + "needle\n",
 	}
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		files[fmt.Sprintf("many/f_%02d.txt", i)] = fmt.Sprintf("TODO item %02d\n", i)
 	}
 	cwd := makeTempWorkspace(t, files)
@@ -445,7 +445,7 @@ func TestUTF8StreamDecoderAndRunCommand(t *testing.T) {
 	}
 
 	// Direct execution of executeShellCommand to test tight overflow and tree-kill timeout/abort cleanly.
-	floodRes, err := executeShellCommand(
+	_, _ = executeShellCommand(
 		ctx,
 		cwd,
 		fmt.Sprintf(`"%s" -test.run=^TestCommandHelperProcess$`, exe),
@@ -453,7 +453,6 @@ func TestUTF8StreamDecoderAndRunCommand(t *testing.T) {
 		2048,
 		nil,
 	)
-	_ = floodRes
 
 	// Subprocess with GO_WANT_CMD_HELPER=flood
 	t.Setenv("GO_WANT_CMD_HELPER", "flood")

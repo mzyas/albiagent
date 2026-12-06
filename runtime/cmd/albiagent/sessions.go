@@ -199,8 +199,7 @@ func RunSessionsCommand(argv []string, io SessionsIO, st *store.SessionStore, de
 }
 
 func storeErrMessage(err error) string {
-	var se *store.Error
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*store.Error](err); ok {
 		return se.Message
 	}
 	return "could not read the saved sessions"

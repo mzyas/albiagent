@@ -16,7 +16,7 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
-// NewArtifactID generates an artifact identifier compatible with @albiagent/core.
+// NewArtifactID generates an artifact identifier.
 func NewArtifactID(now ...time.Time) string {
 	t := time.Now().UTC()
 	if len(now) > 0 {
@@ -35,21 +35,14 @@ func SliceArtifactText(full string, meta types.ArtifactMeta, opts types.Artifact
 	}
 	limit := 8000
 	if opts.Limit != nil {
-		if *opts.Limit < 1 {
-			limit = 1
-		} else {
-			limit = *opts.Limit
-		}
+		limit = max(*opts.Limit, 1)
 	}
 	runes := []rune(full)
 	total := len(runes)
 	if offset > total {
 		offset = total
 	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
+	end := min(offset+limit, total)
 	return types.ArtifactReadResult{
 		Meta:       meta,
 		Text:       string(runes[offset:end]),

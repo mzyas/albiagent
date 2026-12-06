@@ -1,0 +1,381 @@
+// Wire types of the kernel's HTTP/SSE protocol, as the page sees them. Types only, no imports and no
+// runtime code. The kernel is the Go runtime (`runtime/internal/types`, `runtime/internal/core`,
+// `runtime/internal/vault` and `runtime/internal/server`); these declarations mirror what it sends,
+// so a protocol change there means a change here (and in `protocol.ts` if the page's own commands move).
+
+// ---- conversation -----------------------------------------------------------------------------
+
+export type Risk = "read" | "write" | "exec";
+
+/** Coarse capability tags the kernel's policy engine uses to gate tool execution. */
+export type KnownCapability =
+  | "fs.read"
+  | "fs.write"
+  | "exec"
+  | "net.read"
+  | "net.write"
+  | "secret.use"
+  | "external.write"
+  | "agent.spawn"
+  | "mcp.call";
+
+export type ToolCapability = KnownCapability | (string & {});
+
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "other";
+
+export interface Usage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+}
+
+export type QueueKind = "steer" | "follow_up";
+
+export interface QueuedInput {
+  id: string;
+  kind: QueueKind;
+  text: string;
+  at: number;
+}
+
+export interface LiveToolState {
+  id: string;
+  name: string;
+  text: string;
+  status?: string;
+  progress?: number;
+}
+
+export type BackgroundTaskKind = "subagent" | "background";
+export type BackgroundTaskStatus = "running" | "completed" | "failed" | "cancelled";
+
+export interface BackgroundTaskState {
+  id: string;
+  kind: BackgroundTaskKind;
+  label: string;
+  status: BackgroundTaskStatus;
+  startedAt: number;
+  endedAt?: number;
+  progress?: string;
+  output?: string;
+  error?: string;
+  provider?: string;
+  model?: string;
+}
+
+/** A workspace instruction file in the system prompt: names and sizes only, the text stays in the kernel. */
+export interface InstructionInfo {
+  /** Relative to the workspace root. */
+  path: string;
+  /** Size of the file on disk. */
+  bytes: number;
+  truncated: boolean;
+}
+
+/** A loaded domain skill: the catalog entry only. */
+export interface SkillInfo {
+  name: string;
+  description: string;
+  source: string;
+  bytes: number;
+}
+
+/** Events are what the page consumes: one per thing that happens in a session. */
+export type KernelEvent =
+  | { type: "user"; text: string }
+  | { type: "text_delta"; text: string }
+  | { type: "reasoning_delta"; text: string }
+  | { type: "assistant_end"; text: string; stopReason: StopReason; usage: Usage; provider: string; model: string }
+  | { type: "tool_call"; id: string; name: string; input: unknown; risk: Risk | "unknown" }
+  | { type: "tool_update"; id: string; name: string; text?: string; status?: string; progress?: number }
+  | {
+      type: "approval_request";
+      id: string;
+      name: string;
+      input: unknown;
+      risk: Risk;
+      capabilities?: readonly ToolCapability[];
+      reason?: string;
+      scopeKey?: string;
+    }
+  | { type: "approval_resolved"; id: string; allow: boolean }
+  | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
+  | { type: "queue_changed"; steer: QueuedInput[]; followUp: QueuedInput[] }
+  | { type: "task_start"; task: BackgroundTaskState }
+  | { type: "task_update"; id: string; progress?: string; text?: string }
+  | { type: "task_end"; task: BackgroundTaskState }
+  | { type: "history_reset"; reason: "compacted" | "cleared" | "branched"; snapshot: Snapshot }
+  | { type: "provider_changed"; provider: string; model: string }
+  /** `canRetry` is set when the session goes idle. */
+  | { type: "status"; state: "idle" | "running"; canRetry?: boolean }
+  | { type: "notice"; text: string }
+  | { type: "error"; message: string };
+
+export type LoggedEvent = KernelEvent & { seq: number };
+
+export interface Snapshot {
+  log: LoggedEvent[];
+  live: { text: string; reasoning: string } | null;
+  liveTools?: LiveToolState[];
+  queues?: { steer: QueuedInput[]; followUp: QueuedInput[] };
+  tasks?: BackgroundTaskState[];
+  status: "idle" | "running";
+  provider: string;
+  model: string;
+  providers: string[];
+  pending: Extract<KernelEvent, { type: "approval_request" }>[];
+  /** The workspace root the tools work in, or empty when running domain-agnostically. */
+  cwd: string;
+  /** Instruction files in the system prompt (names and sizes only). */
+  instructions: InstructionInfo[];
+  /** Loaded domain skills (catalog names and descriptions only). */
+  skills?: SkillInfo[];
+  canRetry: boolean;
+}
+
+// ---- vault ------------------------------------------------------------------------------------
+
+/** Wire protocols a provider endpoint can speak. */
+export type WireApi = "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai";
+
+/** How a provider endpoint authenticates HTTP requests. */
+export type ProviderAuthMode = "api-key" | "bearer" | "none";
+
+/** Extra HTTP headers for provider requests; `null` suppresses a default header. */
+export type ProviderHeaders = Record<string, string | null>;
+
+/** Compatibility toggles for Anthropic Messages endpoints. */
+export interface AnthropicCompat {
+  supportsEagerToolInputStreaming?: boolean;
+  supportsFallbacks?: boolean;
+  thinkingMode?: "adaptive" | "none";
+}
+
+/** Compatibility toggles for OpenAI Chat Completions endpoints. */
+export interface OpenAICompletionsCompat {
+  maxTokensField?: "max_completion_tokens" | "max_tokens";
+  supportsUsageInStreaming?: boolean;
+  supportsDeveloperRole?: boolean;
+  requiresNonNullAssistantContent?: boolean;
+}
+
+/** Compatibility toggles for OpenAI Responses endpoints. */
+export interface OpenAIResponsesCompat {
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  reasoningSummary?: "auto" | "concise" | "detailed";
+  store?: boolean;
+  includeEncryptedReasoning?: boolean;
+}
+
+/** Compatibility toggles for Google Generative AI endpoints. */
+export interface GoogleCompat {
+  schemaField?: "parametersJsonSchema" | "parameters";
+  includeThoughts?: boolean;
+  thinkingBudget?: number;
+  thinkingLevel?: "minimal" | "low" | "medium" | "high";
+}
+
+export type ProviderCompat = AnthropicCompat | OpenAICompletionsCompat | OpenAIResponsesCompat | GoogleCompat;
+
+export interface ProviderModelConfig {
+  id: string;
+  name?: string;
+  maxTokens?: number;
+  /** Maximum context window size (tokens), used by the page's context heuristics. */
+  contextWindow?: number;
+  headers?: ProviderHeaders;
+  compat?: ProviderCompat;
+}
+
+export type ProviderId = string;
+
+export type VaultState = "uninitialized" | "locked" | "unlocked";
+
+export type Protection = "os-keychain" | "passphrase";
+
+/** What the page may see about one provider. Never the key itself. */
+export interface ProviderSecretView {
+  id: ProviderId;
+  name: string;
+  api: WireApi;
+  auth: ProviderAuthMode;
+  builtin: boolean;
+  /** True when the provider is ready to make requests (`auth: "none"` needs no key). */
+  configured: boolean;
+  /** Why it can't make requests, when the reason is not a missing key: a base URL that fails the checks. */
+  problem?: string;
+  hasKey: boolean;
+  keyHint: string | null;
+  defaultBaseURL: string;
+  defaultModel: string;
+  /** Vault-level baseURL override, if set. Query values other than version selectors are masked. */
+  baseURL?: string;
+  /** Vault-level model override, if set. */
+  model?: string;
+  models: ProviderModelConfig[];
+  headers?: ProviderHeaders;
+  compat: ProviderCompat;
+}
+
+export interface SecretsStatus {
+  enabled: true;
+  state: VaultState;
+  protection: Protection | "unknown";
+  /** OS store holding the master key (os-keychain mode), e.g. "Windows DPAPI". */
+  keychain: string | null;
+  /** Problem that keeps the vault from opening, if any. */
+  error?: string;
+  /**
+   * True when the vault is locked and unlocking it would fix that (passphrase mode). Adding and
+   * deleting custom providers wait for it. A vault that can't be opened at all (`error`) blocks
+   * adding a custom provider, not deleting one.
+   */
+  needsUnlock: boolean;
+  /** Problem reading `providers.json`, if any (built-ins remain available). */
+  configError?: string;
+  /** True while a change waits for the running turn to finish before the session picks it up. */
+  refreshPending: boolean;
+  /** Ordered list of provider IDs: built-ins first, then custom providers. */
+  providerOrder: ProviderId[];
+  providers: Record<ProviderId, ProviderSecretView>;
+  /** Scoped service secret key names and masked hints only (never plaintext). */
+  services?: Record<string, Record<string, string>>;
+}
+
+// ---- workspace routes -------------------------------------------------------------------------
+
+export type ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
+
+export interface ChangedFile {
+  /** Relative to the workspace root, with `/` separators. */
+  path: string;
+  /** For a rename: where the file was. */
+  from?: string;
+  status: ChangeStatus;
+  staged: boolean;
+  unstaged: boolean;
+}
+
+/** `GET /workspace/changes` */
+export interface Changes {
+  /** False when the workspace is not inside a git repository (or git is not installed). */
+  git: boolean;
+  reason?: "no-git" | "no-repo";
+  branch?: string;
+  detached?: boolean;
+  files: ChangedFile[];
+  /** More files changed than are listed. */
+  truncated: boolean;
+}
+
+/** `GET /workspace/diff?path=&from=` */
+export interface FileDiff {
+  path: string;
+  /** Unified diff against HEAD; empty when the file has no changes. */
+  diff: string;
+  truncated: boolean;
+}
+
+/** `GET /workspace/files?q=&limit=` */
+export interface FileList {
+  /** Best match first. */
+  files: string[];
+  /** How many files the workspace has in all. */
+  total: number;
+}
+
+/** `GET /workspace/file?path=` */
+export interface FilePreview {
+  path: string;
+  /** Empty for a binary file. */
+  content: string;
+  binary: boolean;
+  /** Size on disk in bytes. */
+  size: number;
+  truncated: boolean;
+}
+
+/** Every workspace route answers `{ error, code }` with a 4xx status when it can't serve the request. */
+export interface WorkspaceFailure {
+  error: string;
+  code?: "invalid" | "not_found";
+}
+
+// ---- sessions ---------------------------------------------------------------------------------
+
+/** One row of the session list: a session running in this server, or one saved on disk. */
+export interface SessionSummary {
+  id: string;
+  /** The first thing the user said; empty before they have said anything. */
+  title: string;
+  /** The workspace the session works in. */
+  cwd: string;
+  provider: string;
+  model: string;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  /** In memory in this server. A saved session that is not live is opened before it can be used. */
+  live: boolean;
+  /** Only live sessions run; the rest are idle. */
+  status: "idle" | "running";
+  /** Tool calls waiting for an answer (live sessions only). */
+  pending: number;
+}
+
+/** `GET /sessions` */
+export interface SessionsResponse {
+  /** Newest first. */
+  sessions: SessionSummary[];
+  /** Workspaces the user has used, most recent first: a choice for a new session. */
+  workspaces: string[];
+  /** What a request without a `session` means; null when nothing is running. */
+  primary: string | null;
+  /** False when the server runs one fixed session and can't start or open others. */
+  canCreate: boolean;
+  /** The workspace a new session starts in unless told otherwise. */
+  cwd: string;
+}
+
+/** `POST /sessions`: every field is optional. */
+export interface CreateSessionBody {
+  cwd?: string;
+  provider?: string;
+  model?: string;
+}
+
+/** Every session route answers `{ error, code }` with a 4xx status when it can't do what was asked. */
+export interface SessionFailure {
+  error: string;
+  code: "invalid" | "not_found" | "unsupported";
+}
+
+export interface CheckpointSummary {
+  id: string;
+  parentId: string | null;
+  at: number;
+  role: "user" | "assistant";
+  kind: "message" | "compaction" | "notice";
+  preview: string;
+  active: boolean;
+}
+
+export interface CheckpointsResponse {
+  headId: string | null;
+  checkpoints: CheckpointSummary[];
+}
+
+// ---- desktop shell ----------------------------------------------------------------------------
+
+/**
+ * What the desktop app's window gives the page (the page is also opened in plain browsers, where there
+ * is none). The Wails shell binds `PickDirectory`, and `desktop.ts` wraps it into this shape. Not an HTTP
+ * route: nothing here reaches the file system except through the shell's own checks.
+ */
+export interface DesktopBridge {
+  /**
+   * Shows the system's folder picker and resolves to the folder chosen, or null if it was cancelled.
+   * `startIn` (an absolute path) is where the picker opens.
+   */
+  pickDirectory(startIn?: string): Promise<string | null>;
+}

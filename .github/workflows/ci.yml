@@ -9,10 +9,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Nothing in CI starts Electron (its types come with the npm package), so its ~100 MB binary is not downloaded.
-  ELECTRON_SKIP_BINARY_DOWNLOAD: 1
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -30,8 +26,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec biome ci .
-      - name: Check test-live syntax
-        run: node --check packages/core/test-live/live-check.mjs
       - name: Verify LF line endings
         run: |
           node -e '
@@ -50,12 +44,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Lowest supported (engines.node) and current LTS across Linux and Windows.
+          # The panel is browser code: its build and tests only need the lowest supported (engines.node)
+          # and the current Node. The OS-specific code is Go, and the go job covers it.
           - os: ubuntu-latest
             node: 22
           - os: ubuntu-latest
-            node: 26
-          - os: windows-latest
             node: 26
     steps:
       - uses: actions/checkout@v7
@@ -85,7 +78,7 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
-      # The Go tests load the built panel and run the built TS packages; without them some fail and others skip.
+      # Some Go tests (the server's panel lookup, the desktop shell's CSP check) read the built panel.
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - uses: actions/setup-go@v7
@@ -113,6 +106,22 @@ jobs:
           GOOS: darwin
           GOARCH: arm64
         run: go vet ./...
+      # golangci-lint lints one GOOS at a time, so it runs once for each of the three the code has files for.
+      # Built here with the Go from setup-go: it refuses a module newer than the Go it was built with.
+      - name: Install golangci-lint
+        if: runner.os == 'Linux'
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+      - name: Lint
+        if: runner.os == 'Linux'
+        working-directory: runtime
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          for goos in linux windows darwin; do
+            echo "::group::golangci-lint (GOOS=$goos)"
+            GOOS=$goos golangci-lint run ./... || status=1
+            echo "::endgroup::"
+          done
+          exit "${status:-0}"
       - name: Test with the race detector
         if: runner.os == 'Linux'
         working-directory: runtime

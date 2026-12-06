@@ -1,0 +1,53 @@
+# golangci-lint v2 configuration for the Go runtime (runtime/, not runtime/desktop). The version CI
+# installs is pinned in .github/workflows/ci.yml. Locally: `golangci-lint run ./...`. golangci-lint
+# lints one GOOS at a time, so CI also runs it with GOOS=windows and GOOS=darwin; so can you.
+# The whole tree is checked and has no findings, so a new one fails CI.
+version: "2"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  enable:
+    - bodyclose # the panel server and the provider adapters stream HTTP responses
+    - copyloopvar
+    - errorlint
+    - gosec # narrowed to crypto/TLS rules below
+    - intrange
+    - misspell
+    - modernize
+    - noctx
+    - thelper
+    - unconvert
+    - usestdlibvars
+    - wastedassign
+  settings:
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        # Capitalized messages are the text the model and the user are shown as it is.
+        - -ST1005
+        # Style rewrites ("tagged switch", "De Morgan"), not defects.
+        - -QF1001
+        - -QF1003
+        - -QF1008
+    gosec:
+      # The runtime runs commands, opens paths the model names, and calls Win32 through unsafe by
+      # design, so G103/G204/G30x/G70x/G602 only report that. What stays is what should never appear:
+      # weak hashes and ciphers, bad TLS settings, weak randomness, hard-coded nonces.
+      includes: [G401, G402, G403, G404, G405, G406, G407, G501, G502, G503, G504, G505]
+    modernize:
+      # `new(expr)` would replace dozens of small pointer helpers: churn, not a fix.
+      disable: [newexpr, embedlit]
+  exclusions:
+    presets:
+      - std-error-handling # deferred Close and friends
+      - common-false-positives
+    rules:
+      - path: _test\.go
+        linters: [bodyclose, errcheck, noctx]

@@ -137,13 +137,13 @@ func parseKeysArgs(argv []string) (keysArgs, error) {
 			}
 			continue
 		}
-		if strings.HasPrefix(arg, "--base-url=") {
-			val := strings.TrimPrefix(arg, "--base-url=")
+		if after, ok := strings.CutPrefix(arg, "--base-url="); ok {
+			val := after
 			out.baseURL = &val
 			continue
 		}
-		if strings.HasPrefix(arg, "--model=") {
-			val := strings.TrimPrefix(arg, "--model=")
+		if after, ok := strings.CutPrefix(arg, "--model="); ok {
+			val := after
 			out.model = &val
 			continue
 		}
@@ -258,8 +258,7 @@ func RunKeysCommand(
 	if err == nil {
 		return 0
 	}
-	var uerr *usageErr
-	if errors.As(err, &uerr) {
+	if uerr, ok := errors.AsType[*usageErr](err); ok {
 		io.Stderr(fmt.Sprintf("albiagent keys: %s\nRun \"albiagent keys --help\" for usage.\n", uerr.msg))
 		return 2
 	}

@@ -47,14 +47,11 @@ export function classifyWailsLink(
 }
 
 /**
- * What the desktop app's window gives the page (`window.albiagent` in Electron or Wails Go bindings),
- * or undefined in a plain browser. Checked by shape, not trusted by name.
+ * What the desktop app's window gives the page: the Wails Go bindings, wrapped as a `DesktopBridge`.
+ * Undefined in a plain browser. Checked by shape, not trusted by name.
  */
 export function desktopBridge(win?: unknown): DesktopBridge | undefined {
   const target = win ?? (typeof window === "undefined" ? undefined : window);
-  const bridge = (target as { albiagent?: Partial<DesktopBridge> } | undefined)?.albiagent;
-  if (typeof bridge?.pickDirectory === "function") return bridge as DesktopBridge;
-
   const wails = wailsApp(target);
   if (typeof wails?.PickDirectory === "function") {
     const pick = wails.PickDirectory;

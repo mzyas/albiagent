@@ -32,7 +32,7 @@ func assertJSONEqual(t *testing.T, label string, gotBytes, wantBytes []byte) {
 	if !reflect.DeepEqual(gotAny, wantAny) {
 		gotPretty, _ := json.MarshalIndent(gotAny, "", "  ")
 		wantPretty, _ := json.MarshalIndent(wantAny, "", "  ")
-		t.Fatalf("%s mismatch against TS compat-matrix golden fixture:\nGOT:\n%s\nWANT:\n%s", label, gotPretty, wantPretty)
+		t.Fatalf("%s mismatch against the compat-matrix golden fixture:\nGOT:\n%s\nWANT:\n%s", label, gotPretty, wantPretty)
 	}
 }
 

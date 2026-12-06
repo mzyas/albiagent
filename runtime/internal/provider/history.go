@@ -75,10 +75,7 @@ func NormalizeHistory(messages []types.Message, target HistoryTarget, maxIDLengt
 			}
 			n++
 			suffix := "_" + strconv.Itoa(n)
-			prefixLen := maxIDLength - len(suffix)
-			if prefixLen < 0 {
-				prefixLen = 0
-			}
+			prefixLen := max(maxIDLength-len(suffix), 0)
 			prefix := base
 			if len(prefix) > prefixLen {
 				prefix = prefix[:prefixLen]

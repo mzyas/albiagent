@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -452,9 +453,7 @@ func (s *ProviderConfigStore) Upsert(id string, raw map[string]any, beforeCreate
 		}
 	}
 	next := make(map[string]ProviderConfigEntry, len(current)+1)
-	for k, v := range current {
-		next[k] = v
-	}
+	maps.Copy(next, current)
 	next[id] = clean
 	nextOrder := slices.Clone(curOrder)
 	if !exists {
@@ -606,8 +605,7 @@ func (s *ProviderConfigStore) readText() ([]byte, bool, error) {
 }
 
 func (s *ProviderConfigStore) describeErr(err error) string {
-	var ve *Error
-	if errors.As(err, &ve) {
+	if ve, ok := errors.AsType[*Error](err); ok {
 		return fmt.Sprintf("%s (%s)", ve.Message, s.file)
 	}
 	return fmt.Sprintf("Cannot parse %s.", s.file)
