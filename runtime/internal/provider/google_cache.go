@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -57,8 +56,21 @@ const (
 	googleCacheExpiryMargin = 10 * time.Second
 )
 
-// googleCacheName is what the API names a cache: the name goes into later URLs, so anything else is refused.
-var googleCacheName = regexp.MustCompile(`^cachedContents/[A-Za-z0-9_-]+$`)
+// googleCacheName / vertexCacheName are what the APIs name a cache: the name goes into later URLs, so anything else is refused.
+var (
+	googleCacheName = regexp.MustCompile(`^cachedContents/[A-Za-z0-9_-]+$`)
+	vertexCacheName = regexp.MustCompile(`^projects/[A-Za-z0-9][A-Za-z0-9._:-]*/locations/[A-Za-z0-9][A-Za-z0-9_-]*/cachedContents/[A-Za-z0-9_-]+$`)
+)
+
+func isValidGoogleCacheName(name string, isVertex bool) bool {
+	if strings.Contains(name, "..") {
+		return false
+	}
+	if isVertex {
+		return vertexCacheName.MatchString(name)
+	}
+	return googleCacheName.MatchString(name)
+}
 
 type googleCacheEntry struct {
 	name    string
@@ -177,7 +189,8 @@ func googleCacheRejected(err error) bool {
 	}
 	switch se.status {
 	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
-		return strings.Contains(strings.ToLower(se.detail), "cache")
+		lower := strings.ToLower(se.detail)
+		return strings.Contains(lower, "cache") || strings.Contains(lower, "caching")
 	}
 	return false
 }
@@ -209,7 +222,7 @@ func newGooglePrefixes(model string, full map[string]any, contents []GoogleConte
 		return googlePrefixes{}, false
 	}
 	h := sha256.New()
-	for _, part := range [][]byte{[]byte(model), system, tools} {
+	for _, part := range [][]byte{[]byte(cleanGoogleModelID(model)), system, tools} {
 		h.Write(part)
 		h.Write([]byte{0})
 	}
@@ -329,8 +342,12 @@ func googleCacheTTLField() string {
 }
 
 func (p *GoogleProvider) createGoogleCache(ctx context.Context, model string, ov *GoogleModelOverride, full map[string]any, prefix []GoogleContent) (googleCacheEntry, error) {
+	ep, err := parseGoogleBaseURL(p.baseURL)
+	if err != nil {
+		return googleCacheEntry{}, err
+	}
 	payload := map[string]any{
-		"model":    "models/" + strings.TrimPrefix(model, "models/"),
+		"model":    ep.cacheModelName(model),
 		"contents": prefix,
 		"ttl":      googleCacheTTLField(),
 	}
@@ -339,17 +356,13 @@ func (p *GoogleProvider) createGoogleCache(ctx context.Context, model string, ov
 			payload[k] = v
 		}
 	}
-	endpoint, err := buildGoogleResourceURL(p.baseURL, "cachedContents")
-	if err != nil {
-		return googleCacheEntry{}, err
-	}
 	var out struct {
 		Name string `json:"name"`
 	}
-	if err := p.googleCacheCall(ctx, http.MethodPost, endpoint, payload, ov, &out); err != nil {
+	if err := p.googleCacheCall(ctx, http.MethodPost, ep.createCacheURL(), payload, ov, &out); err != nil {
 		return googleCacheEntry{}, err
 	}
-	if !googleCacheName.MatchString(out.Name) {
+	if !isValidGoogleCacheName(out.Name, ep.isVertex) {
 		return googleCacheEntry{}, fmt.Errorf("Google API named a cache %q", out.Name)
 	}
 	return googleCacheEntry{name: out.Name, expires: p.cache.now().Add(googleCacheTTL)}, nil
@@ -357,11 +370,11 @@ func (p *GoogleProvider) createGoogleCache(ctx context.Context, model string, ov
 
 // renewGoogleCache asks for the cache to live another googleCacheTTL.
 func (p *GoogleProvider) renewGoogleCache(ctx context.Context, ov *GoogleModelOverride, name string) error {
-	endpoint, err := buildGoogleResourceURL(p.baseURL, name)
+	ep, err := parseGoogleBaseURL(p.baseURL)
 	if err != nil {
 		return err
 	}
-	return p.googleCacheCall(ctx, http.MethodPatch, endpoint, map[string]any{"ttl": googleCacheTTLField()}, ov, nil)
+	return p.googleCacheCall(ctx, http.MethodPatch, ep.renewCacheURL(name), map[string]any{"ttl": googleCacheTTLField()}, ov, nil)
 }
 
 // googleCacheCall sends one request about a cache. Its failures are never shown to the user: the caller falls
@@ -389,14 +402,4 @@ func (p *GoogleProvider) googleCacheCall(ctx context.Context, method, endpoint s
 		return nil
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
-}
-
-// buildGoogleResourceURL is the URL of a resource under the API's base, keeping the base's query.
-func buildGoogleResourceURL(baseURL, resource string) (string, error) {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return "", err
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/" + resource
-	return u.String(), nil
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
@@ -359,19 +360,181 @@ func (p *GoogleProvider) postStream(ctx context.Context, endpoint string, body m
 	return resp, nil
 }
 
-// BuildGoogleStreamURL constructs the Gemini SSE streaming endpoint URL while preserving query params.
-func BuildGoogleStreamURL(baseURL, model string) (string, error) {
+var (
+	vertexBasePathRe       = regexp.MustCompile(`^(.*)/projects/([A-Za-z0-9][A-Za-z0-9._:-]*)/locations/([A-Za-z0-9][A-Za-z0-9_-]*)(?:/publishers/([A-Za-z0-9][A-Za-z0-9_-]*))?$`)
+	googleVersionSegmentRe = regexp.MustCompile(`^v\d+(?:alpha\d*|beta\d*)?$`)
+	googlePublisherPathRe  = regexp.MustCompile(`/publishers/[A-Za-z0-9][A-Za-z0-9_-]*$`)
+)
+
+// normalizeGoogleAPIBasePath appends "/v1beta" to a non-Vertex Gemini base path when no version
+// segment (e.g. "v1", "v1beta", "v1alpha") or publisher path (e.g. Vertex Express Mode
+// "/v1/publishers/google") is present, matching GOOGLE_GEMINI_BASE_URL and Google GenAI SDKs.
+func normalizeGoogleAPIBasePath(basePath string) (string, bool) {
+	trimmed := strings.TrimRight(basePath, "/")
+	if googlePublisherPathRe.MatchString(trimmed) {
+		return trimmed, false
+	}
+	lastSeg := trimmed
+	if _, after, ok := strings.CutLast(trimmed, "/"); ok {
+		lastSeg = after
+	}
+	if googleVersionSegmentRe.MatchString(lastSeg) {
+		return trimmed, false
+	}
+	return trimmed + "/v1beta", true
+}
+
+type vertexEndpoint struct {
+	apiRoot   string // path prefix before "/projects/..." (e.g. "/v1", "/v1beta1"), trimmed of trailing "/"
+	project   string
+	location  string
+	publisher string // defaults to "google" when omitted in baseURL
+}
+
+func (v vertexEndpoint) parent() string        { return "projects/" + v.project + "/locations/" + v.location }
+func (v vertexEndpoint) publisherPath() string { return v.parent() + "/publishers/" + v.publisher }
+
+func parseVertexBasePath(basePath string) (vertexEndpoint, bool) {
+	trimmed := strings.TrimRight(basePath, "/")
+	m := vertexBasePathRe.FindStringSubmatch(trimmed)
+	if m == nil || strings.Contains(m[2], "..") {
+		return vertexEndpoint{}, false
+	}
+	pub := m[4]
+	if pub == "" {
+		pub = "google"
+	}
+	return vertexEndpoint{
+		apiRoot:   strings.TrimRight(m[1], "/"),
+		project:   m[2],
+		location:  m[3],
+		publisher: pub,
+	}, true
+}
+
+func cleanGoogleModelID(model string) string {
+	if _, after, ok := strings.CutLast(model, "/models/"); ok && after != "" {
+		return after
+	}
+	return strings.TrimPrefix(model, "models/")
+}
+
+type googleEndpoint struct {
+	base         *url.URL
+	rawBasePath  string
+	apiBase      string
+	vertex       vertexEndpoint
+	isVertex     bool
+	defaultedVer bool
+}
+
+func parseGoogleBaseURL(baseURL string) (googleEndpoint, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return "", err
+		return googleEndpoint{}, err
 	}
-	cleanModel := strings.TrimPrefix(model, "models/")
-	basePath := strings.TrimRight(u.Path, "/")
-	u.Path = basePath + "/models/" + url.PathEscape(cleanModel) + ":streamGenerateContent"
+	rawBasePath := strings.TrimRight(u.Path, "/")
+	ep := googleEndpoint{
+		base:        u,
+		rawBasePath: rawBasePath,
+	}
+	if v, ok := parseVertexBasePath(rawBasePath); ok {
+		ep.vertex = v
+		ep.isVertex = true
+		return ep, nil
+	}
+	ep.apiBase, ep.defaultedVer = normalizeGoogleAPIBasePath(rawBasePath)
+	return ep, nil
+}
+
+func (e googleEndpoint) cloneURL(path string) *url.URL {
+	cp := *e.base
+	cp.Path = path
+	cp.RawPath = ""
+	return &cp
+}
+
+func (e googleEndpoint) modelsPrefix() string {
+	if e.isVertex {
+		return e.vertex.apiRoot + "/" + e.vertex.publisherPath() + "/models/"
+	}
+	return e.apiBase + "/models/"
+}
+
+func (e googleEndpoint) streamURL(model string) string {
+	cleanModel := cleanGoogleModelID(model)
+	prefix := e.modelsPrefix()
+	u := e.cloneURL(prefix)
+	escapedPrefix := u.EscapedPath()
+	u.Path = prefix + cleanModel + ":streamGenerateContent"
+	if escapedModel := url.PathEscape(cleanModel); escapedModel != cleanModel {
+		u.RawPath = escapedPrefix + escapedModel + ":streamGenerateContent"
+	}
 	q := u.Query()
 	q.Set("alt", "sse")
 	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return u.String()
+}
+
+func (e googleEndpoint) createCacheURL() string {
+	if e.isVertex {
+		return e.cloneURL(e.vertex.apiRoot + "/" + e.vertex.parent() + "/cachedContents").String()
+	}
+	return e.cloneURL(e.apiBase + "/cachedContents").String()
+}
+
+func (e googleEndpoint) cacheModelName(model string) string {
+	cleanModel := cleanGoogleModelID(model)
+	if e.isVertex {
+		return e.vertex.publisherPath() + "/models/" + cleanModel
+	}
+	return "models/" + cleanModel
+}
+
+func (e googleEndpoint) renewCacheURL(name string) string {
+	if e.isVertex {
+		u := e.cloneURL(e.vertex.apiRoot + "/" + name)
+		q := u.Query()
+		q.Set("updateMask", "ttl")
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	return e.cloneURL(e.apiBase + "/" + name).String()
+}
+
+func (e googleEndpoint) hasModelsFallback() bool {
+	return e.isVertex || e.defaultedVer
+}
+
+func (e googleEndpoint) modelsURL(cursor string, fallback bool) string {
+	var path string
+	switch {
+	case e.isVertex && fallback:
+		path = e.vertex.apiRoot + "/models"
+	case e.isVertex:
+		path = e.vertex.apiRoot + "/" + e.vertex.publisherPath() + "/models"
+	case fallback:
+		path = e.rawBasePath + "/models"
+	default:
+		path = e.apiBase + "/models"
+	}
+	u := e.cloneURL(path)
+	q := u.Query()
+	q.Set("pageSize", "1000")
+	if cursor != "" {
+		q.Set("pageToken", cursor)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// BuildGoogleStreamURL constructs the Gemini SSE streaming endpoint URL while preserving query params.
+func BuildGoogleStreamURL(baseURL, model string) (string, error) {
+	ep, err := parseGoogleBaseURL(baseURL)
+	if err != nil {
+		return "", err
+	}
+	return ep.streamURL(model), nil
 }
 
 // BuildGoogleParamsOptions configures BuildGoogleParams.

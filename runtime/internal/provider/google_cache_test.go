@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +86,9 @@ func newGoogleCacheFakeServer(t *testing.T) *googleCacheFakeServer {
 			f.mu.Lock()
 			f.createSeq++
 			name := fmt.Sprintf("cachedContents/cache-%d", f.createSeq)
+			if v, ok := parseVertexBasePath(strings.TrimSuffix(r.URL.Path, "/cachedContents")); ok {
+				name = fmt.Sprintf("projects/123456789/locations/%s/cachedContents/cache-%d", v.location, f.createSeq)
+			}
 			f.mu.Unlock()
 			w.Header().Set("content-type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"name":%q}`, name)
@@ -727,5 +731,420 @@ func TestGoogleCacheImageTokenEstimate(t *testing.T) {
 	calls := srv.takeCalls()
 	if len(calls) != 1 || !strings.HasSuffix(calls[0].path, ":streamGenerateContent") {
 		t.Fatalf("image-heavy prompt under token floor must not create cache, got %+v", calls)
+	}
+}
+
+func TestGoogleVertexStreamURL(t *testing.T) {
+	cases := []struct {
+		name    string
+		baseURL string
+		model   string
+		want    string
+	}{
+		{
+			name:    "regional with publisher",
+			baseURL: "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/publishers/google",
+			model:   "gemini-2.5-pro",
+			want:    "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "regional without publisher",
+			baseURL: "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/",
+			model:   "models/gemini-2.5-pro",
+			want:    "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "global with and without publisher",
+			baseURL: "https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global",
+			model:   "publishers/google/models/gemini-2.5-flash",
+			want:    "https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "global with full vertex resource model and v1beta1",
+			baseURL: "https://aiplatform.googleapis.com/v1beta1/projects/my-proj/locations/global/publishers/google",
+			model:   "projects/my-proj/locations/global/publishers/google/models/gemini-2.5-pro",
+			want:    "https://aiplatform.googleapis.com/v1beta1/projects/my-proj/locations/global/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "proxy prefix custom publisher and version query",
+			baseURL: "https://proxy.example.com/vertex/v1/projects/example.com:my-proj/locations/europe-west4/publishers/partner?version=v1",
+			model:   "partner-model",
+			want:    "https://proxy.example.com/vertex/v1/projects/example.com:my-proj/locations/europe-west4/publishers/partner/models/partner-model:streamGenerateContent?alt=sse&version=v1",
+		},
+		{
+			name:    "proxy model id with group prefix stays intact",
+			baseURL: "https://generativelanguage.googleapis.com/v1beta",
+			model:   "group/gemini-3.8-flash",
+			want:    "https://generativelanguage.googleapis.com/v1beta/models/group%2Fgemini-3.8-flash:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "global vertex with google-vertex model prefix",
+			baseURL: "https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global",
+			model:   "google-vertex/gemini-3.8-flash",
+			want:    "https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/publishers/google/models/google-vertex%2Fgemini-3.8-flash:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "space in model id is single-escaped",
+			baseURL: "https://gateway.example.com/v1beta",
+			model:   "gemini 3.8 flash",
+			want:    "https://gateway.example.com/v1beta/models/gemini%203.8%20flash:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "path traversal characters in model id stay escaped",
+			baseURL: "https://generativelanguage.googleapis.com/v1beta",
+			model:   "../../evil",
+			want:    "https://generativelanguage.googleapis.com/v1beta/models/..%2F..%2Fevil:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "vertex express mode stays non-vertex path",
+			baseURL: "https://aiplatform.googleapis.com/v1/publishers/google",
+			model:   "gemini-2.5-pro",
+			want:    "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "bare AI Studio root defaults to v1beta",
+			baseURL: "https://generativelanguage.googleapis.com",
+			model:   "gemini-2.5-pro",
+			want:    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "bare gateway root defaults to v1beta",
+			baseURL: "https://gateway.example.com",
+			model:   "google-vertex/gemini-3.8-flash",
+			want:    "https://gateway.example.com/v1beta/models/google-vertex%2Fgemini-3.8-flash:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "reverse proxy prefix without version defaults to v1beta",
+			baseURL: "https://proxy.example.com/gemini/",
+			model:   "gemini-2.5-pro",
+			want:    "https://proxy.example.com/gemini/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name:    "explicit v1 or v1alpha stays untouched",
+			baseURL: "https://generativelanguage.googleapis.com/v1",
+			model:   "gemini-2.5-pro",
+			want:    "https://generativelanguage.googleapis.com/v1/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := BuildGoogleStreamURL(tc.baseURL, tc.model)
+			if err != nil {
+				t.Fatalf("BuildGoogleStreamURL error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("wire request preserves single-escaped path and x-goog-api-key", func(t *testing.T) {
+		var gotEscapedPath, gotRawQuery, gotKey string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotEscapedPath = r.URL.EscapedPath()
+			gotRawQuery = r.URL.RawQuery
+			gotKey = r.Header.Get("x-goog-api-key")
+			writeGoogleSSE(w)
+		}))
+		defer srv.Close()
+
+		p := NewGoogleProvider(GoogleOptions{
+			APIKey:  "gw-secret",
+			Auth:    types.AuthModeAPIKey,
+			BaseURL: srv.URL + "/v1/projects/my-proj/locations/global",
+		})
+		runGoogleCacheTurn(t, p, types.TurnRequest{
+			Model:    "google-vertex/gemini-3.8-flash",
+			Messages: []types.Message{userText("hi")},
+		})
+		wantPath := "/v1/projects/my-proj/locations/global/publishers/google/models/google-vertex%2Fgemini-3.8-flash:streamGenerateContent"
+		if gotEscapedPath != wantPath || gotRawQuery != "alt=sse" || gotKey != "gw-secret" {
+			t.Fatalf("wire request: path=%q query=%q key=%q, want path=%q", gotEscapedPath, gotRawQuery, gotKey, wantPath)
+		}
+	})
+
+	t.Run("bare baseURL defaults create and renew cache paths to v1beta", func(t *testing.T) {
+		srv := newGoogleCacheFakeServer(t)
+		on := true
+		p := NewGoogleProvider(GoogleOptions{
+			APIKey:  "k",
+			BaseURL: srv.srv.URL,
+			Compat:  GoogleCompat{ExplicitCaching: &on},
+		})
+		now := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+		p.cache.now = func() time.Time { return now }
+
+		msgs := largeGoogleHistory(20_000)
+		runGoogleCacheTurn(t, p, types.TurnRequest{Model: "gemini-2.5-pro", System: "sys", Messages: msgs})
+		calls := srv.takeCalls()
+		if len(calls) != 2 || calls[0].path != "/v1beta/cachedContents" || calls[1].path != "/v1beta/models/gemini-2.5-pro:streamGenerateContent" {
+			t.Fatalf("expected /v1beta cache create + stream for bare baseURL, got %+v", calls)
+		}
+
+		now = now.Add(googleCacheTTL/2 + time.Minute)
+		runGoogleCacheTurn(t, p, types.TurnRequest{Model: "gemini-2.5-pro", System: "sys", Messages: msgs})
+		calls = srv.takeCalls()
+		if len(calls) != 2 || calls[0].method != http.MethodPatch || calls[0].path != "/v1beta/cachedContents/cache-1" {
+			t.Fatalf("expected /v1beta cache renew for bare baseURL, got %+v", calls)
+		}
+	})
+}
+
+func TestGoogleVertexCacheLifecycleAndFallback(t *testing.T) {
+	on := true
+	tools := []types.ToolSpec{{Name: "ls", Description: "List", InputSchema: map[string]any{"type": "object"}}}
+	baseMessages := largeGoogleHistory(20_000)
+
+	t.Run("regional vertex create reuse and renew with updateMask", func(t *testing.T) {
+		srv := newGoogleCacheFakeServer(t)
+		p := NewGoogleProvider(GoogleOptions{
+			Auth:    types.AuthModeBearer,
+			APIKey:  "gcp-token",
+			BaseURL: srv.srv.URL + "/v1/projects/my-proj/locations/us-central1/publishers/google?version=v1",
+			Compat:  GoogleCompat{ExplicitCaching: &on},
+		})
+		now := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+		p.cache.now = func() time.Time { return now }
+
+		// Create
+		runGoogleCacheTurn(t, p, types.TurnRequest{
+			Model:    "gemini-2.5-pro",
+			System:   "You are helpful.",
+			Tools:    tools,
+			Messages: baseMessages,
+		})
+		calls := srv.takeCalls()
+		if len(calls) != 2 {
+			t.Fatalf("expected create + stream, got %+v", calls)
+		}
+		createCall, streamCall := calls[0], calls[1]
+		if createCall.method != http.MethodPost || createCall.path != "/v1/projects/my-proj/locations/us-central1/cachedContents" || createCall.query != "version=v1" {
+			t.Fatalf("unexpected vertex create call: %s %s?%s", createCall.method, createCall.path, createCall.query)
+		}
+		if createCall.header.Get("authorization") != "Bearer gcp-token" {
+			t.Fatalf("expected bearer token on vertex create, got %v", createCall.header)
+		}
+		if createCall.body["model"] != "projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-pro" {
+			t.Fatalf("unexpected vertex create model: %v", createCall.body["model"])
+		}
+		if createCall.body["ttl"] != "300s" {
+			t.Fatalf("unexpected ttl: %v", createCall.body["ttl"])
+		}
+		if _, has := createCall.body["systemInstruction"]; !has {
+			t.Fatal("vertex create must include systemInstruction")
+		}
+		if _, has := createCall.body["tools"]; !has {
+			t.Fatal("vertex create must include tools")
+		}
+
+		if streamCall.path != "/v1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent" {
+			t.Fatalf("unexpected vertex stream path: %s", streamCall.path)
+		}
+		if streamCall.body["cachedContent"] != "projects/123456789/locations/us-central1/cachedContents/cache-1" {
+			t.Fatalf("unexpected vertex cachedContent: %v", streamCall.body["cachedContent"])
+		}
+		for _, forbidden := range []string{"systemInstruction", "tools", "toolConfig"} {
+			if _, has := streamCall.body[forbidden]; has {
+				t.Fatalf("vertex stream with cachedContent must omit %s", forbidden)
+			}
+		}
+		if sentContents, ok := streamCall.body["contents"].([]any); !ok || len(sentContents) != 1 {
+			t.Fatalf("expected only tail turn on stream, got %#v", streamCall.body["contents"])
+		}
+
+		// Reuse with prefixed model name sharing the same canonical model ID.
+		longerMessages := append(append([]types.Message{}, baseMessages...), assistantText("a1"), userText("follow up"))
+		runGoogleCacheTurn(t, p, types.TurnRequest{
+			Model:    "models/gemini-2.5-pro",
+			System:   "You are helpful.",
+			Tools:    tools,
+			Messages: longerMessages,
+		})
+		calls = srv.takeCalls()
+		if len(calls) != 1 || calls[0].body["cachedContent"] != "projects/123456789/locations/us-central1/cachedContents/cache-1" {
+			t.Fatalf("expected vertex cache reuse across prefixed model name, got %+v", calls)
+		}
+
+		// Renew past half TTL: PATCH hits /v1/projects/123456789/locations/us-central1/cachedContents/cache-1 with updateMask=ttl and version=v1.
+		now = now.Add(googleCacheTTL/2 + time.Minute)
+		runGoogleCacheTurn(t, p, types.TurnRequest{
+			Model:    "gemini-2.5-pro",
+			System:   "You are helpful.",
+			Tools:    tools,
+			Messages: longerMessages,
+		})
+		calls = srv.takeCalls()
+		if len(calls) != 2 {
+			t.Fatalf("expected PATCH + stream on vertex renew, got %+v", calls)
+		}
+		patchCall := calls[0]
+		if patchCall.method != http.MethodPatch || patchCall.path != "/v1/projects/123456789/locations/us-central1/cachedContents/cache-1" {
+			t.Fatalf("unexpected vertex PATCH request: %s %s", patchCall.method, patchCall.path)
+		}
+		if patchCall.header.Get("authorization") != "Bearer gcp-token" {
+			t.Fatalf("expected bearer token on vertex PATCH, got %v", patchCall.header)
+		}
+		q, err := url.ParseQuery(patchCall.query)
+		if err != nil {
+			t.Fatalf("invalid PATCH query %q: %v", patchCall.query, err)
+		}
+		if q.Get("updateMask") != "ttl" || q.Get("version") != "v1" {
+			t.Fatalf("unexpected vertex PATCH query: %v", q)
+		}
+		if patchCall.body["ttl"] != "300s" {
+			t.Fatalf("unexpected PATCH ttl: %v", patchCall.body["ttl"])
+		}
+	})
+
+	t.Run("global vertex without publisher suffix", func(t *testing.T) {
+		srv := newGoogleCacheFakeServer(t)
+		p := NewGoogleProvider(GoogleOptions{
+			Auth:    types.AuthModeBearer,
+			APIKey:  "gcp-token",
+			BaseURL: srv.srv.URL + "/v1/projects/my-proj/locations/global",
+			Compat:  GoogleCompat{ExplicitCaching: &on},
+		})
+		now := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+		p.cache.now = func() time.Time { return now }
+
+		runGoogleCacheTurn(t, p, types.TurnRequest{
+			Model:    "gemini-2.5-pro",
+			System:   "You are helpful.",
+			Tools:    tools,
+			Messages: baseMessages,
+		})
+		calls := srv.takeCalls()
+		if len(calls) != 2 {
+			t.Fatalf("expected create + stream, got %+v", calls)
+		}
+		if calls[0].path != "/v1/projects/my-proj/locations/global/cachedContents" {
+			t.Fatalf("unexpected global create path: %s", calls[0].path)
+		}
+		if calls[0].body["model"] != "projects/my-proj/locations/global/publishers/google/models/gemini-2.5-pro" {
+			t.Fatalf("unexpected global model: %v", calls[0].body["model"])
+		}
+		if calls[1].path != "/v1/projects/my-proj/locations/global/publishers/google/models/gemini-2.5-pro:streamGenerateContent" {
+			t.Fatalf("unexpected global stream path: %s", calls[1].path)
+		}
+
+		now = now.Add(googleCacheTTL/2 + time.Minute)
+		runGoogleCacheTurn(t, p, types.TurnRequest{
+			Model:    "gemini-2.5-pro",
+			System:   "You are helpful.",
+			Tools:    tools,
+			Messages: baseMessages,
+		})
+		calls = srv.takeCalls()
+		if len(calls) != 2 || calls[0].method != http.MethodPatch || calls[0].path != "/v1/projects/123456789/locations/global/cachedContents/cache-1" || calls[0].query != "updateMask=ttl" {
+			t.Fatalf("unexpected global renew calls: %+v", calls)
+		}
+	})
+
+	t.Run("fallback when error mentions caching", func(t *testing.T) {
+		srv := newGoogleCacheFakeServer(t)
+		reject := false
+		srv.streamHandler = func(call recordedGoogleCall) (int, string, []string) {
+			if _, ok := call.body["cachedContent"]; ok && reject {
+				return http.StatusBadRequest, `{"error":{"message":"Context caching is not supported for this request"}}`, nil
+			}
+			return http.StatusOK, "", nil
+		}
+		p := NewGoogleProvider(GoogleOptions{
+			Auth:    types.AuthModeBearer,
+			APIKey:  "gcp-token",
+			BaseURL: srv.srv.URL + "/v1/projects/my-proj/locations/us-central1",
+			Compat:  GoogleCompat{ExplicitCaching: &on},
+		})
+		runGoogleCacheTurn(t, p, types.TurnRequest{Model: "gemini-2.5-pro", System: "sys", Tools: tools, Messages: baseMessages})
+		srv.takeCalls()
+
+		reject = true
+		msgs2 := append(append([]types.Message{}, baseMessages...), assistantText("a1"), userText("q2"))
+		runGoogleCacheTurn(t, p, types.TurnRequest{Model: "gemini-2.5-pro", System: "sys", Tools: tools, Messages: msgs2})
+		calls := srv.takeCalls()
+		if len(calls) != 2 {
+			t.Fatalf("expected rejected stream + full retry, got %+v", calls)
+		}
+		if _, has := calls[1].body["cachedContent"]; has {
+			t.Fatal("full retry after caching error must omit cachedContent")
+		}
+		if _, has := calls[1].body["systemInstruction"]; !has {
+			t.Fatal("full retry after caching error must include systemInstruction")
+		}
+		if len(p.cache.entries) != 0 {
+			t.Fatalf("rejected cache must be forgotten, got %d entries", len(p.cache.entries))
+		}
+	})
+}
+
+func TestGoogleVertexCacheNameValidation(t *testing.T) {
+	on := true
+	validNames := []string{
+		"projects/123456789/locations/us-central1/cachedContents/abc_123-XYZ",
+		"projects/my-proj/locations/global/cachedContents/cache1",
+		"projects/example.com:my-proj/locations/europe-west4/cachedContents/c-9",
+	}
+	for _, name := range validNames {
+		t.Run("accepts_"+name, func(t *testing.T) {
+			srv := newGoogleCacheFakeServer(t)
+			srv.createHandler = func(_ recordedGoogleCall) (int, string) {
+				return http.StatusOK, fmt.Sprintf(`{"name":%q}`, name)
+			}
+			p := NewGoogleProvider(GoogleOptions{
+				Auth:    types.AuthModeBearer,
+				APIKey:  "k",
+				BaseURL: srv.srv.URL + "/v1/projects/my-proj/locations/us-central1",
+				Compat:  GoogleCompat{ExplicitCaching: &on},
+			})
+			runGoogleCacheTurn(t, p, types.TurnRequest{
+				Model:    "gemini-2.5-pro",
+				System:   "sys",
+				Messages: largeGoogleHistory(20_000),
+			})
+			calls := srv.takeCalls()
+			if len(calls) != 2 || calls[1].body["cachedContent"] != name {
+				t.Fatalf("expected valid vertex cache name %q to be used, got %+v", name, calls)
+			}
+		})
+	}
+
+	invalidNames := []string{
+		"",
+		"cachedContents/123",
+		"projects/../locations/us-central1/cachedContents/1",
+		"projects/p/locations/us-central1/cachedContents/",
+		"projects/p/locations/us-central1/cachedContents/1/extra",
+		"projects/p/locations/us-central1/cachedContents/1?alt=sse",
+		"projects/p/locations/us-central1/cachedContents/has space",
+	}
+	for _, name := range invalidNames {
+		t.Run(fmt.Sprintf("rejects_%q", name), func(t *testing.T) {
+			srv := newGoogleCacheFakeServer(t)
+			srv.createHandler = func(_ recordedGoogleCall) (int, string) {
+				return http.StatusOK, fmt.Sprintf(`{"name":%q}`, name)
+			}
+			p := NewGoogleProvider(GoogleOptions{
+				Auth:    types.AuthModeBearer,
+				APIKey:  "k",
+				BaseURL: srv.srv.URL + "/v1/projects/my-proj/locations/us-central1",
+				Compat:  GoogleCompat{ExplicitCaching: &on},
+			})
+			runGoogleCacheTurn(t, p, types.TurnRequest{
+				Model:    "gemini-2.5-pro",
+				System:   "sys",
+				Messages: largeGoogleHistory(20_000),
+			})
+			calls := srv.takeCalls()
+			if len(calls) != 2 || !strings.HasSuffix(calls[1].path, ":streamGenerateContent") {
+				t.Fatalf("expected create + fallback stream, got %+v", calls)
+			}
+			if _, has := calls[1].body["cachedContent"]; has {
+				t.Fatalf("invalid vertex cache name %q leaked into stream request", name)
+			}
+			if len(p.cache.entries) != 0 {
+				t.Fatalf("invalid vertex cache name %q must not be stored", name)
+			}
+		})
 	}
 }
