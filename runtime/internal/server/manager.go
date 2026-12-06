@@ -150,11 +150,6 @@ type openCall struct {
 	err      error
 }
 
-type eachBinding struct {
-	added   func(*ManagedSession)
-	removed func(*ManagedSession)
-}
-
 // SessionManager orchestrates multiple concurrent live and persisted Sessions.
 type SessionManager struct {
 	options   ManagerOptions
@@ -1029,12 +1024,10 @@ func isDirExists(p string) bool {
 }
 
 func toManagerError(err error) *ManagerError {
-	var me *ManagerError
-	if errors.As(err, &me) {
+	if me, ok := errors.AsType[*ManagerError](err); ok {
 		return me
 	}
-	var se *store.Error
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*store.Error](err); ok {
 		code := ManagerErrInvalid
 		if se.Code == store.ErrNotFound {
 			code = ManagerErrNotFound

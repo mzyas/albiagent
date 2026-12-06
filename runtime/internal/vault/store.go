@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 	"unicode"
@@ -34,12 +36,7 @@ var (
 
 // IsBuiltinProviderID reports whether id is a built-in provider.
 func IsBuiltinProviderID(id string) bool {
-	for _, b := range BuiltinProviderIDs {
-		if b == id {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(BuiltinProviderIDs, id)
 }
 
 // IsValidProviderID reports whether id satisfies the provider identifier syntax.
@@ -97,16 +94,12 @@ func cloneSecrets(s *VaultSecrets) VaultSecrets {
 		Providers: make(map[string]ProviderSecret, len(s.Providers)),
 		UpdatedAt: s.UpdatedAt,
 	}
-	for id, p := range s.Providers {
-		out.Providers[id] = p
-	}
+	maps.Copy(out.Providers, s.Providers)
 	if len(s.Services) > 0 {
 		out.Services = make(map[string]ServiceSecrets, len(s.Services))
 		for scope, bag := range s.Services {
 			cpBag := make(ServiceSecrets, len(bag))
-			for k, v := range bag {
-				cpBag[k] = v
-			}
+			maps.Copy(cpBag, bag)
 			out.Services[scope] = cpBag
 		}
 	}
@@ -179,8 +172,7 @@ func Open(ctx context.Context, opts VaultStoreOptions) (*VaultStore, error) {
 	env, err := store.readEnvelope()
 	if err != nil {
 		store.broken = true
-		var ve *Error
-		if errors.As(err, &ve) {
+		if ve, ok := errors.AsType[*Error](err); ok {
 			store.problem = fmt.Sprintf("%s (%s)", ve.Message, store.file)
 		} else {
 			store.problem = fmt.Sprintf("Cannot read %s.", store.file)
@@ -198,8 +190,7 @@ func Open(ctx context.Context, opts VaultStoreOptions) (*VaultStore, error) {
 	if env.Kdf.Mode == ProtectionOSKeychain {
 		store.keychainAvailable = true
 		if uerr := store.Unlock(ctx, nil); uerr != nil {
-			var ve *Error
-			if errors.As(uerr, &ve) {
+			if ve, ok := errors.AsType[*Error](uerr); ok {
 				store.problem = ve.Message
 			} else {
 				store.problem = "Could not unlock the vault."

@@ -341,7 +341,7 @@ func TitleFromMessage(msg types.Message) string {
 	}
 	joined := strings.Join(textParts, "\n")
 	var firstLine string
-	for _, line := range strings.Split(joined, "\n") {
+	for line := range strings.SplitSeq(joined, "\n") {
 		if strings.TrimSpace(line) != "" {
 			firstLine = line
 			break

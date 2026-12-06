@@ -331,16 +331,14 @@ func TestUpdateRacingTheEndOfAToolIsRedactedAndPrecedesTheResult(t *testing.T) {
 					return types.ToolOutput{}, err
 				}
 				started := make(chan struct{})
-				updates.Add(1)
-				go func() {
-					defer updates.Done()
+				updates.Go(func() {
 					for i := 0; !stop.Load(); i++ {
 						tctx.OnUpdate(types.ToolUpdate{Text: strPtr(chunk)})
 						if i == 0 {
 							close(started)
 						}
 					}
-				}()
+				})
 				<-started
 				return types.ToolOutput{Text: "done"}, nil
 			},

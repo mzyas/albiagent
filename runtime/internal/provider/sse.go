@@ -3,6 +3,7 @@ package provider
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,13 +49,13 @@ func ParseSSEData(ctx context.Context, r io.Reader, maxEventBytes int, onEvent f
 			return err
 		}
 		lineBytes, err := readLineLimited(br, maxEventBytes)
-		if err != nil && err != io.EOF {
+		if err != nil && !errors.Is(err, io.EOF) {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return err
 		}
-		if len(lineBytes) > 0 || err != io.EOF {
+		if len(lineBytes) > 0 || !errors.Is(err, io.EOF) {
 			line := strings.TrimRight(string(lineBytes), "\r\n")
 			switch {
 			case line == "":
@@ -78,7 +79,7 @@ func ParseSSEData(ctx context.Context, r io.Reader, maxEventBytes int, onEvent f
 				dataLines = append(dataLines, piece)
 			}
 		}
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return flush()
 		}
 	}
@@ -115,7 +116,7 @@ func readLineLimited(br *bufio.Reader, maxBytes int) ([]byte, error) {
 			return nil, fmt.Errorf("SSE event exceeded %d byte limit.", maxBytes)
 		}
 		line = append(line, frag...)
-		if err != bufio.ErrBufferFull {
+		if !errors.Is(err, bufio.ErrBufferFull) {
 			return line, err
 		}
 	}

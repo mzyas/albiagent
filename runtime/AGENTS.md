@@ -80,6 +80,6 @@ go vet ./...
 go test ./...
 ```
 
-**golangci-lint**：配置是 `runtime/.golangci.yml`，版本钉在 `.github/workflows/ci.yml`。用本机的 Go 从源码装（它拒绝检查比自己编译用的 Go 更新的模块）：`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@<ci.yml 里的版本>`。它一次只检查一个 `GOOS`，所以 CI 在 Linux 上对 linux、windows、darwin 各跑一遍，本地想查平台专用文件时也这样：`GOOS=windows golangci-lint run ./...`。配置里的 `new-from-merge-base: origin/main` 让它只报相对 main 新增或改动的代码：旧代码还有一批存量问题，`golangci-lint run --new-from-merge-base= ./...` 能列出来；清完就删掉那一行。`runtime/desktop` 是独立模块（要 WebView），目前不在 CI 的 lint 里。改规则时按这个仓库的特点取舍：命令执行、按路径读写、`unsafe` 调 Win32 都是设计，所以 gosec 只留加密和 TLS 的规则；报错文字是原样给模型和用户看的，所以不查首字母大小写。
+**golangci-lint**：配置是 `runtime/.golangci.yml`，版本钉在 `.github/workflows/ci.yml`。用本机的 Go 从源码装（它拒绝检查比自己编译用的 Go 更新的模块）：`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@<ci.yml 里的版本>`。它一次只检查一个 `GOOS`，所以 CI 在 Linux 上对 linux、windows、darwin 各跑一遍，本地想查平台专用文件时也这样：`GOOS=windows golangci-lint run ./...`。整棵树现在没有任何问题，新增一条就会让 CI 失败；它不修的几类（`errorlint`、`unconvert`、`unused` 等）要手改，`golangci-lint run --fix ./...` 能自动改 `modernize`、`intrange` 这类，但它不会补 import，改完一定要重新 `go build`。需要放过某一行时写 `//nolint:<规则> // <理由>`，理由必填（现在有 5 处，都是有意的：`exec.Command` 不带 context 是因为中止要杀整棵进程树，丢弃被杀进程的退出错误）。`runtime/desktop` 是独立模块（要 WebView），目前不在 CI 的 lint 里。改规则时按这个仓库的特点取舍：命令执行、按路径读写、`unsafe` 调 Win32 都是设计，所以 gosec 只留加密和 TLS 的规则；报错文字是原样给模型和用户看的，所以不查首字母大小写。
 
 没有拷进 `panel_dist/` 的二进制，在仓库里运行时会回落到 `packages/panel/dist/index.html`（`internal/server/panel_embed.go`）；离开仓库运行就找不到面板。

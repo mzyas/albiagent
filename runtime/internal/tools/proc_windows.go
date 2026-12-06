@@ -18,7 +18,7 @@ func newShellCommand(cwd, command string, env []string) *exec.Cmd {
 	if comspec == "" {
 		comspec = "cmd.exe"
 	}
-	cmd := exec.Command(comspec)
+	cmd := exec.Command(comspec) //nolint:noctx // an abort kills the whole process tree; CommandContext would only kill the shell
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.SysProcAttr = &windows.SysProcAttr{
@@ -101,7 +101,7 @@ func (p *managedProc) KillTree() {
 		_ = windows.TerminateJobObject(job, 1)
 	}
 	if pid > 0 && (!jobActive || closed || job == 0) {
-		tk := exec.Command("taskkill", "/pid", strconv.Itoa(pid), "/t", "/f")
+		tk := exec.Command("taskkill", "/pid", strconv.Itoa(pid), "/t", "/f") //nolint:noctx // cleanup that must still run after the caller's context is cancelled
 		tk.SysProcAttr = &windows.SysProcAttr{HideWindow: true}
 		_ = tk.Run()
 		if p.cmd.Process != nil {

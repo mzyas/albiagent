@@ -215,11 +215,11 @@ func parseBranch(line string) (branch string, detached bool) {
 	}
 	const unborn1 = "No commits yet on "
 	const unborn2 = "Initial commit on "
-	if strings.HasPrefix(line, unborn1) {
-		return strings.TrimPrefix(line, unborn1), false
+	if after, ok := strings.CutPrefix(line, unborn1); ok {
+		return after, false
 	}
-	if strings.HasPrefix(line, unborn2) {
-		return strings.TrimPrefix(line, unborn2), false
+	if after, ok := strings.CutPrefix(line, unborn2); ok {
+		return after, false
 	}
 	left, _, _ := strings.Cut(line, "...")
 	name, _, _ := strings.Cut(left, " [")
@@ -356,8 +356,8 @@ func RankPaths(paths []string, query string, limit int) []string {
 	for _, p := range paths {
 		lower := strings.ToLower(p)
 		name := lower
-		if slash := strings.LastIndexByte(lower, '/'); slash >= 0 {
-			name = lower[slash+1:]
+		if _, after, ok := strings.CutLast(lower, "/"); ok {
+			name = after
 		}
 		var score int
 		switch {
@@ -631,7 +631,7 @@ func (w *Workspace) readListing(ctx context.Context) ([]string, error) {
 	if listErr == nil && listed.code == 0 {
 		gone := make(map[string]struct{})
 		if delErr == nil && deleted.code == 0 {
-			for _, p := range strings.Split(deleted.stdout, "\x00") {
+			for p := range strings.SplitSeq(deleted.stdout, "\x00") {
 				if p != "" {
 					gone[p] = struct{}{}
 				}
@@ -639,7 +639,7 @@ func (w *Workspace) readListing(ctx context.Context) ([]string, error) {
 		}
 		seen := make(map[string]struct{})
 		var files []string
-		for _, p := range strings.Split(listed.stdout, "\x00") {
+		for p := range strings.SplitSeq(listed.stdout, "\x00") {
 			if p == "" {
 				continue
 			}

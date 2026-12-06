@@ -344,10 +344,8 @@ func (s *SessionStore) List(filter ListFilter) ([]SessionMeta, error) {
 	var mu sync.Mutex
 	results := make([]SessionMeta, 0, len(ids))
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			for id := range jobs {
 				meta, ok := s.readMeta(id)
 				if !ok {
@@ -364,7 +362,7 @@ func (s *SessionStore) List(filter ListFilter) ([]SessionMeta, error) {
 				results = append(results, meta)
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 

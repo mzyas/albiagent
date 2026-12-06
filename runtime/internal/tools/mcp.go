@@ -88,7 +88,7 @@ func (c *McpClient) Connect(ctx context.Context) error {
 func (c *McpClient) ListTools(ctx context.Context) ([]McpRemoteTool, error) {
 	var all []McpRemoteTool
 	cursor := ""
-	for page := 0; page < MaxMCPListPages; page++ {
+	for range MaxMCPListPages {
 		var params map[string]any
 		if cursor != "" {
 			params = map[string]any{"cursor": cursor}
@@ -332,10 +332,7 @@ func allocateMcpToolName(prefix, remoteName string, used map[string]struct{}) st
 	for _, exists := used[candidate]; exists; _, exists = used[candidate] {
 		seq++
 		suffix := fmt.Sprintf("_%d", seq)
-		headLen := 64 - len(suffix)
-		if headLen > len(base) {
-			headLen = len(base)
-		}
+		headLen := min(64-len(suffix), len(base))
 		candidate = base[:headLen] + suffix
 	}
 	used[candidate] = struct{}{}

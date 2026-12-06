@@ -123,7 +123,7 @@ func (e KernelEvent) toWireMap() map[string]any {
 		}
 		m["id"] = e.ID
 		m["name"] = e.Name
-		m["input"] = json.RawMessage(in)
+		m["input"] = in
 		m["risk"] = e.Risk
 	case EventToolUpdate:
 		m["id"] = e.ID
@@ -144,7 +144,7 @@ func (e KernelEvent) toWireMap() map[string]any {
 		}
 		m["id"] = e.ID
 		m["name"] = e.Name
-		m["input"] = json.RawMessage(in)
+		m["input"] = in
 		m["risk"] = e.Risk
 		if len(e.Capabilities) > 0 {
 			m["capabilities"] = e.Capabilities

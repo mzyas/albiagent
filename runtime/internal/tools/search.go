@@ -71,7 +71,7 @@ func compileSearchPattern(pattern string, ignoreCase bool) (*regexp.Regexp, erro
 	}
 	re, err := regexp.Compile(normalized)
 	if err != nil {
-		return nil, fmt.Errorf("Invalid regular expression: %v", err)
+		return nil, fmt.Errorf("Invalid regular expression: %w", err)
 	}
 	return re, nil
 }
@@ -215,15 +215,12 @@ func RunSearch(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 		maxMatches = MaxGrepMatches
 	}
 
-	workers := min(max(1, runtime.GOMAXPROCS(0)), 8)
-	if len(candidates) < workers {
-		workers = len(candidates)
-	}
+	workers := min(len(candidates), min(max(1, runtime.GOMAXPROCS(0)), 8))
 
 	jobs := make(chan searchCandidate)
 	outcomes := make(chan fileSearchOutcome, workers*2)
 
-	for w := 0; w < workers; w++ {
+	for range workers {
 		go func() {
 			for cand := range jobs {
 				if searchCtx.Err() != nil {

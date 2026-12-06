@@ -962,9 +962,9 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 
 			hist := child.History()
 			var lastAssistant *types.Message
-			for i := len(hist) - 1; i >= 0; i-- {
-				if hist[i].Role == "assistant" {
-					msg := hist[i]
+			for _, h := range slices.Backward(hist) {
+				if h.Role == "assistant" {
+					msg := h
 					lastAssistant = &msg
 					break
 				}
@@ -1405,7 +1405,7 @@ func (s *Session) announceTurnEnd(end *turnEnd) {
 
 func (s *Session) runSteps(ctx context.Context) error {
 	autoCompactPaused := false
-	for step := 0; step < s.maxSteps; step++ {
+	for step := range s.maxSteps {
 		if s.autoCompact != nil && !autoCompactPaused {
 			s.mu.Lock()
 			histSnap := append([]types.Message(nil), s.history...)

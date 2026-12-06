@@ -2,6 +2,7 @@ package tui
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -158,8 +159,8 @@ func buildVisualRows(text string, prefixWidth, contentWidth int) []visualRow {
 }
 
 func findCursorInRows(rows []visualRow, caret int) CursorPos {
-	for r := len(rows) - 1; r >= 0; r-- {
-		for _, p := range rows[r].positions {
+	for r, row := range slices.Backward(rows) {
+		for _, p := range row.positions {
 			if p.offset == caret {
 				return CursorPos{Row: r, Col: p.col}
 			}
@@ -261,8 +262,7 @@ func (c *Composer) Backspace() {
 		return
 	}
 	ranges := graphemeRanges(c.text)
-	for i := len(ranges) - 1; i >= 0; i-- {
-		r := ranges[i]
+	for _, r := range slices.Backward(ranges) {
 		if r.end <= c.caret {
 			c.text = c.text[:r.start] + c.text[c.caret:]
 			c.caret = r.start
@@ -294,8 +294,7 @@ func (c *Composer) MoveLeft() {
 		return
 	}
 	ranges := graphemeRanges(c.text)
-	for i := len(ranges) - 1; i >= 0; i-- {
-		r := ranges[i]
+	for _, r := range slices.Backward(ranges) {
 		if r.start < c.caret {
 			c.caret = r.start
 			return

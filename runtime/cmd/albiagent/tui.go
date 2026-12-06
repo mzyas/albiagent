@@ -103,8 +103,7 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
 	resumed, choiceNote, err := ChooseSession(ss, args.continueLast, args.resume, cwd)
 	if err != nil {
-		var se *store.Error
-		if errors.As(err, &se) {
+		if se, ok := errors.AsType[*store.Error](err); ok {
 			return fail(se.Message, 1)
 		}
 		return fail("could not read the saved sessions", 1)

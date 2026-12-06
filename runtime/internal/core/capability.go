@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -243,14 +244,10 @@ func (r *ToolRegistry) Resources(base map[string]any) map[string]any {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	merged := make(map[string]any, len(base))
-	for k, v := range base {
-		merged[k] = v
-	}
+	maps.Copy(merged, base)
 	for _, id := range r.packOrder {
 		if p, ok := r.packs[id]; ok {
-			for k, v := range p.Resources {
-				merged[k] = v
-			}
+			maps.Copy(merged, p.Resources)
 		}
 	}
 	return merged

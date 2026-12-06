@@ -136,7 +136,7 @@ func TestWebCommandEndToEnd(t *testing.T) {
 	}
 	htmlBytes, _ := io.ReadAll(resHTML.Body)
 	_ = resHTML.Body.Close()
-	if resHTML.StatusCode != 200 || !strings.Contains(string(htmlBytes), "go web panel") {
+	if resHTML.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "go web panel") {
 		t.Fatalf("unexpected panel HTML: code=%d body=%s", resHTML.StatusCode, string(htmlBytes))
 	}
 
@@ -153,8 +153,8 @@ func TestWebCommandEndToEnd(t *testing.T) {
 		sc := bufio.NewScanner(sseRes.Body)
 		for sc.Scan() {
 			line := sc.Text()
-			if strings.HasPrefix(line, "data: ") {
-				evCh <- strings.TrimPrefix(line, "data: ")
+			if after, ok := strings.CutPrefix(line, "data: "); ok {
+				evCh <- after
 			}
 		}
 	}()
@@ -180,7 +180,7 @@ snapOK:
 		t.Fatal(err)
 	}
 	_ = cmdRes.Body.Close()
-	if cmdRes.StatusCode != 202 {
+	if cmdRes.StatusCode != http.StatusAccepted {
 		t.Fatalf("POST /command expected 202, got %d", cmdRes.StatusCode)
 	}
 

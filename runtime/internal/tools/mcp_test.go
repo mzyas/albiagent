@@ -111,7 +111,7 @@ func TestMCPHelperProcess(t *testing.T) {
 			"id":      msg.ID,
 			"result":  map[string]any{"ok": "no-trailing-nl"},
 		})
-		_, _ = io.WriteString(os.Stdout, string(out))
+		_, _ = os.Stdout.Write(out)
 		os.Exit(0)
 
 	case "bomb":

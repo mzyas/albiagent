@@ -406,7 +406,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 				"type":  "tool_use",
 				"id":    blk.id,
 				"name":  blk.name,
-				"input": json.RawMessage(inRaw),
+				"input": inRaw,
 			})
 			nativeBlocks = append(nativeBlocks, b)
 
@@ -571,7 +571,7 @@ func ToAnthropicMessages(messages []types.Message, model, providerID string) []A
 					"type":  "tool_use",
 					"id":    p.ID,
 					"name":  p.Name,
-					"input": json.RawMessage(input),
+					"input": input,
 				})
 				blocks = append(blocks, b)
 			case "tool_result":

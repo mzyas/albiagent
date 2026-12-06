@@ -166,8 +166,7 @@ func closeLive(s *TuiChatState) {
 }
 
 func findToolCall(s *TuiChatState, id string) *ToolCall {
-	for i := len(s.Items) - 1; i >= 0; i-- {
-		it := s.Items[i]
+	for _, it := range slices.Backward(s.Items) {
 		if it.Kind != ItemTools {
 			continue
 		}

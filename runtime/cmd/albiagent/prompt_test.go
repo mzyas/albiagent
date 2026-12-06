@@ -84,8 +84,8 @@ func TestPromptHeadlessContinueResumeAndTSInterop(t *testing.T) {
 	}
 	var sessionID string
 	for _, f := range sessFiles {
-		if strings.HasSuffix(f.Name(), ".jsonl") {
-			sessionID = strings.TrimSuffix(f.Name(), ".jsonl")
+		if before, ok := strings.CutSuffix(f.Name(), ".jsonl"); ok {
+			sessionID = before
 		}
 	}
 	if sessionID == "" {

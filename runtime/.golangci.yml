@@ -1,13 +1,8 @@
 # golangci-lint v2 configuration for the Go runtime (runtime/, not runtime/desktop). The version CI
 # installs is pinned in .github/workflows/ci.yml. Locally: `golangci-lint run ./...`. golangci-lint
 # lints one GOOS at a time, so CI also runs it with GOOS=windows and GOOS=darwin; so can you.
+# The whole tree is checked and has no findings, so a new one fails CI.
 version: "2"
-
-issues:
-  # Only code changed since the merge base with main is reported. The code from before the linter came
-  # in still has findings (run with `--new-from-merge-base=` to list them); remove this line once they
-  # are fixed so that the whole tree is checked.
-  new-from-merge-base: origin/main
 
 linters:
   # errcheck, govet, ineffassign, staticcheck, unused

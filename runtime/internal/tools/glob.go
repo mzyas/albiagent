@@ -69,8 +69,8 @@ func MatchesGlob(re *regexp.Regexp, hasSlash bool, relPath string) bool {
 	if hasSlash {
 		return re.MatchString(relPath)
 	}
-	if idx := strings.LastIndexByte(relPath, '/'); idx >= 0 {
-		return re.MatchString(relPath[idx+1:])
+	if _, after, ok := strings.CutLast(relPath, "/"); ok {
+		return re.MatchString(after)
 	}
 	return re.MatchString(relPath)
 }

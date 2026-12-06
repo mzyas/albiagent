@@ -404,7 +404,7 @@ func (p *KeyParser) drainLocked() []KeyEvent {
 			r, w := utf8.DecodeRuneInString(p.buf[1:])
 			p.buf = p.buf[1+w:]
 			if r >= 1 && r <= 26 {
-				events = append(events, makeKey(string(rune('a'+r-1)), keyMods{alt: true, ctrl: true}, ""))
+				events = append(events, makeKey(string('a'+r-1), keyMods{alt: true, ctrl: true}, ""))
 			} else if r != utf8.RuneError || w > 1 {
 				events = append(events, makeKey(strings.ToLower(string(unicode.ToLower(r))), keyMods{alt: true}, ""))
 			}

@@ -60,13 +60,12 @@ func SegmentGraphemes(text string) []string {
 		return nil
 	}
 	var out []string
-	start := 0
 	i := 0
 	n := len(text)
 
 	for i < n {
 		r, w := utf8.DecodeRuneInString(text[i:])
-		start = i
+		start := i
 		i += w
 
 		if r == '\r' && i < n && text[i] == '\n' {

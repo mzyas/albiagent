@@ -24,23 +24,17 @@ func (d *utf8StreamDecoder) Write(chunk []byte) string {
 	}
 
 	split := len(buf)
-	for split > 0 && !utf8.FullRune(buf[split-min(split, utf8.UTFMax):split]) {
+	if split > 0 && !utf8.FullRune(buf[split-min(split, utf8.UTFMax):split]) {
 		// Walk backward at most 3 bytes to check for an incomplete trailing sequence.
-		foundIncomplete := false
 		for back := 1; back <= min(3, len(buf)); back++ {
 			tail := buf[len(buf)-back:]
 			if utf8.RuneStart(tail[0]) {
 				if !utf8.FullRune(tail) {
 					split = len(buf) - back
-					foundIncomplete = true
 				}
 				break
 			}
 		}
-		if !foundIncomplete {
-			break
-		}
-		break
 	}
 
 	if split < len(buf) {

@@ -129,7 +129,7 @@ func (r *ScreenRenderer) Render(frame RenderFrame) {
 				curRow = target
 			}
 
-			for i := 0; i < lLen; i++ {
+			for i := range lLen {
 				if i < pLen && r.prevLines[i] == live[i] {
 					continue
 				}
@@ -145,7 +145,7 @@ func (r *ScreenRenderer) Render(frame RenderFrame) {
 		}
 	}
 
-	nextCursorRow := max(0, len(live)-1)
+	var nextCursorRow int
 	if cursor != nil && len(live) > 0 {
 		targetRow := max(0, min(len(live)-1, cursor.Row))
 		targetCol := max(0, min(width-1, cursor.Col))

@@ -73,9 +73,6 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
-        with:
-          # golangci-lint only reports code changed since the merge base with main (runtime/.golangci.yml).
-          fetch-depth: 0
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
