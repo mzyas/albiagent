@@ -89,10 +89,10 @@ go test ./...
 
 ## 发布
 
-推一个 `v*` 标签就发布：`.github/workflows/release.yml` 构建面板、拷进 `panel_dist/`，再由 GoReleaser（配置在仓库根的 `.goreleaser.yaml`）给 linux、windows、darwin 的 amd64 和 arm64 各交叉编译一份 `albiagent`，打成压缩包，附上校验和，建一个 GitHub Release，说明用 GitHub 自动生成的那种。运行时是纯 Go，所以全部在一台 Linux 上编，`CGO_ENABLED=0`；以后加了需要 CGO 的依赖，这条路就走不通，要改成按平台分开编。
+推一个 `v*` 标签就发布：`.github/workflows/release.yml` 构建面板、拷进 `panel_dist/`，再由 GoReleaser（配置在仓库根的 `.goreleaser.yaml`）给它列出的平台各交叉编译一份 `albiagent`（现在是 linux 和 windows 的 amd64、arm64；macOS 暂不发布，CI 仍会交叉 vet darwin，所以以后在 `goos` 里加回去即可），打成压缩包，附上校验和，建一个 GitHub Release，说明用 GitHub 自动生成的那种。运行时是纯 Go，所以全部在一台 Linux 上编，`CGO_ENABLED=0`；以后加了需要 CGO 的依赖，这条路就走不通，要改成按平台分开编。
 
 - **版本号**来自标签，编译时用 `-X main.version=…` 写进 `cmd/albiagent` 的 `version`；普通 `go build` 出来的是 `dev`。
 - **试跑不发布**：在 Actions 里手动运行 Release 工作流（`workflow_dispatch`），它会以 `--snapshot` 构建全部目标，压缩包留在这次运行的 artifact 里，不建 Release、不打标签。改了 `.goreleaser.yaml` 或这个工作流之后先这样试一次。
 - **本机试跑**：先按上面的命令把面板拷进 `panel_dist/`，再在仓库根目录跑 `goreleaser release --snapshot --clean`，产物在 `dist/`（git 已忽略）。
-- **没有签名**：macOS 的 Gatekeeper 和 Windows 的 SmartScreen 会拦下载来的二进制，用户要手动放行。
+- **没有签名**：Windows 的 SmartScreen 会拦下载来的二进制，用户要手动放行；以后发布 macOS 版，Gatekeeper 也一样。
 - **桌面壳不在这里**：`runtime/desktop` 是独立模块，要 WebView，目前不发布。

@@ -13,9 +13,10 @@ builds:
     main: ./cmd/albiagent
     binary: albiagent
     # The runtime is pure Go, so these cross-compile from one Linux runner.
+    # darwin is left out for now (no macOS binary is published); add it back here to ship one. CI still vets that build.
     env:
       - CGO_ENABLED=0
-    goos: [linux, windows, darwin]
+    goos: [linux, windows]
     goarch: [amd64, arm64]
     flags:
       - -trimpath
