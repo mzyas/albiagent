@@ -24,17 +24,26 @@ type ProviderProblem struct {
 	Message string
 }
 
+// ProviderSecret is what the vault holds for provider id: its key and any base URL or model override. It is nil
+// when the vault is locked or unreadable, or holds nothing for that provider.
+func (v *VaultStore) ProviderSecret(id string) *ProviderSecret {
+	if v.State() != StateUnlocked {
+		return nil
+	}
+	all, err := v.Read()
+	if err != nil {
+		return nil
+	}
+	entry, ok := all.Providers[id]
+	if !ok {
+		return nil
+	}
+	return &entry
+}
+
 // ProviderProblemFor checks whether def is usable given the current vault state.
 func ProviderProblemFor(v *VaultStore, def ResolvedProviderDefinition) *ProviderProblem {
-	var entryPtr *ProviderSecret
-	if v.State() == StateUnlocked {
-		if sec, err := v.Read(); err == nil {
-			if e, ok := sec.Providers[def.ID]; ok {
-				entryPtr = &e
-			}
-		}
-	}
-	return ProblemWith(v, def, entryPtr)
+	return ProblemWith(v, def, v.ProviderSecret(def.ID))
 }
 
 // ProblemWith evaluates usability for def and optional vault entry.
@@ -521,6 +530,23 @@ func (m *SecretManager) UpsertProviderConfig(ctx context.Context, id string, raw
 		return SecretsStatus{}, err
 	}
 	return m.Status(), nil
+}
+
+// AddPresetProvider adds a provider from a preset (see PresetEntry for the body). Unlike UpsertProviderConfig it
+// refuses an ID that is taken: the entry already there may have been edited by hand, and a preset would
+// silently replace it.
+func (m *SecretManager) AddPresetProvider(ctx context.Context, body map[string]any) (SecretsStatus, error) {
+	if m.Config == nil {
+		return SecretsStatus{}, NewError(ErrUnavailable, "Provider configuration store is not enabled.")
+	}
+	id, entry, err := PresetEntry(body)
+	if err != nil {
+		return SecretsStatus{}, err
+	}
+	if m.Config.Has(id) {
+		return SecretsStatus{}, NewError(ErrInvalid, fmt.Sprintf("A provider with id %q already exists. Delete it first, or add this one under another id.", id))
+	}
+	return m.UpsertProviderConfig(ctx, id, entry)
 }
 
 // DeleteCustomProvider deletes a custom provider from providers.json and cleans its vault entry.

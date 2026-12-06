@@ -276,7 +276,8 @@ func builtinDefaults() map[string]ResolvedProviderDefinition {
 			Auth:         types.AuthModeAPIKey,
 			Builtin:      true,
 			Compat:       defaultAnthropicCompat(),
-			Models:       []ProviderModelConfig{},
+			// Suggestions for the model picker, like a preset's list; any model ID can still be typed.
+			Models: modelList("claude-fable-5-2", types.AnthropicDefaultModel, "claude-sonnet-5-5", "claude-haiku-5-5"),
 		},
 		"openai": {
 			ID:           "openai",
@@ -287,7 +288,7 @@ func builtinDefaults() map[string]ResolvedProviderDefinition {
 			Auth:         types.AuthModeAPIKey,
 			Builtin:      true,
 			Compat:       defaultOpenAICompat(),
-			Models:       []ProviderModelConfig{},
+			Models:       modelList(types.OpenAIDefaultModel, "gpt-5-mini", "gpt-5-nano"),
 		},
 	}
 }
@@ -1095,7 +1096,8 @@ func resolveOne(id string, entry *ProviderConfigEntry) (ResolvedProviderDefiniti
 		if entry.Compat != nil {
 			compat = mergeCompat(baseCompat, *entry.Compat)
 		}
-		models := []ProviderModelConfig{}
+		// An override that lists models replaces the built-in suggestions; one that doesn't keeps them.
+		models := cloneModels(base.Models)
 		if entry.Models != nil {
 			models = cloneModels(entry.Models)
 		}

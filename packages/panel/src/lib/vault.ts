@@ -1,4 +1,4 @@
-import type { ProviderSecretView, SecretsStatus } from "../protocol.ts";
+import type { LiveModel, PresetProviderBody, ProviderPreset, ProviderSecretView, SecretsStatus } from "../protocol.ts";
 import { formatTokens } from "./format.ts";
 
 export function describeVault(s: SecretsStatus): string {
@@ -53,14 +53,53 @@ export function providerBadge(view: ProviderSecretView): { text: string; ok: boo
   return { text: view.hasKey ? "encrypted" : "not configured", ok: view.hasKey };
 }
 
-/** Model IDs worth suggesting for a provider: its override, its default, then its listed models. */
-export function modelSuggestions(view: ProviderSecretView | undefined): string[] {
+/**
+ * Model IDs worth suggesting for a provider: its override, its default, then the models it lists. What the
+ * provider itself reports (`live`) replaces the shipped list when there is any: that one may be stale.
+ */
+export function modelSuggestions(view: ProviderSecretView | undefined, live?: readonly LiveModel[]): string[] {
   if (!view) return [];
   const ids = new Set<string>();
   if (view.model) ids.add(view.model);
   if (view.defaultModel) ids.add(view.defaultModel);
-  for (const m of view.models ?? []) ids.add(m.id);
+  for (const m of live && live.length > 0 ? live : (view.models ?? [])) ids.add(m.id);
   return [...ids];
+}
+
+/** What the page knows about a provider's own model list: asked, answered, or refused. */
+export interface LiveModelsState {
+  status: "loading" | "ready" | "failed";
+  models: LiveModel[];
+  error: string;
+}
+
+/**
+ * Changes when the key or address a provider's model list was asked with changes, and is empty while it cannot be
+ * asked yet (no key). A list remembered under another stamp is out of date.
+ */
+export function liveModelsStamp(view: ProviderSecretView | undefined): string {
+  return view?.configured ? `${view.keyHint ?? ""}|${view.baseURL ?? ""}` : "";
+}
+
+/**
+ * The line under the model box, as the `hint` and `error` props of its field: where the suggestions come from,
+ * and a warning when the list could not be had or does not offer the model in use.
+ */
+export function modelListNote(
+  view: ProviderSecretView | undefined,
+  live: LiveModelsState | undefined,
+): { hint?: string; error?: string } {
+  if (!view) return {};
+  if (!view.configured) return { hint: "Save a key to see the provider's own model list." };
+  if (!live || live.status === "loading") return { hint: "Asking the provider for its models…" };
+  if (live.status === "failed") {
+    return { error: `Could not get the provider's model list (${live.error}). These are built-in suggestions.` };
+  }
+  const inUse = view.model || view.defaultModel;
+  if (inUse && live.models.length > 0 && !live.models.some((m) => m.id === inUse)) {
+    return { error: `${inUse} is not in the provider's list. Pick one of the suggestions.` };
+  }
+  return { hint: `${live.models.length} models from the provider.` };
 }
 
 export interface CustomProviderInput {
@@ -78,14 +117,21 @@ export interface CustomProviderInput {
   google?: { includeThoughts: boolean; thinkingLevel: string };
 }
 
-/** Looks up the configured `contextWindow` for `modelId` on `providerId`, if declared. */
+/**
+ * The `contextWindow` for `modelId` on `providerId`: the one configured for it, else the one the provider
+ * reports (`live`), if either says.
+ */
 export function activeModelContextWindow(
   status: SecretsStatus | null | undefined,
   providerId: string,
   modelId: string,
+  live?: readonly LiveModel[],
 ): number | undefined {
   if (!status || !providerId || !modelId) return undefined;
-  return status.providers[providerId]?.models.find((m) => m.id === modelId)?.contextWindow;
+  return (
+    status.providers[providerId]?.models.find((m) => m.id === modelId)?.contextWindow ??
+    live?.find((m) => m.id === modelId)?.contextWindow
+  );
 }
 
 /** Formats token usage, adding window limit and percentage when `contextWindow` is known. */
@@ -93,6 +139,33 @@ export function formatContextUsage(contextTokens: number, contextWindow: number 
   if (!contextWindow || contextWindow <= 0) return formatTokens(contextTokens);
   const pct = Math.min(999, Math.round((contextTokens / contextWindow) * 100));
   return `${formatTokens(contextTokens)} / ${formatTokens(contextWindow)} (${pct}%)`;
+}
+
+/** Presets that are not added yet. A preset whose ID is taken is hidden: a second copy needs another ID. */
+export function availablePresets(presets: ProviderPreset[], status: SecretsStatus): ProviderPreset[] {
+  return presets.filter((p) => !(p.id in status.providers));
+}
+
+/** What a provider ID may look like, as an HTML `pattern`. The same rule as `providerIDPattern` in the kernel's vault. */
+export const PROVIDER_ID_PATTERN = "[a-z0-9][a-z0-9._\\-]{0,63}";
+
+export interface PresetProviderInput {
+  id: string;
+  baseURL: string;
+  defaultModel: string;
+}
+
+/**
+ * Body of `POST /providers` for a preset. Only what differs from the preset is sent, so the server's copy of
+ * it stays the source of the rest. The key is not part of it: it goes to `/secrets/provider` afterwards.
+ */
+export function buildPresetProviderPayload(preset: ProviderPreset, f: PresetProviderInput): PresetProviderBody {
+  const body: PresetProviderBody = { preset: preset.id };
+  for (const field of ["id", "baseURL", "defaultModel"] as const) {
+    const value = f[field].trim();
+    if (value && value !== preset[field]) body[field] = value;
+  }
+  return body;
 }
 
 /** Body of `POST /providers`. The key is not part of it: it goes to `/secrets/provider` afterwards. */

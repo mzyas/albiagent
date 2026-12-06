@@ -1,6 +1,7 @@
-import { createEffect, createSignal, For, on } from "solid-js";
-import { modelSuggestions, providerLabel } from "../lib/vault.ts";
+import { createEffect, createMemo, createSignal, For, on } from "solid-js";
+import { liveModelsStamp, modelListNote, modelSuggestions, providerLabel } from "../lib/vault.ts";
 import { switchModel } from "../state/actions.ts";
+import { liveModels, loadLiveModels } from "../state/models.ts";
 import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { setSwitcherOpen, switcherOpen } from "../state/ui.ts";
@@ -18,7 +19,15 @@ export function ModelSwitcher() {
     return s?.providerOrder?.length ? s.providerOrder : chat.providers;
   };
   const selected = () => (options().includes(picked()) ? picked() : chat.provider);
-  const suggestions = () => modelSuggestions(vault()?.providers[selected()]);
+  const view = () => vault()?.providers[selected()];
+  const suggestions = createMemo(() => modelSuggestions(view(), liveModels(selected())?.models));
+  const note = createMemo(() => modelListNote(view(), liveModels(selected())));
+  const stamp = createMemo(() => liveModelsStamp(view()));
+
+  // Opening the popover, picking another provider in it, or changing its key asks what it offers now.
+  createEffect(() => {
+    if (open()) loadLiveModels(selected(), stamp());
+  });
 
   // A switch (ours or another client's) resets the form to what is now active.
   createEffect(
@@ -66,7 +75,7 @@ export function ModelSwitcher() {
               </For>
             </Select>
           </Field>
-          <Field id="sw-model" label="Model">
+          <Field id="sw-model" label="Model" hint={note().hint} error={note().error}>
             <TextInput
               id="sw-model"
               list="sw-models"

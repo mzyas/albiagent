@@ -184,39 +184,15 @@ func RegisterVaultProviders(
 				entryPtr = &e
 			}
 		}
-		model := def.DefaultModel
-		if entryPtr != nil && entryPtr.Model != "" {
-			model = entryPtr.Model
-		}
-		prob := vault.ProblemWith(vstore, def, entryPtr)
-		if prob != nil {
-			id, m, msg := def.ID, model, prob.Message
+		resolved := ResolveProviderConfig(def, entryPtr)
+		if prob := vault.ProblemWith(vstore, def, entryPtr); prob != nil {
+			id, m, msg := def.ID, resolved.Model, prob.Message
 			reg.Register(id, func() types.Provider {
 				return NewUnconfiguredProvider(id, m, msg)
 			})
 			continue
 		}
 
-		baseURL := def.BaseURL
-		if entryPtr != nil && entryPtr.BaseURL != "" {
-			baseURL = entryPtr.BaseURL
-		}
-		apiKey := ""
-		if def.Auth != types.AuthModeNone && entryPtr != nil {
-			apiKey = entryPtr.APIKey
-		}
-
-		resolved := ResolvedProviderConfig{
-			ID:      def.ID,
-			API:     def.API,
-			Auth:    def.Auth,
-			APIKey:  apiKey,
-			BaseURL: baseURL,
-			Model:   model,
-			Headers: types.CloneHeaders(def.Headers),
-			Compat:  def.Compat,
-			Models:  def.Models,
-		}
 		factory := CreateProviderFromConfig
 		if factories != nil {
 			if customFactory, ok := factories[def.ID]; ok && customFactory != nil {
@@ -232,6 +208,37 @@ func RegisterVaultProviders(
 		})
 	}
 	return reg
+}
+
+// ResolveProviderConfig merges a provider's definition with what the vault holds for it (its key, and a base URL
+// or model the user overrode) into the config its adapter is built from. secret is nil when the vault holds
+// nothing for the provider.
+func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.ProviderSecret) ResolvedProviderConfig {
+	model := def.DefaultModel
+	baseURL := def.BaseURL
+	apiKey := ""
+	if secret != nil {
+		if secret.Model != "" {
+			model = secret.Model
+		}
+		if secret.BaseURL != "" {
+			baseURL = secret.BaseURL
+		}
+		if def.Auth != types.AuthModeNone {
+			apiKey = secret.APIKey
+		}
+	}
+	return ResolvedProviderConfig{
+		ID:      def.ID,
+		API:     def.API,
+		Auth:    def.Auth,
+		APIKey:  apiKey,
+		BaseURL: baseURL,
+		Model:   model,
+		Headers: types.CloneHeaders(def.Headers),
+		Compat:  def.Compat,
+		Models:  def.Models,
+	}
 }
 
 // CreateProviderFromConfig constructs one of the four built-in HTTP+SSE wire adapters.

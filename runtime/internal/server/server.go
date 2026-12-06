@@ -630,20 +630,23 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 	replyJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 }
 
+// replyVaultError answers with a vault error's HTTP status and message; any other error is a plain 500.
+func replyVaultError(w http.ResponseWriter, err error) {
+	if ve, ok := errors.AsType[*vault.Error](err); ok {
+		status, ok := vaultHTTPStatus[ve.Code]
+		if !ok {
+			status = http.StatusInternalServerError
+		}
+		replyJSON(w, status, map[string]any{"error": ve.Message, "code": ve.Code})
+		return
+	}
+	replyJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+}
+
 func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, escapedPath string) {
 	secrets := s.opts.Secrets
 
-	replyErr := func(err error) {
-		if ve, ok := errors.AsType[*vault.Error](err); ok {
-			status, ok := vaultHTTPStatus[ve.Code]
-			if !ok {
-				status = http.StatusInternalServerError
-			}
-			replyJSON(w, status, map[string]any{"error": ve.Message, "code": ve.Code})
-			return
-		}
-		replyJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
-	}
+	replyErr := func(err error) { replyVaultError(w, err) }
 
 	if r.Method == http.MethodGet && escapedPath == "/secrets" {
 		if secrets == nil {
@@ -693,6 +696,22 @@ func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, esca
 			return
 		}
 		replyJSON(w, http.StatusOK, status)
+		return
+	}
+
+	if r.Method == http.MethodGet && escapedPath == "/providers/presets" {
+		replyJSON(w, http.StatusOK, map[string]any{"presets": vault.ProviderPresets()})
+		return
+	}
+
+	if r.Method == http.MethodGet && strings.HasPrefix(escapedPath, "/providers/") && strings.HasSuffix(escapedPath, "/models") {
+		rawID := strings.TrimSuffix(strings.TrimPrefix(escapedPath, "/providers/"), "/models")
+		id, err := url.PathUnescape(rawID)
+		if err != nil || id == "" {
+			replyErr(vault.NewError(vault.ErrInvalid, "Expected /providers/<id>/models."))
+			return
+		}
+		s.handleProviderModels(w, r, id)
 		return
 	}
 
@@ -761,6 +780,15 @@ func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, esca
 		return
 
 	case "/providers":
+		if _, fromPreset := body["preset"]; fromPreset {
+			status, err := secrets.AddPresetProvider(r.Context(), body)
+			if err != nil {
+				replyErr(err)
+				return
+			}
+			replyJSON(w, http.StatusOK, status)
+			return
+		}
 		idStr, _ := body["id"].(string)
 		entry := make(map[string]any, len(body))
 		for k, v := range body {

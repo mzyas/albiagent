@@ -242,6 +242,51 @@ export interface SecretsStatus {
   services?: Record<string, Record<string, string>>;
 }
 
+/**
+ * A ready-made provider for one vendor (`ProviderPreset` in `internal/vault/presets.go`). A template: adding
+ * one stores an ordinary provider, and the model list is a set of suggestions, not a whitelist.
+ */
+export interface ProviderPreset {
+  id: ProviderId;
+  name: string;
+  api: WireApi;
+  auth: ProviderAuthMode;
+  baseURL: string;
+  defaultModel: string;
+  models: ProviderModelConfig[];
+  compat: ProviderCompat;
+}
+
+/** `GET /providers/presets`. */
+export interface ProviderPresetsResponse {
+  presets: ProviderPreset[];
+}
+
+/** One model the provider itself reports (`ModelInfo` in `internal/provider/models.go`). */
+export interface LiveModel {
+  id: string;
+  /** Input window in tokens, when the provider says. */
+  contextWindow?: number;
+}
+
+/** `GET /providers/<id>/models`: what the provider's own models endpoint lists right now. */
+export interface ProviderModelsResponse {
+  provider: ProviderId;
+  models: LiveModel[];
+}
+
+/**
+ * Body of `POST /providers` when adding from a preset. Only these can differ from the preset; a blank one
+ * keeps the preset's value, and an `id` lets the same vendor be added twice.
+ */
+export interface PresetProviderBody {
+  preset: string;
+  id?: string;
+  name?: string;
+  baseURL?: string;
+  defaultModel?: string;
+}
+
 // ---- workspace routes -------------------------------------------------------------------------
 
 export type ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";

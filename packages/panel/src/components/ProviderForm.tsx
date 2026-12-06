@@ -1,10 +1,11 @@
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
-import { providerBadge } from "../lib/vault.ts";
+import { modelSuggestions, providerBadge } from "../lib/vault.ts";
 import type { ProviderPatchBody, ProviderSecretView, SecretsStatus } from "../protocol.ts";
 import { clearDraft, getDraft, setDraft } from "../state/drafts.ts";
-import { clearTick, keysMsg, setSecrets } from "../state/secrets.ts";
+import { liveModels } from "../state/models.ts";
+import { createSecretSignal, keysMsg, setSecrets } from "../state/secrets.ts";
 import { Badge, Button, Field } from "../ui/index.ts";
 
 type Editable = "baseURL" | "model";
@@ -17,9 +18,7 @@ export function ProviderForm(props: {
   needsUnlock: boolean;
   active: boolean;
 }) {
-  const [key, setKey] = createSignal("");
-  // Typed secrets never outlive the dialog.
-  createEffect(on(clearTick, () => setKey(""), { defer: true }));
+  const [key, setKey] = createSecretSignal();
 
   const saved = (field: Editable) => props.view[field] ?? "";
   const shown = (field: Editable) => getDraft(props.id)?.[field] ?? saved(field);
@@ -37,7 +36,8 @@ export function ProviderForm(props: {
       : props.needsUnlock
         ? "Unlock the vault before deleting, so the stored key is deleted too"
         : "";
-  const modelIds = () => [...new Set([props.view.defaultModel, ...(props.view.models ?? []).map((m) => m.id)])];
+  // What the provider itself listed, when this page has already asked (the model switcher and Context tab do).
+  const modelIds = () => modelSuggestions(props.view, liveModels(props.id)?.models);
 
   async function save(patch: Omit<ProviderPatchBody, "provider">) {
     keysMsg("Saving…");
