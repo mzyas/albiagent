@@ -134,9 +134,9 @@ export interface CustomProviderInput {
   extraModels: string;
   contextWindow?: string;
   openai: { maxTokensField: string; usageInStreaming: boolean; nonNullContent: boolean; developerRole: boolean };
-  anthropic: { thinkingMode: string; eagerToolInput: boolean; fallbacks: boolean };
+  anthropic: { thinkingMode: string; eagerToolInput: boolean; fallbacks: boolean; promptCaching: boolean };
   responses?: { store: boolean; includeEncryptedReasoning: boolean; reasoningEffort: string };
-  google?: { includeThoughts: boolean; thinkingLevel: string };
+  google?: { includeThoughts: boolean; thinkingLevel: string; explicitCaching?: boolean };
 }
 
 /**
@@ -211,6 +211,7 @@ export function buildCustomProviderPayload(f: CustomProviderInput): Record<strin
         thinkingMode: f.anthropic.thinkingMode,
         supportsEagerToolInputStreaming: f.anthropic.eagerToolInput,
         supportsFallbacks: f.anthropic.fallbacks,
+        supportsPromptCaching: f.anthropic.promptCaching,
       };
       break;
     case "openai-responses":
@@ -224,6 +225,7 @@ export function buildCustomProviderPayload(f: CustomProviderInput): Record<strin
       compat = {
         includeThoughts: f.google?.includeThoughts ?? true,
         ...(f.google?.thinkingLevel ? { thinkingLevel: f.google.thinkingLevel } : {}),
+        ...(f.google?.explicitCaching ? { explicitCaching: true } : {}),
       };
       break;
     case "openai-completions":

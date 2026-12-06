@@ -167,7 +167,8 @@ type NativePayload struct {
 	Payload  json.RawMessage `json:"payload,omitempty"`
 }
 
-// Usage records token consumption for an assistant turn.
+// Usage records token consumption for an assistant turn. InputTokens is the input the provider did not serve
+// from its cache and CacheReadTokens what it did, so the two together are the size of the prompt.
 type Usage struct {
 	InputTokens     int  `json:"inputTokens"`
 	OutputTokens    int  `json:"outputTokens"`

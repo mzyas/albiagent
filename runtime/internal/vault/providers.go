@@ -29,9 +29,11 @@ var headerNamePattern = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 // ProviderCompat holds per-wire-API compatibility toggles.
 type ProviderCompat struct {
 	// Anthropic Messages
-	SupportsEagerToolInputStreaming *bool  `json:"supportsEagerToolInputStreaming,omitempty"`
-	SupportsFallbacks               *bool  `json:"supportsFallbacks,omitempty"`
-	ThinkingMode                    string `json:"thinkingMode,omitempty"`
+	SupportsEagerToolInputStreaming *bool `json:"supportsEagerToolInputStreaming,omitempty"`
+	SupportsFallbacks               *bool `json:"supportsFallbacks,omitempty"`
+	// SupportsPromptCaching: send cache_control so the provider can cache the prompt. On unless false.
+	SupportsPromptCaching *bool  `json:"supportsPromptCaching,omitempty"`
+	ThinkingMode          string `json:"thinkingMode,omitempty"`
 
 	// OpenAI Completions
 	MaxTokensField                  string `json:"maxTokensField,omitempty"`
@@ -50,6 +52,8 @@ type ProviderCompat struct {
 	IncludeThoughts *bool  `json:"includeThoughts,omitempty"`
 	ThinkingBudget  *int   `json:"thinkingBudget,omitempty"`
 	ThinkingLevel   string `json:"thinkingLevel,omitempty"`
+	// ExplicitCaching: keep the start of the prompt in a cachedContents resource. Off unless true.
+	ExplicitCaching *bool `json:"explicitCaching,omitempty"`
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -61,6 +65,9 @@ func cloneCompat(c ProviderCompat) ProviderCompat {
 	}
 	if c.SupportsFallbacks != nil {
 		out.SupportsFallbacks = boolPtr(*c.SupportsFallbacks)
+	}
+	if c.SupportsPromptCaching != nil {
+		out.SupportsPromptCaching = boolPtr(*c.SupportsPromptCaching)
 	}
 	if c.SupportsUsageInStreaming != nil {
 		out.SupportsUsageInStreaming = boolPtr(*c.SupportsUsageInStreaming)
@@ -80,6 +87,9 @@ func cloneCompat(c ProviderCompat) ProviderCompat {
 	if c.IncludeThoughts != nil {
 		out.IncludeThoughts = boolPtr(*c.IncludeThoughts)
 	}
+	if c.ExplicitCaching != nil {
+		out.ExplicitCaching = boolPtr(*c.ExplicitCaching)
+	}
 	if c.ThinkingBudget != nil {
 		v := *c.ThinkingBudget
 		out.ThinkingBudget = &v
@@ -94,6 +104,9 @@ func mergeCompat(base, override ProviderCompat) ProviderCompat {
 	}
 	if override.SupportsFallbacks != nil {
 		out.SupportsFallbacks = boolPtr(*override.SupportsFallbacks)
+	}
+	if override.SupportsPromptCaching != nil {
+		out.SupportsPromptCaching = boolPtr(*override.SupportsPromptCaching)
 	}
 	if override.ThinkingMode != "" {
 		out.ThinkingMode = override.ThinkingMode
@@ -134,6 +147,9 @@ func mergeCompat(base, override ProviderCompat) ProviderCompat {
 	}
 	if override.ThinkingLevel != "" {
 		out.ThinkingLevel = override.ThinkingLevel
+	}
+	if override.ExplicitCaching != nil {
+		out.ExplicitCaching = boolPtr(*override.ExplicitCaching)
 	}
 	return out
 }
@@ -1248,6 +1264,12 @@ func validateCompat(v any, api types.WireAPI, label string) (ProviderCompat, err
 					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.%s must be a boolean.", label, k))
 				}
 				out.SupportsFallbacks = boolPtr(b)
+			case "supportsPromptCaching":
+				b, ok := val.(bool)
+				if !ok {
+					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.%s must be a boolean.", label, k))
+				}
+				out.SupportsPromptCaching = boolPtr(b)
 			case "thinkingMode":
 				s, ok := val.(string)
 				if !ok || (s != "adaptive" && s != "none") {
@@ -1304,6 +1326,12 @@ func validateCompat(v any, api types.WireAPI, label string) (ProviderCompat, err
 					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.includeThoughts must be a boolean.", label))
 				}
 				out.IncludeThoughts = boolPtr(b)
+			case "explicitCaching":
+				b, ok := val.(bool)
+				if !ok {
+					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.explicitCaching must be a boolean.", label))
+				}
+				out.ExplicitCaching = boolPtr(b)
 			case "thinkingBudget":
 				n, ok := asBoundedInt(val, 0, 1_000_000)
 				if !ok {
