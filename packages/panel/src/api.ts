@@ -1,8 +1,25 @@
 import { errorMessage } from "./lib/format.ts";
 import type { Command } from "./protocol.ts";
 
-/** The server hands the page its token in the URL; every request must carry it. */
-export const token = new URLSearchParams(location.search).get("token") ?? "";
+/** The server hands the page its token in the URL; desktop shells (Wails) may supply both via bootstrap. */
+let baseUrl = "";
+let authToken = new URLSearchParams(location.search).get("token") ?? "";
+
+/** Configures the API origin and token (used by Wails desktop bootstrap before mounting). */
+export function setApiConnection(nextBaseUrl: string, nextToken: string): void {
+  baseUrl = nextBaseUrl.replace(/\/+$/, "");
+  authToken = nextToken;
+}
+
+/** Returns the active auth token. */
+export function apiToken(): string {
+  return authToken;
+}
+
+/** Resolves a server route path against the configured base URL (relative in browser mode). */
+export function apiUrl(path: string): string {
+  return baseUrl ? `${baseUrl}${path}` : path;
+}
 
 let session: string | null = null;
 /** The session the page is showing. Commands and workspace requests are for it. */
@@ -15,13 +32,13 @@ export function forSession(path: string): string {
 }
 
 export async function api<T>(path: string, body?: unknown, method?: "GET" | "POST" | "DELETE"): Promise<T> {
-  const headers: Record<string, string> = { "x-albiagent-token": token };
+  const headers: Record<string, string> = { "x-albiagent-token": authToken };
   const resolved = method ?? (body === undefined ? "GET" : "POST");
   const init: RequestInit =
     body === undefined
       ? { method: resolved, headers }
       : { method: resolved, headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) };
-  const res = await fetch(path, init);
+  const res = await fetch(apiUrl(path), init);
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
   return data as T;

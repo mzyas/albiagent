@@ -49,10 +49,11 @@ var sessionHTTPStatus = map[ManagerErrorCode]int{
 
 // PanelServerOptions configures StartPanelServer and StartSingleSessionServer.
 type PanelServerOptions struct {
-	Port      int                  // 0 picks an ephemeral free loopback port
-	PublicDir string               // optional directory overriding panel_dist/monorepo index.html
-	PanelHTML []byte               // optional in-memory HTML override (for tests/embedding)
-	Secrets   *vault.SecretManager // optional Vault SecretManager backing /secrets and /providers
+	Port           int                  // 0 picks an ephemeral free loopback port
+	PublicDir      string               // optional directory overriding panel_dist/monorepo index.html
+	PanelHTML      []byte               // optional in-memory HTML override (for tests/embedding)
+	Secrets        *vault.SecretManager // optional Vault SecretManager backing /secrets and /providers
+	AllowedOrigins []string             // optional exact Origin allowlist for desktop WebView hosts (e.g. Wails)
 }
 
 // PanelServer is a running loopback HTTP/SSE server bridging GUI/panel clients to SessionManager.
@@ -61,10 +62,11 @@ type PanelServer struct {
 	Addr  string
 	Token string
 
-	manager    *SessionManager
-	opts       PanelServerOptions
-	httpServer *http.Server
-	listener   net.Listener
+	manager        *SessionManager
+	opts           PanelServerOptions
+	allowedOrigins map[string]struct{}
+	httpServer     *http.Server
+	listener       net.Listener
 
 	wsMu       sync.Mutex
 	workspaces map[string]*Workspace
@@ -147,12 +149,23 @@ func StartPanelServer(manager *SessionManager, opts PanelServerOptions) (*PanelS
 	}
 	token := hex.EncodeToString(tokRaw[:])
 
+	var allowedOrigins map[string]struct{}
+	if len(opts.AllowedOrigins) > 0 {
+		allowedOrigins = make(map[string]struct{}, len(opts.AllowedOrigins))
+		for _, o := range opts.AllowedOrigins {
+			if trimmed := strings.TrimSpace(o); trimmed != "" {
+				allowedOrigins[trimmed] = struct{}{}
+			}
+		}
+	}
+
 	s := &PanelServer{
-		Token:      token,
-		manager:    manager,
-		opts:       opts,
-		workspaces: make(map[string]*Workspace),
-		streams:    make(map[int64]*sseClient),
+		Token:          token,
+		manager:        manager,
+		opts:           opts,
+		allowedOrigins: allowedOrigins,
+		workspaces:     make(map[string]*Workspace),
+		streams:        make(map[int64]*sseClient),
 	}
 
 	if opts.Secrets != nil {
@@ -290,11 +303,37 @@ func (s *PanelServer) targetSession(id string) *ManagedSession {
 	return s.manager.Primary()
 }
 
+func (s *PanelServer) applyCORS(w http.ResponseWriter, r *http.Request) bool {
+	if len(s.allowedOrigins) == 0 {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	if _, ok := s.allowedOrigins[origin]; !ok {
+		return false
+	}
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", origin)
+	h.Set("Vary", "Origin")
+	h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+	h.Set("Access-Control-Allow-Headers", "X-Albiagent-Token, Content-Type")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+	return false
+}
+
 func (s *PanelServer) serveHTTP(w http.ResponseWriter, r *http.Request, allowedHosts map[string]struct{}) {
 	// Security gate: check loopback Host header + constant-time token before any route dispatch.
 	if _, ok := allowedHosts[r.Host]; !ok {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = io.WriteString(w, "forbidden host")
+		return
+	}
+	if s.applyCORS(w, r) {
 		return
 	}
 	q := r.URL.Query()

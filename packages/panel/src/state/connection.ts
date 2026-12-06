@@ -1,4 +1,4 @@
-import { token } from "../api.ts";
+import { apiToken, apiUrl } from "../api.ts";
 import { createEventBatcher } from "../engine/batcher.ts";
 import type { ServerEvent } from "../protocol.ts";
 import { loadSecrets } from "./secrets.ts";
@@ -21,7 +21,9 @@ export function connect(session: string): () => void {
       if (ev.type === "snapshot") void loadSecrets();
     }
   });
-  const es = new EventSource(`/events?session=${encodeURIComponent(session)}&token=${encodeURIComponent(token)}`);
+  const es = new EventSource(
+    apiUrl(`/events?session=${encodeURIComponent(session)}&token=${encodeURIComponent(apiToken())}`),
+  );
   es.onopen = () => setChat("connected", true);
   es.onerror = () => {
     setChat("connected", false);
