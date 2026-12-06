@@ -1,5 +1,5 @@
 // Package store implements append-only v1/v2 session persistence and offloaded
-// artifact storage compatible with @albiagent/store.
+// artifact storage.
 package store
 
 import "errors"

@@ -1,6 +1,6 @@
 // Package vault implements Albiagent's encrypted credential store, provider
 // endpoint configuration store, scoped secret resolver, and OS key protectors
-// with byte-level compatibility with @albiagent/vault.
+// whose on-disk format existing user data depends on (see runtime/AGENTS.md).
 package vault
 
 import "errors"

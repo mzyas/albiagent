@@ -124,7 +124,8 @@ type aadKdfPassphrase struct {
 	Scrypt ScryptParams `json:"scrypt"`
 }
 
-// canonicalAAD produces exact key-ordered JSON bytes matching TS crypto.ts `aad(version, kdf)`.
+// canonicalAAD produces the key-ordered JSON bytes that are the AEAD's associated data. The order is part
+// of the on-disk format: existing vaults only open with exactly these bytes.
 func canonicalAAD(version int, kdf KdfParams) ([]byte, error) {
 	var canonical any
 	if kdf.Mode == ProtectionPassphrase {

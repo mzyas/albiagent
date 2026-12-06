@@ -16,7 +16,7 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
-// NewArtifactID generates an artifact identifier compatible with @albiagent/core.
+// NewArtifactID generates an artifact identifier.
 func NewArtifactID(now ...time.Time) string {
 	t := time.Now().UTC()
 	if len(now) > 0 {

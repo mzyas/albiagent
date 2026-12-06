@@ -1,16 +1,7 @@
-// Wire types shared with @albiagent/server. They come straight from the kernel and the vault
-// (type-only imports, erased at build time), so a protocol change breaks `tsc -b` here.
+// What the page sends and receives. The kernel's own types live in `wire.ts`; this file re-exports them
+// and adds the page's side of the protocol (commands, request bodies).
 import type {
   BackgroundTaskState,
-  InstructionInfo,
-  KernelEvent,
-  LiveToolState,
-  LoggedEvent,
-  QueuedInput,
-  SkillInfo,
-  Snapshot,
-} from "@albiagent/core";
-import type {
   ChangedFile,
   ChangeStatus,
   Changes,
@@ -21,11 +12,20 @@ import type {
   FileDiff,
   FileList,
   FilePreview,
+  InstructionInfo,
+  KernelEvent,
+  LiveToolState,
+  LoggedEvent,
+  ProviderSecretView,
+  QueuedInput,
+  Risk,
+  SecretsStatus,
   SessionSummary,
   SessionsResponse,
+  SkillInfo,
+  Snapshot,
   WorkspaceFailure,
-} from "@albiagent/server/protocol";
-import type { ProviderSecretView, SecretsStatus } from "@albiagent/vault";
+} from "./wire.ts";
 
 export type {
   BackgroundTaskState,
@@ -44,6 +44,7 @@ export type {
   LiveToolState,
   ProviderSecretView,
   QueuedInput,
+  Risk,
   SecretsStatus,
   SessionSummary,
   SessionsResponse,

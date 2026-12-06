@@ -221,7 +221,7 @@ snapOK:
 	var _ json.RawMessage
 }
 
-// --cwd may be written relative to where the command runs, as with --prompt and the TypeScript CLI.
+// --cwd may be written relative to where the command runs, as with --prompt.
 func TestInteractiveModesAcceptARelativeCwd(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "work"), 0o755); err != nil {

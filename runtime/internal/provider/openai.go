@@ -260,7 +260,7 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	if err != nil {
 		return types.TurnResult{}, err
 	}
-	// `[DONE]` cannot stand in for this: the TS adapter's SDK consumes it, so neither runtime counts it.
+	// `[DONE]` cannot stand in for this: a stream that sends it but no finish_reason was still cut short.
 	if finishReason == "" {
 		return types.TurnResult{}, truncatedStreamError(ctx, "Chat Completions", "a finish_reason")
 	}

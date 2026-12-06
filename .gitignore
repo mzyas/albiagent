@@ -1,11 +1,7 @@
 node_modules/
 dist/
-# the panel copy that `pnpm pack` puts into @albiagent/cli (removed again after packing)
-packages/cli/panel/
-*.tsbuildinfo
 .env
 .env.*
-!.env.example
 
 # Go runtime local build outputs & optional embedded panel artifact
 runtime/bin/

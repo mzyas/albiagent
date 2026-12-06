@@ -1,10 +1,9 @@
 # Albiagent
 
 [![CI](https://github.com/mzyas/albiagent/actions/workflows/ci.yml/badge.svg)](https://github.com/mzyas/albiagent/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/@albiagent/cli?label=npm)](https://www.npmjs.com/package/@albiagent/cli)
 [![License: MIT](https://img.shields.io/github/license/mzyas/albiagent)](LICENSE)
 
-一个与厂商无关的编码 Agent：**无头内核 + 终端界面（TUI）和 GUI 面板**，用 TypeScript 写成，另有一个[迁移中的 Go 版](#go-版迁移中)。会话中途可以切换 provider 和模型：对话历史以中立格式保存，换厂商时按目标协议重建。**这不是无损的**：文本和工具调用会带过去，思考内容等不会，哪些保留、哪些变形、哪些丢失见[兼容矩阵](#兼容矩阵)。
+一个与厂商无关的编码 Agent：**无头内核 + 终端界面（TUI）和 GUI 面板**，内核用 Go 写成，面板是 TypeScript（Vite + SolidJS）。会话中途可以切换 provider 和模型：对话历史以中立格式保存，换厂商时按目标协议重建。**这不是无损的**：文本和工具调用会带过去，思考内容等不会，哪些保留、哪些变形、哪些丢失见[兼容矩阵](#兼容矩阵)。
 
 > 名字里的 Albi 取自天鹅座的双星 Albireo：一颗金黄、一颗湛蓝，肉眼看是一个点，望远镜里是两颗。
 
@@ -12,28 +11,32 @@
 
 ## 快速开始
 
+需要 Go（版本见 [`runtime/go.mod`](runtime/go.mod)）和 Node + pnpm（只用来构建面板）。
+
 ```bash
 pnpm install
-pnpm build
+pnpm build                          # 构建面板：packages/panel/dist/index.html
+cd runtime
+go build -o bin/albiagent ./cmd/albiagent
 ```
 
 API 密钥在面板的 **API Keys** 里填写，或者在终端里用 `keys` 子命令填写。密钥加密保存在用户配置目录（不在工作区里），主密钥由系统凭据库保管，没有系统凭据库时用你设置的口令保护。Albiagent 不从环境变量读取密钥。
 
 ```bash
-node packages/cli/dist/cli.js              # 在交互终端启动 TUI；非 TTY 时打印面板地址
-node packages/cli/dist/cli.js --web        # 启动内核，在浏览器里打开打印出的面板地址
-node packages/cli/dist/cli.js --prompt "…" # 无头运行一次后退出
-node packages/cli/dist/cli.js keys set anthropic  # 在终端里保存 API 密钥（输入不回显）
-node packages/cli/dist/cli.js --help       # 全部参数
+bin/albiagent              # 在交互终端启动 TUI；非 TTY 时打印面板地址
+bin/albiagent --web        # 启动内核，在浏览器里打开打印出的面板地址
+bin/albiagent --prompt "…" # 无头运行一次后退出
+bin/albiagent keys set anthropic  # 在终端里保存 API 密钥（输入不回显）
+bin/albiagent --help       # 全部参数
 ```
 
-内置的 provider 是 Anthropic（Anthropic Messages）和 OpenAI（Chat Completions）。其它端点在面板的 **API Keys** 里添加，或者写进用户配置目录（和加密 vault 同目录）的 `providers.json`，线协议可以选 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Generative AI；DeepSeek、OpenRouter、Ollama、LiteLLM、自建网关这类兼容端点，按它们兼容的协议选。可用字段以 `packages/vault/src/providers.ts` 的校验逻辑为准。这个文件只放非敏感配置，key 一律存进加密 vault。
+内置的 provider 是 Anthropic（Anthropic Messages）和 OpenAI（Chat Completions）。其它端点在面板的 **API Keys** 里添加，或者写进用户配置目录（和加密 vault 同目录）的 `providers.json`，线协议可以选 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Generative AI；DeepSeek、OpenRouter、Ollama、LiteLLM、自建网关这类兼容端点，按它们兼容的协议选。可用字段以 `runtime/internal/vault` 里 `providers.json` 的校验逻辑为准。这个文件只放非敏感配置，key 一律存进加密 vault。
 
 面板服务只监听本机回环地址，每次启动都会生成新的访问 token。需要写文件或执行命令的工具调用默认要先在 TUI 或面板里批准。
 
 ## 兼容矩阵
 
-会话历史存成与厂商无关的中立格式（见 `packages/core/src/types.ts`），每次请求前由目标协议的适配器重建成该厂商的格式。切换 provider 或模型之后，各类内容的下场如下：✅ 保留，⚠️ 保留但形态变了，❌ 丢失。
+会话历史存成与厂商无关的中立格式（见 `runtime/internal/types`），每次请求前由目标协议的适配器重建成该厂商的格式。切换 provider 或模型之后，各类内容的下场如下：✅ 保留，⚠️ 保留但形态变了，❌ 丢失。
 
 | 内容                                   | Anthropic Messages      | OpenAI Chat Completions     | OpenAI Responses      | Google Generative AI                   |
 | -------------------------------------- | ----------------------- | --------------------------- | --------------------- | -------------------------------------- |
@@ -57,11 +60,7 @@ node packages/cli/dist/cli.js --help       # 全部参数
 - **工具结果里只有图片会作为结构化内容转发**，其余部分模型看到的只有工具结果的文本。
 - **推理内容只在生成时流式显示**，不写进历史，重新打开保存的会话看不到。
 
-这张表只描述内核做了什么，不保证第三方兼容端点（DeepSeek、OpenRouter、Ollama、LiteLLM 等）实现了对应字段。以源码和测试为准：规则在 `packages/core/src/history.ts` 和 `packages/core/src/providers/`，表里的每一行都有 `packages/core/test/compat-matrix.test.mjs` 守着，同模型续聊时的原生回放由 `packages/core/test/providers.test.mjs` 覆盖。改了适配器的行为，要同时改这张表。
-
-## Go 版（迁移中）
-
-[`runtime/`](runtime/) 是同一个 Agent 的 Go 实现，和 TypeScript 包共用磁盘格式、加密凭据库约定和 HTTP/SSE 协议。目前主用并发布到 npm 的仍是 TypeScript 版。构建、测试和两版的性能对比方法见 [runtime/AGENTS.md](runtime/AGENTS.md)。
+这张表只描述内核做了什么，不保证第三方兼容端点（DeepSeek、OpenRouter、Ollama、LiteLLM 等）实现了对应字段。以源码和测试为准：规则在 `runtime/internal/types` 的历史重建和 `runtime/internal/provider/`，表里的每一行都有 `runtime/internal/provider/compat_matrix_test.go` 对着 `runtime/testdata/golden/compat-matrix.json` 守着。改了适配器的行为，要同时改这张表。
 
 ## 开发
 

@@ -29,7 +29,7 @@ const (
 	WireAPIGoogleGenerativeAI WireAPI = "google-generative-ai"
 )
 
-// Built-in provider defaults matching @albiagent/core.
+// Built-in provider defaults.
 const (
 	AnthropicDefaultModel         = "claude-opus-5-5"
 	AnthropicDefaultBaseURL       = "https://api.anthropic.com"

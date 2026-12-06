@@ -136,7 +136,7 @@ type VaultStoreOptions struct {
 	Dir string
 	// Protector overrides the OS key protector when DisableProtector is false.
 	Protector KeyProtector
-	// DisableProtector forces passphrase-only mode (equivalent to protector: null in TS).
+	// DisableProtector forces passphrase-only mode.
 	DisableProtector bool
 }
 

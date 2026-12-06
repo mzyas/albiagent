@@ -83,7 +83,7 @@ type ProviderSecretView struct {
 	Compat         ProviderCompat         `json:"compat"`
 }
 
-// SecretsStatus matches @albiagent/vault's SecretsStatus JSON shape.
+// SecretsStatus is what the panel reads from GET /secrets (`SecretsStatus` in packages/panel/src/wire.ts).
 type SecretsStatus struct {
 	Enabled        bool                          `json:"enabled"`
 	State          VaultState                    `json:"state"`

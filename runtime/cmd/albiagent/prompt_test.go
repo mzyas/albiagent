@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -146,27 +145,6 @@ func TestPromptHeadlessContinueResumeAndTSInterop(t *testing.T) {
 	if !bytes.Equal(beforeNoSave, afterNoSave) {
 		t.Fatalf("expected --no-save not to modify %s", jsonlPath)
 	}
-
-	// 4. Verify saved session from Go --prompt loads cleanly in TS @albiagent/store
-	storeDist := filepath.Join("..", "..", "..", "packages", "store", "dist", "index.js")
-	if _, err := os.Stat(storeDist); err == nil {
-		if _, err := exec.LookPath("node"); err == nil {
-			script := fmt.Sprintf(`
-import assert from "node:assert/strict";
-import { SessionStore } from %q;
-const ss = new SessionStore(%q);
-const loaded = await ss.load(%q);
-assert.equal(loaded.skipped, 0);
-assert.equal(loaded.messages.length, 4);
-assert.equal(loaded.meta.provider, "mock");
-assert.equal(loaded.meta.model, "gpt-mock");
-`, filepath.ToSlash(storeDist), filepath.ToSlash(filepath.Join(cfgDir, "sessions")), sessionID)
-			cmd := exec.Command("node", "--input-type=module", "-e", script)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("TS SessionStore failed to load Go-saved prompt session: %v\n%s", err, out)
-			}
-		}
-	}
 }
 
 func TestPromptFlagValidation(t *testing.T) {
@@ -203,7 +181,7 @@ func TestArgumentsThatWouldBeIgnoredAreRefused(t *testing.T) {
 			t.Errorf("%q: the argument was echoed", c.args[2:])
 		}
 	}
-	// Scripts shared with the TypeScript CLI pass it.
+	// A script that always passes it keeps working.
 	if mode, err := ResolveCLIMode(rootCLIArgs{prompt: strPtrTest("hi"), noPanel: true}, false); err != nil || mode != ModePrompt {
 		t.Errorf("--prompt --no-panel: mode %q, %v", mode, err)
 	}

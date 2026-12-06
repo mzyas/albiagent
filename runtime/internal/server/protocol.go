@@ -1,5 +1,5 @@
 // Package server implements Albiagent's loopback-only HTTP/SSE panel server,
-// multi-session SessionManager, and read-only git/workspace views matching @albiagent/server.
+// multi-session SessionManager, and read-only git/workspace views.
 package server
 
 import "github.com/mzyas/albiagent/runtime/internal/types"

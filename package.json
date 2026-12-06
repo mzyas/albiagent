@@ -4,14 +4,12 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Albiagent — a provider-neutral coding & multi-purpose agent: headless kernel + GUI panel.",
+  "description": "Albiagent — a provider-neutral coding & multi-purpose agent. The kernel is the Go runtime in runtime/; this workspace holds the GUI panel it serves.",
   "scripts": {
-    "build": "tsc -b && pnpm -r --if-present build",
-    "dev": "tsc -b -w",
+    "build": "pnpm -r --if-present typecheck && pnpm -r --if-present build",
     "test": "pnpm -r --if-present test",
     "lint": "biome check .",
-    "lint:fix": "biome check --write .",
-    "start": "node packages/cli/dist/cli.js"
+    "lint:fix": "biome check --write ."
   },
   "engines": {
     "node": ">=22.18"

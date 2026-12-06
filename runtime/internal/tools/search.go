@@ -340,7 +340,7 @@ func scanSearchFile(ctx context.Context, cand searchCandidate, shownPath string,
 	return out
 }
 
-// FormatSearchResult renders search output in the exact TS format consumed by the model.
+// FormatSearchResult renders search output in the format the model is given.
 func FormatSearchResult(r SearchResult, maxMatches int) string {
 	skipped := ""
 	if r.Skipped > 0 {

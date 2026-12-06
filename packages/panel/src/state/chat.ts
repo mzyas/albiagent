@@ -1,11 +1,11 @@
 // Pure chat state: the page is a function of the server's events. `applyEvent` mutates the state it
 // is given, so the UI runs it inside a store's `produce` and the tests run it on a plain object.
-import type { Risk } from "@albiagent/core";
 import type {
   ApprovalRequest,
   BackgroundTaskState,
   InstructionInfo,
   QueuedInput,
+  Risk,
   ServerEvent,
   SkillInfo,
 } from "../protocol.ts";

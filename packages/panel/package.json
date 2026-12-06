@@ -3,10 +3,11 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "GUI panel (Vite + SolidJS). Builds to a single index.html that @albiagent/server serves.",
+  "description": "GUI panel (Vite + SolidJS). Builds to a single index.html that the Go runtime embeds and serves.",
   "scripts": {
     "build": "vite build",
     "dev": "vite build --watch",
+    "typecheck": "tsc -p tsconfig.json",
     "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
@@ -14,9 +15,6 @@
     "solid-js": "^1.9.20"
   },
   "devDependencies": {
-    "@albiagent/core": "workspace:*",
-    "@albiagent/server": "workspace:*",
-    "@albiagent/vault": "workspace:*",
     "vite": "^8.3.8",
     "vite-plugin-singlefile": "^2.3.4",
     "vite-plugin-solid": "^2.11.17"

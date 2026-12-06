@@ -98,7 +98,7 @@ func marshalEventNoEscape(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// MarshalJSON produces the exact wire JSON shape matching TS KernelEvent.
+// MarshalJSON produces the wire JSON shape the panel reads (`KernelEvent` in packages/panel/src/wire.ts).
 func (e KernelEvent) MarshalJSON() ([]byte, error) {
 	return marshalEventNoEscape(e.toWireMap())
 }

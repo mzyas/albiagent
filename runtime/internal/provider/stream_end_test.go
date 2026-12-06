@@ -74,7 +74,7 @@ func TestStreamThatEndsEarlyIsAnError(t *testing.T) {
 		{"anthropic before message_stop", anthropicAt, append(append([]string(nil), anthropicStart...),
 			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`), noMessageStop},
 		{"openai completions", openAIAt, []string{openAIHalf}, noFinishReason},
-		// The TS adapter's SDK consumes [DONE], so neither runtime lets it stand in for a finish_reason.
+		// [DONE] does not stand in for a finish_reason.
 		{"openai completions [DONE] without finish_reason", openAIAt, []string{openAIHalf, `[DONE]`}, noFinishReason},
 		{"openai responses", openAIResponsesAt, []string{responsesHalf}, noResponseEnd},
 		{"openai responses completed without a response", openAIResponsesAt, []string{responsesHalf, `{"type":"response.completed"}`}, noResponseEnd},

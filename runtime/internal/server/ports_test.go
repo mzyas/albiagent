@@ -2,12 +2,8 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -83,34 +79,22 @@ func TestPanelServerKeepsAPortAskedForByNumber(t *testing.T) {
 	}
 }
 
-// The two runtimes avoid the same ports.
-func TestBlockedPortsMatchTheTypeScriptKernel(t *testing.T) {
-	coreDist := filepath.Join("..", "..", "..", "packages", "core", "dist", "index.js")
-	if _, err := os.Stat(coreDist); err != nil {
-		t.Skip("packages/core is not built")
+// isBlockedPort binary-searches the list, so the list must stay sorted and free of repeats.
+func TestBlockedPortsAreSortedAndKnown(t *testing.T) {
+	if !slices.IsSorted(blockedPorts) {
+		t.Fatalf("blockedPorts is not in ascending order: %v", blockedPorts)
 	}
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not found")
+	if got := slices.Compact(slices.Clone(blockedPorts)); len(got) != len(blockedPorts) {
+		t.Fatalf("blockedPorts has repeated entries: %v", blockedPorts)
 	}
-	script := fmt.Sprintf(`
-import { isFetchBlockedPort } from %q;
-console.log(JSON.stringify(Array.from({ length: 65536 }, (_, port) => port).filter(isFetchBlockedPort)));
-`, filepath.ToSlash(coreDist))
-	out, err := exec.Command("node", "--input-type=module", "-e", script).CombinedOutput()
-	if err != nil {
-		t.Fatalf("node failed: %v\n%s", err, out)
-	}
-	var want []int
-	if err := json.Unmarshal(out, &want); err != nil {
-		t.Fatalf("unexpected output %q: %v", out, err)
-	}
-	var got []int
-	for port := range 65536 {
-		if isBlockedPort(port) {
-			got = append(got, port)
+	for _, port := range []int{1, 22, 25, 6000, 6667, 10080} {
+		if !isBlockedPort(port) {
+			t.Errorf("port %d should be blocked", port)
 		}
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("blocked ports differ:\n  go %v\n  ts %v", got, want)
+	for _, port := range []int{0, 80, 443, 3000, 8080, 65535} {
+		if isBlockedPort(port) {
+			t.Errorf("port %d should not be blocked", port)
+		}
 	}
 }
