@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
+	"github.com/mzyas/albiagent/runtime/internal/provider"
 	"github.com/mzyas/albiagent/runtime/internal/store"
 	"golang.org/x/term"
 )
@@ -45,6 +46,8 @@ Conversations are saved there too (never inside a workspace).
 `
 
 func main() {
+	// Every request to a model provider names this build in its User-Agent.
+	provider.SetAgentVersion(version)
 	os.Exit(runMain(os.Args[1:], os.Stdout, os.Stderr))
 }
 

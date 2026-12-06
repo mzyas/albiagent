@@ -277,7 +277,7 @@ const customInput: CustomProviderInput = {
   defaultModel: "deepseek-v4-flash",
   extraModels: " deepseek-v4-pro, ,deepseek-v4-flash ",
   openai: { maxTokensField: "max_tokens", usageInStreaming: true, nonNullContent: false, developerRole: false },
-  anthropic: { thinkingMode: "none", eagerToolInput: false, fallbacks: false },
+  anthropic: { thinkingMode: "none", eagerToolInput: false, fallbacks: false, promptCaching: true },
 };
 
 test("the custom provider payload is trimmed, de-duplicated, and carries only its wire API's compat", () => {
@@ -301,7 +301,15 @@ test("the custom provider payload is trimmed, de-duplicated, and carries only it
     thinkingMode: "none",
     supportsEagerToolInputStreaming: false,
     supportsFallbacks: false,
+    supportsPromptCaching: true,
   });
+  // Caching can be switched off for an endpoint that rejects cache_control.
+  const uncached = buildCustomProviderPayload({
+    ...customInput,
+    api: "anthropic-messages",
+    anthropic: { ...customInput.anthropic, promptCaching: false },
+  });
+  assert.equal((uncached.compat as Record<string, unknown>).supportsPromptCaching, false);
   // The key never travels with the provider definition.
   assert.equal("apiKey" in anthropic, false);
 
@@ -319,6 +327,27 @@ test("the custom provider payload is trimmed, de-duplicated, and carries only it
   assert.equal(google.api, "google-generative-ai");
   assert.deepEqual(google.models, [{ id: "gemini-2.5-pro", contextWindow: 1_000_000 }]);
   assert.deepEqual(google.compat, { includeThoughts: true, thinkingLevel: "high" });
+  // Explicit caching is off by default and omitted unless opted into.
+  const googleUnchecked = buildCustomProviderPayload({
+    ...customInput,
+    id: "gem-off",
+    api: "google-generative-ai",
+    baseURL: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "gemini-2.5-pro",
+    extraModels: "",
+    google: { includeThoughts: true, thinkingLevel: "", explicitCaching: false },
+  });
+  assert.deepEqual(googleUnchecked.compat, { includeThoughts: true });
+  const googleCached = buildCustomProviderPayload({
+    ...customInput,
+    id: "gem-cached",
+    api: "google-generative-ai",
+    baseURL: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "gemini-2.5-pro",
+    extraModels: "",
+    google: { includeThoughts: true, thinkingLevel: "", explicitCaching: true },
+  });
+  assert.deepEqual(googleCached.compat, { includeThoughts: true, explicitCaching: true });
 
   const responses = buildCustomProviderPayload({
     ...customInput,

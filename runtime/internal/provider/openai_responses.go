@@ -318,12 +318,12 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 
 	var usage types.Usage
 	if finalResp.Usage != nil {
-		usage.InputTokens = finalResp.Usage.InputTokens
 		usage.OutputTokens = finalResp.Usage.OutputTokens
 		if finalResp.Usage.InputTokensDetails != nil && finalResp.Usage.InputTokensDetails.CachedTokens != nil {
 			v := *finalResp.Usage.InputTokensDetails.CachedTokens
 			usage.CacheReadTokens = &v
 		}
+		usage.InputTokens = uncachedInput(finalResp.Usage.InputTokens, usage.CacheReadTokens)
 	}
 
 	return types.TurnResult{

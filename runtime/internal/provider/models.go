@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,8 +48,24 @@ func ListModels(ctx context.Context, client *http.Client, cfg ResolvedProviderCo
 	out := []ModelInfo{}
 	seen := map[string]bool{}
 	cursor := ""
+	useFallback := false
 	for range maxModelListPages {
-		body, err := getModelsPage(ctx, client, cfg, cursor)
+		primary, fallback, err := modelsEndpoint(cfg, cursor)
+		if err != nil {
+			return nil, err
+		}
+		target := primary
+		if useFallback && fallback != "" {
+			target = fallback
+		}
+		body, status, err := getModelsPage(ctx, client, cfg, target)
+		if err != nil && cursor == "" && !useFallback && fallback != "" &&
+			(status == http.StatusNotFound || status == http.StatusMethodNotAllowed) {
+			if fbBody, _, fbErr := getModelsPage(ctx, client, cfg, fallback); fbErr == nil {
+				body, err = fbBody, nil
+				useFallback = true
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -70,15 +87,11 @@ func ListModels(ctx context.Context, client *http.Client, cfg ResolvedProviderCo
 	return out, nil
 }
 
-// getModelsPage fetches one page of the list. cursor is "" for the first page.
-func getModelsPage(ctx context.Context, client *http.Client, cfg ResolvedProviderConfig, cursor string) ([]byte, error) {
-	endpoint, err := modelsEndpoint(cfg, cursor)
-	if err != nil {
-		return nil, err
-	}
+// getModelsPage fetches one page of the list from endpoint.
+func getModelsPage(ctx context.Context, client *http.Client, cfg ResolvedProviderConfig, endpoint string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("accept", "application/json")
 	setModelsAuth(req.Header, cfg)
@@ -86,33 +99,33 @@ func getModelsPage(ctx context.Context, client *http.Client, cfg ResolvedProvide
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		detail := readErrorSnippet(resp.Body, 300)
 		switch {
 		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
-			return nil, fmt.Errorf("this provider does not offer a model list (HTTP %d)", resp.StatusCode)
+			return nil, resp.StatusCode, fmt.Errorf("this provider does not offer a model list (HTTP %d)", resp.StatusCode)
 		case detail != "":
-			return nil, fmt.Errorf("the provider refused the model list (HTTP %d): %s", resp.StatusCode, detail)
+			return nil, resp.StatusCode, fmt.Errorf("the provider refused the model list (HTTP %d): %s", resp.StatusCode, detail)
 		default:
-			return nil, fmt.Errorf("the provider refused the model list (HTTP %d)", resp.StatusCode)
+			return nil, resp.StatusCode, fmt.Errorf("the provider refused the model list (HTTP %d)", resp.StatusCode)
 		}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, resp.StatusCode, err
 	}
 	if len(body) > maxModelListBytes {
-		return nil, errors.New("the provider's model list is too large")
+		return nil, resp.StatusCode, errors.New("the provider's model list is too large")
 	}
-	return body, nil
+	return body, resp.StatusCode, nil
 }
 
-// modelsEndpoint is the list URL for cfg, asking for the most a page holds (the adapters build their own URLs
-// from the same base the same way).
-func modelsEndpoint(cfg ResolvedProviderConfig, cursor string) (string, error) {
+// modelsEndpoint is the list URL for cfg (and an optional fallback URL for Google/Vertex gateways),
+// asking for the most a page holds (the adapters build their own URLs from the same base the same way).
+func modelsEndpoint(cfg ResolvedProviderConfig, cursor string) (primary, fallback string, err error) {
 	var suffix string
 	q := url.Values{}
 	switch cfg.API {
@@ -123,27 +136,30 @@ func modelsEndpoint(cfg ResolvedProviderConfig, cursor string) (string, error) {
 			q.Set("after_id", cursor)
 		}
 	case types.WireAPIGoogleGenerativeAI:
-		suffix = "/models"
-		q.Set("pageSize", "1000")
-		if cursor != "" {
-			q.Set("pageToken", cursor)
+		ep, err := parseGoogleBaseURL(cfg.BaseURL)
+		if err != nil {
+			return "", "", err
 		}
+		if ep.hasModelsFallback() {
+			fallback = ep.modelsURL(cursor, true)
+		}
+		return ep.modelsURL(cursor, false), fallback, nil
 	default:
 		suffix = "/models"
 	}
 	endpoint, err := joinEndpointURL(cfg.BaseURL, suffix)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	// The base URL may carry a version query (api-version); keep it next to ours.
 	merged := u.Query()
 	maps.Copy(merged, q)
 	u.RawQuery = merged.Encode()
-	return u.String(), nil
+	return u.String(), "", nil
 }
 
 // setModelsAuth authenticates the request the way the adapter for the same wire API does.
@@ -208,26 +224,41 @@ func parseModelsPage(api types.WireAPI, body []byte) ([]ModelInfo, string, error
 		return out, "", nil
 
 	case types.WireAPIGoogleGenerativeAI:
+		type googleModelEntry struct {
+			Name             string   `json:"name"`
+			ID               string   `json:"id"`
+			InputTokenLimit  flexInt  `json:"inputTokenLimit"`
+			ContextLength    flexInt  `json:"context_length"`
+			MaxContextLength flexInt  `json:"max_context_length"`
+			ContextWindow    flexInt  `json:"context_window"`
+			Methods          []string `json:"supportedGenerationMethods"`
+		}
 		var page struct {
-			Models []struct {
-				Name            string   `json:"name"`
-				InputTokenLimit flexInt  `json:"inputTokenLimit"`
-				Methods         []string `json:"supportedGenerationMethods"`
-			} `json:"models"`
-			NextPageToken string `json:"nextPageToken"`
+			Models        []googleModelEntry `json:"models"`
+			Data          []googleModelEntry `json:"data"`
+			NextPageToken string             `json:"nextPageToken"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return nil, "", badModelList(err)
 		}
-		out := make([]ModelInfo, 0, len(page.Models))
-		for _, m := range page.Models {
+		entries, preferID := page.Models, false
+		if len(entries) == 0 {
+			entries, preferID = page.Data, true
+		}
+		out := make([]ModelInfo, 0, len(entries))
+		for _, m := range entries {
 			// Embedding and image models are listed too; only those that can generate text are of use here.
 			if len(m.Methods) > 0 && !slices.Contains(m.Methods, "generateContent") {
 				continue
 			}
+			rawID := cmp.Or(m.Name, m.ID)
+			if preferID {
+				rawID = cmp.Or(m.ID, m.Name)
+			}
+			window := max(int(m.InputTokenLimit), int(m.ContextLength), int(m.MaxContextLength), int(m.ContextWindow))
 			out = append(out, ModelInfo{
-				ID:            strings.TrimPrefix(m.Name, "models/"),
-				ContextWindow: int(m.InputTokenLimit),
+				ID:            cleanGoogleModelID(rawID),
+				ContextWindow: window,
 			})
 		}
 		return out, page.NextPageToken, nil
