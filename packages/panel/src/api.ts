@@ -3,7 +3,7 @@ import type { Command } from "./protocol.ts";
 
 /** The server hands the page its token in the URL; desktop shells (Wails) may supply both via bootstrap. */
 let baseUrl = "";
-let authToken = new URLSearchParams(location.search).get("token") ?? "";
+let authToken = typeof location === "undefined" ? "" : (new URLSearchParams(location.search).get("token") ?? "");
 
 /** Configures the API origin and token (used by Wails desktop bootstrap before mounting). */
 export function setApiConnection(nextBaseUrl: string, nextToken: string): void {

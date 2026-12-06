@@ -18,8 +18,8 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
 | `src/state/`              | `sessions.ts`（会话列表和当前会话）、`composerMemory.ts`（每个会话各自的输入草稿）、`store.ts`（Solid store + `dispatch` / `dispatchBatch`）、`connection.ts`（SSE）、`secrets.ts`、`drafts.ts`、`actions.ts`、`ui.ts`、`workspace.ts`（侧栏数据，读 `/workspace/*`）、`commands.ts`（斜杠命令的执行）                                           |
 | `src/lib/`                | 无 DOM、无 Solid 的纯函数：保险库状态文案、自定义 provider 载荷、Markdown 实体与链接白名单、工具摘要、`diff.ts`（统一 diff 解析）、`composer.ts`（`@`/`/` 触发与补全）、`commands.ts`（命令表与解析）、`workspace.ts`                                                                                                                            |
 | `src/components/`         | 业务组件。`Conversation`、`ToolRun`、`Markdown`、`TaskTray`、`ApprovalCard`、`Composer`、`TopBar`、`ModelSwitcher`、`KeysDialog`、`NewSessionDialog`、`Sidebar`；右侧栏是 `SidePane`（`ChangesTab`、`FilesTab`、`ContextTab`、`DiffView`）                                                                                                       |
-| `src/desktop.ts`          | 桌面外壳给页面的桥：Electron 注入的 `window.albiagent`，或 Wails 的 `window.go.main.App`（`PickDirectory` 包成同样的 `pickDirectory`；`GetBootstrap`、`OpenExternal` 由 `index.tsx` 用）。都没有就是 `undefined`                                                                                                                                 |
-| `src/api.ts`              | token 和 API 基址、`api()`、`apiUrl()`、`postCommand()`。默认 token 来自页面 URL 的 `?token=`、路径是相对的；Wails 下页面和内核不同源，`index.tsx` 先取 `GetBootstrap()` 再调 `setApiConnection`。SSE 用查询参数带 token，其余请求用 `x-albiagent-token` 头。新写的请求都要走 `api()` / `apiUrl()`，别直接写相对路径                             |
+| `src/desktop.ts`          | 桌面外壳给页面的桥与链接判定：Electron 注入的 `window.albiagent`，或 Wails 的 `window.go.main.App`（`PickDirectory` 包成同样的 `pickDirectory`、`classifyWailsLink` 供 `index.tsx` 拦截外部/同源链接；`GetBootstrap`、`OpenExternal` 由 `index.tsx` 用）。都没有就是 `undefined`                                                                 |
+| `src/api.ts`              | token 和 API 基址、`api()`、`apiUrl()`、`postCommand()`。默认 token 来自页面 URL 的 `?token=`、路径是相对的；Wails 下页面和内核不同源，`index.tsx` 先取 `GetBootstrap()` 再调 `setApiConnection`（失败则直接渲染错误提示）。SSE 用查询参数带 token，其余请求用 `x-albiagent-token` 头。新写的请求都要走 `api()` / `apiUrl()`，别直接写相对路径   |
 | `src/styles/features.css` | 业务局部样式（`@layer features`），消费 `src/ui/tokens/` 产出的 `--al-*` 令牌。蓝色是"在工作"（操作、链接、运行中），金色只表示"需要你介入"（审批、告警）；明暗随系统                                                                                                                                                                            |
 
 要新增一种事件的显示：先在 `src/state/chat.ts` 的 `applyEvent` 里加分支（并补测试），再决定组件怎么画。
@@ -43,7 +43,7 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
 
 ## 测试
 
-`test/*.test.ts`：`node --test`，直接运行 TypeScript（Node 的类型剥离，需要 22.18 或更新；所以只能用可擦除语法，相对导入写 `.ts` 后缀）。只测 `state/chat.ts` 和 `lib/` 里的纯函数，不依赖 DOM，也不需要先 build。组件靠在浏览器里手动验证：`pnpm build` 后启动 `albiagent`，或用 `ScriptedProvider` 起一个服务看界面。
+`test/*.test.ts`：`node --test`，直接运行 TypeScript（Node 的类型剥离，需要 22.18 或更新；所以只能用可擦除语法，相对导入写 `.ts` 后缀）。只测 `state/chat.ts`、`lib/` 与 `desktop.ts`/`api.ts` 里的纯函数，不依赖 DOM，也不需要先 build。组件靠在浏览器里手动验证：`pnpm build` 后启动 `albiagent`，或用 `ScriptedProvider` 起一个服务看界面。
 
 ## 计划
 

@@ -120,7 +120,7 @@ func (a *App) panelMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(rec, r)
 		body := rec.body.Bytes()
 		contentType := rec.header.Get("Content-Type")
-		if contentType == "" {
+		if contentType == "" && len(body) > 0 {
 			contentType = http.DetectContentType(body)
 		}
 		if rec.code == http.StatusOK && strings.Contains(contentType, "text/html") {
@@ -138,7 +138,9 @@ func (a *App) panelMiddleware(next http.Handler) http.Handler {
 		for k, v := range rec.header {
 			h[k] = v
 		}
-		h.Set("Content-Type", contentType)
+		if contentType != "" {
+			h.Set("Content-Type", contentType)
+		}
 		h.Del("Content-Length")
 		w.WriteHeader(rec.code)
 		_, _ = w.Write(body)

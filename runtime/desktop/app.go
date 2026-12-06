@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
@@ -31,9 +33,10 @@ type BootstrapInfo struct {
 
 // App hosts the in-process Albiagent Go kernel and exposes minimal desktop bindings to the panel.
 type App struct {
-	ctx context.Context
-
 	mu             sync.Mutex
+	ctx            context.Context
+	closed         bool
+	startCancel    context.CancelFunc
 	vstore         *vault.VaultStore
 	manager        *server.SessionManager
 	secretMgr      *vault.SecretManager
@@ -55,6 +58,22 @@ const kernelStartTimeout = 30 * time.Second
 
 func (a *App) markReady() {
 	a.readyOnce.Do(func() { close(a.ready) })
+}
+
+func (a *App) appCtx() context.Context {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	return ctx
+}
+
+func (a *App) focusWindow() {
+	ctx := a.appCtx()
+	if ctx == nil {
+		return
+	}
+	wailsruntime.WindowUnminimise(ctx)
+	wailsruntime.WindowShow(ctx)
 }
 
 // waitReady returns once the kernel has started (or failed to), ctx is done, or kernelStartTimeout has passed.
@@ -80,11 +99,28 @@ func (a *App) apiBaseURL() string {
 }
 
 func (a *App) startup(ctx context.Context) {
+	startCtx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		cancel()
+		a.markReady()
+		return
+	}
 	a.ctx = ctx
+	a.startCancel = cancel
+	a.mu.Unlock()
 
-	err := a.startKernel(ctx)
+	err := a.startKernel(startCtx)
+
+	a.mu.Lock()
+	a.startCancel = nil
+	closed := a.closed
+	a.mu.Unlock()
+	cancel()
 	a.markReady()
-	if err != nil {
+
+	if err != nil && !closed {
 		_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 			Type:    wailsruntime.ErrorDialog,
 			Title:   "Albiagent",
@@ -120,6 +156,7 @@ func (a *App) startKernel(ctx context.Context) error {
 		return err
 	}
 
+	var reportedSaveErr atomic.Bool
 	saveEnabled := true
 	manager := server.NewSessionManager(server.ManagerOptions{
 		Registry:      reg,
@@ -133,14 +170,21 @@ func (a *App) startKernel(ctx context.Context) error {
 		SkillsDir:     fsutil.DefaultSkillsDir(configDir),
 		McpConfigFile: fsutil.DefaultMcpConfigFile(configDir),
 		Secrets:       vaultSecrets,
+		OnPackError: func(id string, perr error) {
+			log.Printf("albiagent desktop: could not load %s: %v", id, perr)
+		},
+		OnSaveError: func(serr error) {
+			if reportedSaveErr.CompareAndSwap(false, true) {
+				log.Printf("albiagent desktop: could not save conversation: %v", serr)
+			}
+		},
 	})
 
 	if _, err := manager.Create(ctx, server.CreateSessionOptions{
 		Cwd:      cwd,
 		Provider: providerID,
 	}); err != nil {
-		_ = manager.Dispose(context.Background())
-		vstore.Lock()
+		disposeKernel(nil, manager, nil, nil, vstore)
 		return err
 	}
 
@@ -157,14 +201,16 @@ func (a *App) startKernel(ctx context.Context) error {
 		AllowedOrigins: wailsAllowedOrigins(),
 	})
 	if err != nil {
-		untrackSecrets()
-		secretMgr.Dispose()
-		_ = manager.Dispose(context.Background())
-		vstore.Lock()
+		disposeKernel(nil, manager, untrackSecrets, secretMgr, vstore)
 		return err
 	}
 
 	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		disposeKernel(srv, manager, untrackSecrets, secretMgr, vstore)
+		return context.Canceled
+	}
 	a.vstore = vstore
 	a.manager = manager
 	a.secretMgr = secretMgr
@@ -174,20 +220,13 @@ func (a *App) startKernel(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) shutdown(_ context.Context) {
-	a.mu.Lock()
-	panel := a.panel
-	manager := a.manager
-	untrack := a.untrackSecrets
-	secretMgr := a.secretMgr
-	vstore := a.vstore
-	a.panel = nil
-	a.manager = nil
-	a.untrackSecrets = nil
-	a.secretMgr = nil
-	a.vstore = nil
-	a.mu.Unlock()
-
+func disposeKernel(
+	panel *server.PanelServer,
+	manager *server.SessionManager,
+	untrack func(),
+	secretMgr *vault.SecretManager,
+	vstore *vault.VaultStore,
+) {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -208,6 +247,32 @@ func (a *App) shutdown(_ context.Context) {
 	}
 }
 
+func (a *App) shutdown(_ context.Context) {
+	a.mu.Lock()
+	a.closed = true
+	a.ctx = nil
+	cancel := a.startCancel
+	a.startCancel = nil
+	panel := a.panel
+	manager := a.manager
+	untrack := a.untrackSecrets
+	secretMgr := a.secretMgr
+	vstore := a.vstore
+	a.panel = nil
+	a.manager = nil
+	a.untrackSecrets = nil
+	a.secretMgr = nil
+	a.vstore = nil
+	a.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	a.markReady()
+
+	disposeKernel(panel, manager, untrack, secretMgr, vstore)
+}
+
 // GetBootstrap returns the in-process loopback server URL and auth token. It waits for the kernel to
 // start, so a page that loads before OnStartup has finished still gets a real answer.
 func (a *App) GetBootstrap() BootstrapInfo {
@@ -219,13 +284,17 @@ func (a *App) GetBootstrap() BootstrapInfo {
 		return BootstrapInfo{}
 	}
 	return BootstrapInfo{
-		BaseURL: a.apiBaseURL(),
+		BaseURL: "http://" + panel.Addr,
 		Token:   panel.Token,
 	}
 }
 
 // PickDirectory opens the native folder picker and returns the chosen path, or "" if cancelled.
 func (a *App) PickDirectory(startIn string) (string, error) {
+	ctx := a.appCtx()
+	if ctx == nil {
+		return "", errors.New("desktop window is not ready")
+	}
 	opts := wailsruntime.OpenDialogOptions{
 		Title: "Select Workspace Folder",
 	}
@@ -234,22 +303,42 @@ func (a *App) PickDirectory(startIn string) (string, error) {
 			opts.DefaultDirectory = trimmed
 		}
 	}
-	return wailsruntime.OpenDirectoryDialog(a.ctx, opts)
+	return wailsruntime.OpenDirectoryDialog(ctx, opts)
+}
+
+func validateExternalURL(rawURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", err
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if u.Host == "" {
+			return "", errors.New("external url missing host")
+		}
+		return u.String(), nil
+	case "mailto":
+		if u.Opaque == "" && u.Host == "" && u.Path == "" {
+			return "", errors.New("external mailto url is empty")
+		}
+		return u.String(), nil
+	default:
+		return "", errors.New("blocked external url scheme")
+	}
 }
 
 // OpenExternal opens only http, https, or mailto links in the system browser.
 func (a *App) OpenExternal(rawURL string) error {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	target, err := validateExternalURL(rawURL)
 	if err != nil {
 		return err
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https", "mailto":
-		wailsruntime.BrowserOpenURL(a.ctx, u.String())
-		return nil
-	default:
-		return errors.New("blocked external url scheme")
+	ctx := a.appCtx()
+	if ctx == nil {
+		return errors.New("desktop window is not ready")
 	}
+	wailsruntime.BrowserOpenURL(ctx, target)
+	return nil
 }
 
 func resolveInitialWorkspace(ss *store.SessionStore, cfg *vault.ProviderConfigStore) (string, string) {

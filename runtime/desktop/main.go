@@ -7,7 +7,6 @@ import (
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 //go:embed all:frontend
@@ -26,13 +25,13 @@ func main() {
 			Assets:     assets,
 			Middleware: app.panelMiddleware,
 		},
+		DragAndDrop: &options.DragAndDrop{
+			DisableWebViewDrop: true,
+		},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "com.mzyas.albiagent.desktop",
 			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
-				if app.ctx != nil {
-					wailsruntime.WindowUnminimise(app.ctx)
-					wailsruntime.WindowShow(app.ctx)
-				}
+				app.focusWindow()
 			},
 		},
 		OnStartup:  app.startup,

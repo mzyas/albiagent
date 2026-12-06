@@ -7,9 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/server"
+	"github.com/wailsapp/wails/v2/pkg/assetserver"
+	assetopts "github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
 const testAPIOrigin = "http://127.0.0.1:4321"
@@ -282,5 +285,75 @@ func TestGetBootstrapWaitsForTheKernel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("GetBootstrap never answered")
+	}
+}
+
+func TestPanelMiddlewarePreservesEmpty404WithoutContentType(t *testing.T) {
+	h := startedApp().panelMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/missing/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if got := rec.Result().Header.Get("Content-Type"); got != "" {
+		t.Fatalf("empty 404 must not be stamped with Content-Type %q", got)
+	}
+}
+
+type fakeRuntimeAssets struct{}
+
+func (fakeRuntimeAssets) DesktopIPC() []byte       { return []byte("/*ipc*/") }
+func (fakeRuntimeAssets) WebsocketIPC() []byte     { return []byte("/*ws*/") }
+func (fakeRuntimeAssets) RuntimeDesktopJS() []byte { return []byte("/*runtime*/") }
+
+func TestPanelMiddlewareWithWailsAssetServer(t *testing.T) {
+	app := startedApp()
+	pageBytes := []byte(testPage(panelCSP))
+	if built, err := os.ReadFile(filepath.Join("..", "..", "packages", "panel", "dist", "index.html")); err == nil {
+		pageBytes = built
+	}
+	as, err := assetserver.NewAssetServer(`{}`, assetopts.Options{
+		Assets:     fstest.MapFS{"index.html": &fstest.MapFile{Data: pageBytes}},
+		Middleware: app.panelMiddleware,
+	}, false, nil, fakeRuntimeAssets{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{"/", "/index.html"} {
+		rec := httptest.NewRecorder()
+		as.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		res := rec.Result()
+		body := rec.Body.String()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status = %d", path, res.StatusCode)
+		}
+		if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("%s: Content-Type = %q", path, ct)
+		}
+		if cc := res.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", path, cc)
+		}
+		ipcAt := strings.Index(body, `src="/wails/ipc.js"`)
+		rtAt := strings.Index(body, `src="/wails/runtime.js"`)
+		cspAt := strings.Index(body, `Content-Security-Policy`)
+		if ipcAt < 0 || rtAt < 0 || cspAt < 0 {
+			t.Fatalf("%s: missing expected Wails scripts or CSP meta (ipc=%d rt=%d csp=%d)", path, ipcAt, rtAt, cspAt)
+		}
+		if ipcAt > cspAt || rtAt > cspAt {
+			t.Errorf("%s: Wails runtime scripts must precede CSP meta (ipc=%d rt=%d csp=%d)", path, ipcAt, rtAt, cspAt)
+		}
+		if !strings.Contains(body, testAPIOrigin) {
+			t.Errorf("%s: widened API origin %q missing", path, testAPIOrigin)
+		}
+	}
+
+	// Regression check: a missing directory route inside Wails AssetServer must not be served as text/plain.
+	rec := httptest.NewRecorder()
+	as.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/missing/", nil))
+	if ct := rec.Result().Header.Get("Content-Type"); strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("/missing/: Content-Type = %q; empty 404 from middleware polluted fallback MIME type", ct)
 	}
 }

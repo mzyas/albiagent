@@ -2,7 +2,8 @@ import { createEffect, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
 import { App } from "./App.tsx";
 import { setApiConnection } from "./api.ts";
-import { wailsApp } from "./desktop.ts";
+import { classifyWailsLink, wailsApp } from "./desktop.ts";
+import { errorMessage } from "./lib/format.ts";
 import { connect } from "./state/connection.ts";
 import { activeId, loadSessions } from "./state/sessions.ts";
 import "./ui/styles/layers.css";
@@ -14,33 +15,48 @@ const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");
 
 function installWailsExternalLinkGuard(openExternal: (url: string) => Promise<void>): void {
-  document.addEventListener("click", (event) => {
+  const handle = (event: MouseEvent) => {
+    if (event.type === "auxclick" && event.button !== 1) return;
     if (event.defaultPrevented || !(event.target instanceof Element)) return;
     const anchor = event.target.closest("a[href]");
     if (!anchor) return;
-    const rawHref = anchor.getAttribute("href");
-    if (!rawHref || rawHref.startsWith("#")) return;
-    let parsed: URL;
-    try {
-      parsed = new URL(rawHref, location.href);
-    } catch {
-      event.preventDefault();
-      return;
-    }
-    if (parsed.origin === location.origin) return;
+    const decision = classifyWailsLink(anchor.getAttribute("href"), location.href, location.origin);
+    if (decision.action === "ignore") return;
     event.preventDefault();
-    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
-      void openExternal(parsed.toString());
+    if (decision.action === "open") {
+      void openExternal(decision.url).catch(() => {});
     }
-  });
+  };
+  document.addEventListener("click", handle);
+  document.addEventListener("auxclick", handle);
+}
+
+function renderBootstrapError(container: HTMLElement, detail: string): void {
+  const box = document.createElement("div");
+  box.setAttribute("role", "alert");
+  box.style.padding = "24px";
+  box.style.fontFamily = "system-ui, sans-serif";
+  const title = document.createElement("p");
+  title.textContent = "Failed to connect to the Albiagent kernel.";
+  const body = document.createElement("p");
+  body.textContent = detail;
+  box.append(title, body);
+  container.replaceChildren(box);
 }
 
 async function boot(container: HTMLElement): Promise<void> {
   const wails = wailsApp();
   if (typeof wails?.GetBootstrap === "function") {
-    const info = await wails.GetBootstrap();
-    if (info?.baseUrl && info?.token) {
+    try {
+      const info = await wails.GetBootstrap();
+      if (!info?.baseUrl || !info?.token) {
+        renderBootstrapError(container, "Desktop bootstrap returned an incomplete kernel configuration.");
+        return;
+      }
       setApiConnection(info.baseUrl, info.token);
+    } catch (err) {
+      renderBootstrapError(container, errorMessage(err));
+      return;
     }
   }
   if (typeof wails?.OpenExternal === "function") {
