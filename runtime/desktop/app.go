@@ -39,16 +39,52 @@ type App struct {
 	secretMgr      *vault.SecretManager
 	untrackSecrets func()
 	panel          *server.PanelServer
+
+	// ready closes once startKernel has returned, whether it worked or not. On Windows Wails runs OnStartup in
+	// its own goroutine while the WebView is already loading the page, so whatever needs the kernel's port waits.
+	ready     chan struct{}
+	readyOnce sync.Once
 }
 
 func NewApp() *App {
-	return &App{}
+	return &App{ready: make(chan struct{})}
+}
+
+// kernelStartTimeout bounds how long the page, or a bootstrap call, waits for the kernel to come up.
+const kernelStartTimeout = 30 * time.Second
+
+func (a *App) markReady() {
+	a.readyOnce.Do(func() { close(a.ready) })
+}
+
+// waitReady returns once the kernel has started (or failed to), ctx is done, or kernelStartTimeout has passed.
+func (a *App) waitReady(ctx context.Context) {
+	timer := time.NewTimer(kernelStartTimeout)
+	defer timer.Stop()
+	select {
+	case <-a.ready:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+// apiBaseURL is the origin of the in-process loopback server, or "" when the kernel is not running.
+func (a *App) apiBaseURL() string {
+	a.mu.Lock()
+	panel := a.panel
+	a.mu.Unlock()
+	if panel == nil {
+		return ""
+	}
+	return "http://" + panel.Addr
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 
-	if err := a.startKernel(ctx); err != nil {
+	err := a.startKernel(ctx)
+	a.markReady()
+	if err != nil {
 		_, _ = wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 			Type:    wailsruntime.ErrorDialog,
 			Title:   "Albiagent",
@@ -172,8 +208,10 @@ func (a *App) shutdown(_ context.Context) {
 	}
 }
 
-// GetBootstrap returns the in-process loopback server URL and auth token.
+// GetBootstrap returns the in-process loopback server URL and auth token. It waits for the kernel to
+// start, so a page that loads before OnStartup has finished still gets a real answer.
 func (a *App) GetBootstrap() BootstrapInfo {
+	a.waitReady(context.Background())
 	a.mu.Lock()
 	panel := a.panel
 	a.mu.Unlock()
@@ -181,7 +219,7 @@ func (a *App) GetBootstrap() BootstrapInfo {
 		return BootstrapInfo{}
 	}
 	return BootstrapInfo{
-		BaseURL: "http://" + panel.Addr,
+		BaseURL: a.apiBaseURL(),
 		Token:   panel.Token,
 	}
 }
@@ -248,12 +286,8 @@ func resolveInitialWorkspace(ss *store.SessionStore, cfg *vault.ProviderConfigSt
 	return "", providerID
 }
 
+// wailsAllowedOrigins are the origins Wails gives the page: http://wails.localhost on Windows and
+// wails://wails on macOS and Linux (startURL in wails/v2/internal/frontend/desktop/*/frontend.go).
 func wailsAllowedOrigins() []string {
-	return []string{
-		"http://wails.localhost",
-		"http://wails.localhost:34115",
-		"wails://wails",
-		"wails://wails.localhost",
-		"wails://wails.localhost:34115",
-	}
+	return []string{"http://wails.localhost", "wails://wails"}
 }

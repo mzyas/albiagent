@@ -23,7 +23,8 @@ func main() {
 		MinWidth:  900,
 		MinHeight: 600,
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets:     assets,
+			Middleware: app.panelMiddleware,
 		},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "com.mzyas.albiagent.desktop",

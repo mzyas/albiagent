@@ -6,7 +6,7 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
 - 类型检查走根 `tsconfig.json` 的 `references`（`emitDeclarationOnly`，产物在 `node_modules/.cache`），和包的构建分开：`tsc -b` 管类型，Vite 管打包。
 - 面板以 `import type` 依赖 `@albiagent/core`（`KernelEvent`、`Snapshot`）、`@albiagent/vault`（`SecretsStatus`）和 `@albiagent/server/protocol`（工作区路由的响应类型），都收在 `src/protocol.ts`。协议一改，`tsc -b` 在这里就会报错。不要在运行时导入这些包。
 - `solid-js` 停在 1.x：`vite-plugin-solid` 的稳定版还不支持 2.x。升级前先确认插件已支持。
-- `index.html` 里的 CSP 把 `connect-src` 限制为同源：模型输出是不可信的，这是兜底。加外部资源（字体、CDN、图片）要先想清楚。
+- `index.html` 里的 CSP 把 `connect-src` 限制为同源：模型输出是不可信的，这是兜底。加外部资源（字体、CDN、图片）要先想清楚。Wails 桌面壳里页面和内核不同源，所以 `runtime/desktop` 提供页面时按次改写这条策略（只给 `connect-src` 加本次的 API 来源），见 [runtime/desktop/AGENTS.md](../../runtime/desktop/AGENTS.md)。改 CSP 的写法时，那边的测试会用构建出的面板检查它还能不能被改写。
 
 ## 结构
 
@@ -18,8 +18,8 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
 | `src/state/`              | `sessions.ts`（会话列表和当前会话）、`composerMemory.ts`（每个会话各自的输入草稿）、`store.ts`（Solid store + `dispatch` / `dispatchBatch`）、`connection.ts`（SSE）、`secrets.ts`、`drafts.ts`、`actions.ts`、`ui.ts`、`workspace.ts`（侧栏数据，读 `/workspace/*`）、`commands.ts`（斜杠命令的执行）                                           |
 | `src/lib/`                | 无 DOM、无 Solid 的纯函数：保险库状态文案、自定义 provider 载荷、Markdown 实体与链接白名单、工具摘要、`diff.ts`（统一 diff 解析）、`composer.ts`（`@`/`/` 触发与补全）、`commands.ts`（命令表与解析）、`workspace.ts`                                                                                                                            |
 | `src/components/`         | 业务组件。`Conversation`、`ToolRun`、`Markdown`、`TaskTray`、`ApprovalCard`、`Composer`、`TopBar`、`ModelSwitcher`、`KeysDialog`、`NewSessionDialog`、`Sidebar`；右侧栏是 `SidePane`（`ChangesTab`、`FilesTab`、`ContextTab`、`DiffView`）                                                                                                       |
-| `src/desktop.ts`          | 桌面应用注入的 `window.albiagent`（没有就是 `undefined`）                                                                                                                                                                                                                                                                                        |
-| `src/api.ts`              | token（来自页面 URL 的 `?token=`）、`api()`、`postCommand()`。SSE 用查询参数带 token，其余请求用 `x-albiagent-token` 头                                                                                                                                                                                                                          |
+| `src/desktop.ts`          | 桌面外壳给页面的桥：Electron 注入的 `window.albiagent`，或 Wails 的 `window.go.main.App`（`PickDirectory` 包成同样的 `pickDirectory`；`GetBootstrap`、`OpenExternal` 由 `index.tsx` 用）。都没有就是 `undefined`                                                                                                                                 |
+| `src/api.ts`              | token 和 API 基址、`api()`、`apiUrl()`、`postCommand()`。默认 token 来自页面 URL 的 `?token=`、路径是相对的；Wails 下页面和内核不同源，`index.tsx` 先取 `GetBootstrap()` 再调 `setApiConnection`。SSE 用查询参数带 token，其余请求用 `x-albiagent-token` 头。新写的请求都要走 `api()` / `apiUrl()`，别直接写相对路径                             |
 | `src/styles/features.css` | 业务局部样式（`@layer features`），消费 `src/ui/tokens/` 产出的 `--al-*` 令牌。蓝色是"在工作"（操作、链接、运行中），金色只表示"需要你介入"（审批、告警）；明暗随系统                                                                                                                                                                            |
 
 要新增一种事件的显示：先在 `src/state/chat.ts` 的 `applyEvent` 里加分支（并补测试），再决定组件怎么画。
@@ -47,4 +47,4 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
 
 ## 计划
 
-设置页还没做；布局按这些预留（左侧会话栏、顶栏、主列、底部 dock、右侧栏）。Electron 外壳在 `packages/desktop`：它给页面注入 `window.albiagent`（`DesktopBridge`），目前只有原生文件夹选择器。Context 页在 `ProviderModelConfig` 配了 `contextWindow` 时显示窗口上限与上下文占用百分比，未配置时只显示已用 token 数。
+设置页还没做；布局按这些预留（左侧会话栏、顶栏、主列、底部 dock、右侧栏）。Electron 外壳在 `packages/desktop`：它给页面注入 `window.albiagent`（`DesktopBridge`），目前只有原生文件夹选择器。Go 运行时的 Wails 外壳在 `runtime/desktop`，提供同样的选择器。Context 页在 `ProviderModelConfig` 配了 `contextWindow` 时显示窗口上限与上下文占用百分比，未配置时只显示已用 token 数。

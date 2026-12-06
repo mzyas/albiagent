@@ -4,20 +4,21 @@
 
 ## 模块划分
 
-| 路径                            | 职责                                                                                                    | 状态                                                       |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `cmd/albiagent`                 | CLI 入口（`keys`、`sessions`、`--prompt`、`--web`/`--port`、`--tui` 与默认 TTY 交互）                   | Phase 5 (`keys`, `sessions`, `--prompt`, `--web`, `--tui`) |
-| `internal/types`                | 与 `@albiagent/core` 对齐的中立消息模型、Provider/Session 契约、树重建、Artifact 与 SecretResolver 接口 | Phase 2                                                    |
-| `internal/fsutil`               | 配置/会话/Artifact 默认目录解析、私有目录与原子写入、内存清零辅助                                       | Phase 1                                                    |
-| `internal/vault`                | AES-256-GCM / HKDF / scrypt 加密库、`providers.json` 容错热重载、原生 OS 凭据库、SecretManager          | Phase 1                                                    |
-| `internal/store`                | `<id>.jsonl`（v1/v2 树状只追加）录制/恢复、`FileArtifactStore`                                          | Phase 1                                                    |
-| `internal/provider`             | 4 套纯 `net/http` + SSE 线协议适配器、`ScriptedProvider` 与 `normalizeHistory`                          | Phase 2                                                    |
-| `internal/core`                 | `Session` 双层循环、Schema 校验、策略/Hooks/脱敏、上下文/压缩、渐进披露 Skills 与 `TaskManager`/子代理  | Phase 3                                                    |
-| `internal/tools`                | 编码工具、多核线性时间 RE2 `grep`、流式 `run_command`（Job Object/PGID）及 stdio/HTTP MCP 客户端        | Phase 3                                                    |
-| `internal/server`               | `127.0.0.1` + Host/Token 安全层、`SessionManager`、只读 git `Workspace`、`//go:embed` 单文件面板        | Phase 4                                                    |
-| `internal/tui`                  | 自研轻量化主屏幕流式 + ANSI 行级差分渲染 TUI（`TerminalIO` 抽象）                                       | Phase 5                                                    |
-| `scripts/` & `testdata/golden/` | 跨语言黄金夹具生成与 Go → TS 双向互通校验脚本                                                           | Phase 0                                                    |
-| `scripts/bench/`                | Go 与 TS 两套运行时的性能对比：驱动脚本、模拟 OpenAI 接口、测试数据、`pmeasure` 进程测量工具            | 工具（不进 CI）                                            |
+| 路径                            | 职责                                                                                                                    | 状态                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `cmd/albiagent`                 | CLI 入口（`keys`、`sessions`、`--prompt`、`--web`/`--port`、`--tui` 与默认 TTY 交互）                                   | Phase 5 (`keys`, `sessions`, `--prompt`, `--web`, `--tui`) |
+| `internal/types`                | 与 `@albiagent/core` 对齐的中立消息模型、Provider/Session 契约、树重建、Artifact 与 SecretResolver 接口                 | Phase 2                                                    |
+| `internal/fsutil`               | 配置/会话/Artifact 默认目录解析、私有目录与原子写入、内存清零辅助                                                       | Phase 1                                                    |
+| `internal/vault`                | AES-256-GCM / HKDF / scrypt 加密库、`providers.json` 容错热重载、原生 OS 凭据库、SecretManager                          | Phase 1                                                    |
+| `internal/store`                | `<id>.jsonl`（v1/v2 树状只追加）录制/恢复、`FileArtifactStore`                                                          | Phase 1                                                    |
+| `internal/provider`             | 4 套纯 `net/http` + SSE 线协议适配器、`ScriptedProvider` 与 `normalizeHistory`                                          | Phase 2                                                    |
+| `internal/core`                 | `Session` 双层循环、Schema 校验、策略/Hooks/脱敏、上下文/压缩、渐进披露 Skills 与 `TaskManager`/子代理                  | Phase 3                                                    |
+| `internal/tools`                | 编码工具、多核线性时间 RE2 `grep`、流式 `run_command`（Job Object/PGID）及 stdio/HTTP MCP 客户端                        | Phase 3                                                    |
+| `internal/server`               | `127.0.0.1` + Host/Token 安全层、`SessionManager`、只读 git `Workspace`、`//go:embed` 单文件面板                        | Phase 4                                                    |
+| `internal/tui`                  | 自研轻量化主屏幕流式 + ANSI 行级差分渲染 TUI（`TerminalIO` 抽象）                                                       | Phase 5                                                    |
+| `desktop/`                      | Wails v2 桌面壳：进程内跑内核，窗口里显示 `packages/panel`；独立 Go 模块，细节见 [desktop/AGENTS.md](desktop/AGENTS.md) | 独立模块（`go test ./...` 不含它）                         |
+| `scripts/` & `testdata/golden/` | 跨语言黄金夹具生成与 Go → TS 双向互通校验脚本                                                                           | Phase 0                                                    |
+| `scripts/bench/`                | Go 与 TS 两套运行时的性能对比：驱动脚本、模拟 OpenAI 接口、测试数据、`pmeasure` 进程测量工具                            | 工具（不进 CI）                                            |
 
 ## 跨语言兼容不变量
 
@@ -69,6 +70,11 @@ mise exec go@latest -- go vet ./...
 mise exec go@latest -- go test -v ./...
 mise exec go@latest -- go test -race -v ./...  # 需要 CGO_ENABLED=1 与 gcc
 mise exec go@latest -- go build -o bin/albiagent ./cmd/albiagent
+
+# 桌面壳是独立模块，上面的命令不会碰它；它要 WebView，CI 只在 Windows 上跑（见 desktop/AGENTS.md）
+cd desktop
+mise exec go@latest -- go vet ./...
+mise exec go@latest -- go test ./...
 ```
 
 ## 性能基准（`scripts/bench/`）
