@@ -21,6 +21,15 @@ export function liveModels(providerId: string): LiveModelsState | undefined {
   return entries()[providerId];
 }
 
+/**
+ * `liveModels`, but only an answer asked with this `stamp`: once the key or address changed, an older one is out of
+ * date and counts as never asked.
+ */
+export function liveModelsAsked(providerId: string, stamp: string): LiveModelsState | undefined {
+  const entry = entries()[providerId];
+  return entry?.stamp === stamp ? entry : undefined;
+}
+
 function put(providerId: string, entry: Entry): void {
   setEntries((all) => ({ ...all, [providerId]: entry }));
 }
@@ -30,14 +39,18 @@ function put(providerId: string, entry: Entry): void {
  * answer is reused for a while, unless the key or address changed (`stamp`, from `liveModelsStamp`; empty means
  * there is nothing to ask with yet). A refusal is not reused, so asking again after fixing the cause works. The
  * outcome is in `liveModels`; what was listed under the same stamp stays visible while a new answer is awaited.
+ * `force` asks again even when a fresh answer is held: the user pressed for a new one.
  *
  * Safe to call from an effect: it does not read the store reactively, so an answer does not re-run the caller.
  */
-export function loadLiveModels(providerId: string, stamp: string): void {
+export function loadLiveModels(providerId: string, stamp: string, force = false): void {
   if (!providerId || !stamp) return;
   const current = untrack(entries)[providerId];
   const same = current?.stamp === stamp;
-  if (same && (current.status === "loading" || (current.status === "ready" && Date.now() - current.at < FRESH_MS))) {
+  if (
+    same &&
+    (current.status === "loading" || (!force && current.status === "ready" && Date.now() - current.at < FRESH_MS))
+  ) {
     return;
   }
 

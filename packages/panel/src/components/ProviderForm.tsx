@@ -1,10 +1,10 @@
 import { For, Show } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
-import { modelSuggestions, providerBadge } from "../lib/vault.ts";
+import { connectionNote, liveModelsStamp, modelSuggestions, providerBadge, testConnectionBlock } from "../lib/vault.ts";
 import type { ProviderPatchBody, ProviderSecretView, SecretsStatus } from "../protocol.ts";
 import { clearDraft, getDraft, setDraft } from "../state/drafts.ts";
-import { liveModels } from "../state/models.ts";
+import { liveModelsAsked, loadLiveModels } from "../state/models.ts";
 import { createSecretSignal, keysMsg, setSecrets } from "../state/secrets.ts";
 import { Badge, Button, Field } from "../ui/index.ts";
 
@@ -36,8 +36,15 @@ export function ProviderForm(props: {
       : props.needsUnlock
         ? "Unlock the vault before deleting, so the stored key is deleted too"
         : "";
-  // What the provider itself listed, when this page has already asked (the model switcher and Context tab do).
-  const modelIds = () => modelSuggestions(props.view, liveModels(props.id)?.models);
+  // What the provider itself listed for the saved key and address, when it was asked ("Test connection", or the
+  // model switcher and Context tab).
+  const stamp = () => liveModelsStamp(props.view);
+  const live = () => liveModelsAsked(props.id, stamp());
+  const modelIds = () => modelSuggestions(props.view, live()?.models);
+  const note = () => connectionNote(props.view, live());
+  const testing = () => live()?.status === "loading";
+  const testBlock = () =>
+    testConnectionBlock(props.view, { key: key().trim() !== "", baseURL: getDraft(props.id)?.baseURL !== undefined });
 
   async function save(patch: Omit<ProviderPatchBody, "provider">) {
     keysMsg("Saving…");
@@ -136,6 +143,8 @@ export function ProviderForm(props: {
             onInput={(v) => edit("model", v)}
             placeholder={props.view.defaultModel}
             list={`prov-${props.id}-models`}
+            hint={note().hint}
+            error={note().error}
           />
           <datalist id={`prov-${props.id}-models`}>
             <For each={modelIds()}>{(m) => <option value={m} />}</For>
@@ -143,6 +152,16 @@ export function ProviderForm(props: {
           <div class="actions">
             <Button type="submit" variant="primary">
               Save
+            </Button>
+            <Button
+              disabled={testBlock() !== "" || testing()}
+              title={
+                testBlock() ||
+                "Asks the provider for its model list with the saved key. A provider without a list endpoint fails this even if chat works."
+              }
+              onClick={() => loadLiveModels(props.id, stamp(), true)}
+            >
+              {testing() ? "Testing…" : "Test connection"}
             </Button>
             <Show when={!noAuth() && props.view.hasKey}>
               <Button onClick={() => void save({ clearApiKey: true })}>Clear key</Button>
