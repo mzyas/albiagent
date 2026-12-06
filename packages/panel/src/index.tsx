@@ -1,7 +1,7 @@
 import { createEffect, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
-import { setApiConnection } from "./api.ts";
 import { App } from "./App.tsx";
+import { setApiConnection } from "./api.ts";
 import { wailsApp } from "./desktop.ts";
 import { connect } from "./state/connection.ts";
 import { activeId, loadSessions } from "./state/sessions.ts";
