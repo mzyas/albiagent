@@ -11,3 +11,8 @@ packages/cli/panel/
 runtime/bin/
 runtime/*.exe
 runtime/internal/server/panel_dist/index.html
+
+# Wails desktop shell: the panel copy that gets embedded, the bindings Wails generates, and its build output
+runtime/desktop/frontend/*
+!runtime/desktop/frontend/.gitkeep
+runtime/desktop/build/bin/

@@ -91,7 +91,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: runtime/go.mod
-          cache-dependency-path: runtime/go.sum
+          cache-dependency-path: |
+            runtime/go.sum
+            runtime/desktop/go.sum
       - name: Check Go formatting
         if: runner.os == 'Linux'
         working-directory: runtime
@@ -119,3 +121,12 @@ jobs:
         if: runner.os != 'Linux'
         working-directory: runtime
         run: go test ./...
+      # runtime/desktop is a module of its own (Wails), so the steps above skip it. It needs a WebView:
+      # Windows has one, Linux would need CGO and WebKitGTK. The panel is already built, which one of its tests uses.
+      - name: Vet and test the desktop shell
+        if: runner.os == 'Windows'
+        working-directory: runtime/desktop
+        shell: bash
+        run: |
+          go vet ./...
+          go test ./...
