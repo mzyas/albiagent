@@ -29,7 +29,7 @@ go test ./...
 go run ./cmd/albiagent --help
 ```
 
-完成任何改动前，这些必须通过：`pnpm lint && pnpm build && pnpm test`；改了 `runtime/` 还要在那里跑 `gofmt -l .`（应该没有输出）、`go vet ./...`、`go test ./...`，改了 `runtime/desktop` 再在那里跑一遍 vet 和 test。CI（`.github/workflows/ci.yml`）跑这些，Go 的命令和平台见 [runtime/AGENTS.md](runtime/AGENTS.md)。
+完成任何改动前，这些必须通过：`pnpm lint && pnpm build && pnpm test`；改了 `runtime/` 还要在那里跑 `gofmt -l .`（应该没有输出）、`go vet ./...`、`golangci-lint run ./...`、`go test ./...`，改了 `runtime/desktop` 再在那里跑一遍 vet 和 test。CI（`.github/workflows/ci.yml`）跑这些，Go 的命令和平台见 [runtime/AGENTS.md](runtime/AGENTS.md)。
 
 ## 配置在哪
 
