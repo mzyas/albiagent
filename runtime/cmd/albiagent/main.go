@@ -11,7 +11,9 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "0.0.1-go-phase5"
+// version is "dev" for a plain `go build`. A release build sets it with
+// -ldflags "-X main.version=<version>" (see .goreleaser.yaml).
+var version = "dev"
 
 const rootHelp = `albiagent — provider-neutral coding agent (Go runtime, Phase 5)
 

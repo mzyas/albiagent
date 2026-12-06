@@ -38,6 +38,7 @@ go run ./cmd/albiagent --help
 | 面板的 TS 编译选项（strict 等） | `packages/panel/tsconfig.json`                                            |
 | Lint / 格式规则                 | `biome.json`                                                              |
 | CI                              | `.github/workflows/ci.yml`                                                |
+| 发布                            | `.goreleaser.yaml`、`.github/workflows/release.yml`，见 runtime/AGENTS.md |
 | API 凭据                        | 加密 vault，见 `runtime/internal/vault`；CLI 和面板服务不从环境变量读凭据 |
 | Go 版本与依赖                   | `runtime/go.mod`（桌面壳是 `runtime/desktop/go.mod`）                     |
 | 换行符                          | `.gitattributes` 强制 LF                                                  |

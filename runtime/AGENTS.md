@@ -83,3 +83,13 @@ go test ./...
 **golangci-lint**：配置是 `runtime/.golangci.yml`，版本钉在 `.github/workflows/ci.yml`。用本机的 Go 从源码装（它拒绝检查比自己编译用的 Go 更新的模块）：`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@<ci.yml 里的版本>`。它一次只检查一个 `GOOS`，所以 CI 在 Linux 上对 linux、windows、darwin 各跑一遍，本地想查平台专用文件时也这样：`GOOS=windows golangci-lint run ./...`。整棵树现在没有任何问题，新增一条就会让 CI 失败；它不修的几类（`errorlint`、`unconvert`、`unused` 等）要手改，`golangci-lint run --fix ./...` 能自动改 `modernize`、`intrange` 这类，但它不会补 import，改完一定要重新 `go build`。需要放过某一行时写 `//nolint:<规则> // <理由>`，理由必填（现在有 5 处，都是有意的：`exec.Command` 不带 context 是因为中止要杀整棵进程树，丢弃被杀进程的退出错误）。`runtime/desktop` 是独立模块（要 WebView），目前不在 CI 的 lint 里。改规则时按这个仓库的特点取舍：命令执行、按路径读写、`unsafe` 调 Win32 都是设计，所以 gosec 只留加密和 TLS 的规则；报错文字是原样给模型和用户看的，所以不查首字母大小写。
 
 没有拷进 `panel_dist/` 的二进制，在仓库里运行时会回落到 `packages/panel/dist/index.html`（`internal/server/panel_embed.go`）；离开仓库运行就找不到面板。
+
+## 发布
+
+推一个 `v*` 标签就发布：`.github/workflows/release.yml` 构建面板、拷进 `panel_dist/`，再由 GoReleaser（配置在仓库根的 `.goreleaser.yaml`）给 linux、windows、darwin 的 amd64 和 arm64 各交叉编译一份 `albiagent`，打成压缩包，附上校验和，建一个 GitHub Release，说明用 GitHub 自动生成的那种。运行时是纯 Go，所以全部在一台 Linux 上编，`CGO_ENABLED=0`；以后加了需要 CGO 的依赖，这条路就走不通，要改成按平台分开编。
+
+- **版本号**来自标签，编译时用 `-X main.version=…` 写进 `cmd/albiagent` 的 `version`；普通 `go build` 出来的是 `dev`。
+- **试跑不发布**：在 Actions 里手动运行 Release 工作流（`workflow_dispatch`），它会以 `--snapshot` 构建全部目标，压缩包留在这次运行的 artifact 里，不建 Release、不打标签。改了 `.goreleaser.yaml` 或这个工作流之后先这样试一次。
+- **本机试跑**：先按上面的命令把面板拷进 `panel_dist/`，再在仓库根目录跑 `goreleaser release --snapshot --clean`，产物在 `dist/`（git 已忽略）。
+- **没有签名**：macOS 的 Gatekeeper 和 Windows 的 SmartScreen 会拦下载来的二进制，用户要手动放行。
+- **桌面壳不在这里**：`runtime/desktop` 是独立模块，要 WebView，目前不发布。

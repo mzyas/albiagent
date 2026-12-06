@@ -1,0 +1,42 @@
+# GoReleaser config for the albiagent command line. Run from the repo root by .github/workflows/release.yml.
+#
+# The panel must already be in runtime/internal/server/panel_dist/index.html (git ignores it), or the binary
+# starts without a GUI. The workflow builds and copies it before this runs; see runtime/AGENTS.md to do it by hand.
+# The Wails desktop shell (runtime/desktop) is a module of its own and is not built here.
+version: 2
+
+project_name: albiagent
+
+builds:
+  - id: albiagent
+    dir: runtime
+    main: ./cmd/albiagent
+    binary: albiagent
+    # The runtime is pure Go, so these cross-compile from one Linux runner.
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, windows, darwin]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: albiagent
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "albiagent_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github-native
+
+release:
+  # A tag with a suffix (v1.2.0-rc.1) is published as a pre-release.
+  prerelease: auto

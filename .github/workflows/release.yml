@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # A manual run builds every target and keeps the archives as a workflow artifact, but publishes nothing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      # Creating the GitHub release and uploading its files.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # GoReleaser reads the tags to name the version and to find the previous release.
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # The Go server embeds this file. git ignores it, so the binary would otherwise ship without a GUI.
+      - name: Put the panel where the Go build embeds it
+        run: |
+          test -s packages/panel/dist/index.html
+          cp packages/panel/dist/index.html runtime/internal/server/panel_dist/index.html
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime/go.mod
+          cache-dependency-path: runtime/go.sum
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          # `cond && '' || x` would always give x, because an empty string is false in an expression; so the
+          # snapshot flag is the "true" branch here.
+          args: release --clean ${{ github.ref_type != 'tag' && '--snapshot' || '' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Keep the archives of a manual run
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: albiagent-snapshot
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
