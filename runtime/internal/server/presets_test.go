@@ -16,8 +16,41 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
-func TestProviderModelsHTTPRoute(t *testing.T) {
+// startSecretsPanel starts a panel server over an in-memory vault and an empty provider config, with one session
+// open, and returns it with its base URL and its provider config. Everything is shut down when the test ends.
+func startSecretsPanel(t *testing.T) (srv *PanelServer, base string, cfg *vault.ProviderConfigStore) {
+	t.Helper()
 	ctx := context.Background()
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	wsDir := filepath.Join(tmp, "ws")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	_ = os.MkdirAll(wsDir, 0o755)
+
+	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{Dir: cfgDir, Protector: vault.NewMemoryKeyProtector(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { vstore.Lock() })
+	cfg = vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: cfgDir})
+	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
+	mgr := NewSessionManager(ManagerOptions{Registry: reg, Tools: tools.BuiltinTools(), Provider: "anthropic", Cwd: wsDir})
+	t.Cleanup(func() { _ = mgr.Dispose(ctx) })
+	if _, err := mgr.Create(ctx, CreateSessionOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	sm := vault.NewSecretManager(vault.SecretManagerOptions{Vault: vstore, Config: cfg, Hook: NewSecretSyncHook(mgr, reg, nil)})
+	t.Cleanup(sm.Dispose)
+	t.Cleanup(TrackSecrets(mgr, sm))
+	srv, err = StartPanelServer(mgr, PanelServerOptions{Secrets: sm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close(ctx) })
+	return srv, "http://" + srv.Addr, cfg
+}
+
+func TestProviderModelsHTTPRoute(t *testing.T) {
 	const key = "sk-models-test-0123456789abcdef"
 
 	var upstreamAuth atomic.Value
@@ -34,33 +67,7 @@ func TestProviderModelsHTTPRoute(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	tmp := t.TempDir()
-	cfgDir := filepath.Join(tmp, "cfg")
-	wsDir := filepath.Join(tmp, "ws")
-	_ = os.MkdirAll(cfgDir, 0o700)
-	_ = os.MkdirAll(wsDir, 0o755)
-	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{Dir: cfgDir, Protector: vault.NewMemoryKeyProtector(true)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer vstore.Lock()
-	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: cfgDir})
-	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
-	mgr := NewSessionManager(ManagerOptions{Registry: reg, Tools: tools.BuiltinTools(), Provider: "anthropic", Cwd: wsDir})
-	defer func() { _ = mgr.Dispose(ctx) }()
-	if _, err := mgr.Create(ctx, CreateSessionOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	sm := vault.NewSecretManager(vault.SecretManagerOptions{Vault: vstore, Config: cfg, Hook: NewSecretSyncHook(mgr, reg, nil)})
-	defer sm.Dispose()
-	untrack := TrackSecrets(mgr, sm)
-	defer untrack()
-	srv, err := StartPanelServer(mgr, PanelServerOptions{Secrets: sm})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = srv.Close(ctx) }()
-	base := "http://" + srv.Addr
+	srv, base, _ := startSecretsPanel(t)
 
 	if code, _, _ := httpReq(t, base, http.MethodGet, "/providers/gw/models", "", "", nil); code != 401 {
 		t.Fatalf("expected 401 without a token, got %d", code)
@@ -100,37 +107,7 @@ func TestProviderModelsHTTPRoute(t *testing.T) {
 }
 
 func TestProviderPresetsHTTPRoutes(t *testing.T) {
-	ctx := context.Background()
-	tmp := t.TempDir()
-	cfgDir := filepath.Join(tmp, "cfg")
-	wsDir := filepath.Join(tmp, "ws")
-	_ = os.MkdirAll(cfgDir, 0o700)
-	_ = os.MkdirAll(wsDir, 0o755)
-
-	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{Dir: cfgDir, Protector: vault.NewMemoryKeyProtector(true)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer vstore.Lock()
-	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: cfgDir})
-	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
-
-	mgr := NewSessionManager(ManagerOptions{Registry: reg, Tools: tools.BuiltinTools(), Provider: "anthropic", Cwd: wsDir})
-	defer func() { _ = mgr.Dispose(ctx) }()
-	if _, err := mgr.Create(ctx, CreateSessionOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	sm := vault.NewSecretManager(vault.SecretManagerOptions{Vault: vstore, Config: cfg, Hook: NewSecretSyncHook(mgr, reg, nil)})
-	defer sm.Dispose()
-	untrack := TrackSecrets(mgr, sm)
-	defer untrack()
-
-	srv, err := StartPanelServer(mgr, PanelServerOptions{Secrets: sm})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = srv.Close(ctx) }()
-	base := "http://" + srv.Addr
+	srv, base, cfg := startSecretsPanel(t)
 
 	// The catalog needs the token like every other route.
 	if code, _, _ := httpJSON(t, base, http.MethodGet, "/providers/presets", "", nil); code != 401 {

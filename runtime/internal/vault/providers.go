@@ -277,7 +277,7 @@ func builtinDefaults() map[string]ResolvedProviderDefinition {
 			Builtin:      true,
 			Compat:       defaultAnthropicCompat(),
 			// Suggestions for the model picker, like a preset's list; any model ID can still be typed.
-			Models: modelList("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
+			Models: modelList("claude-fable-5-2", types.AnthropicDefaultModel, "claude-sonnet-5-5", "claude-haiku-5-5"),
 		},
 		"openai": {
 			ID:           "openai",
@@ -288,7 +288,7 @@ func builtinDefaults() map[string]ResolvedProviderDefinition {
 			Auth:         types.AuthModeAPIKey,
 			Builtin:      true,
 			Compat:       defaultOpenAICompat(),
-			Models:       modelList("gpt-5", "gpt-5-mini", "gpt-5-nano"),
+			Models:       modelList(types.OpenAIDefaultModel, "gpt-5-mini", "gpt-5-nano"),
 		},
 	}
 }

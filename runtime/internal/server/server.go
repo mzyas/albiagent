@@ -630,20 +630,23 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 	replyJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 }
 
+// replyVaultError answers with a vault error's HTTP status and message; any other error is a plain 500.
+func replyVaultError(w http.ResponseWriter, err error) {
+	if ve, ok := errors.AsType[*vault.Error](err); ok {
+		status, ok := vaultHTTPStatus[ve.Code]
+		if !ok {
+			status = http.StatusInternalServerError
+		}
+		replyJSON(w, status, map[string]any{"error": ve.Message, "code": ve.Code})
+		return
+	}
+	replyJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+}
+
 func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, escapedPath string) {
 	secrets := s.opts.Secrets
 
-	replyErr := func(err error) {
-		if ve, ok := errors.AsType[*vault.Error](err); ok {
-			status, ok := vaultHTTPStatus[ve.Code]
-			if !ok {
-				status = http.StatusInternalServerError
-			}
-			replyJSON(w, status, map[string]any{"error": ve.Message, "code": ve.Code})
-			return
-		}
-		replyJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
-	}
+	replyErr := func(err error) { replyVaultError(w, err) }
 
 	if r.Method == http.MethodGet && escapedPath == "/secrets" {
 		if secrets == nil {
@@ -708,7 +711,7 @@ func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, esca
 			replyErr(vault.NewError(vault.ErrInvalid, "Expected /providers/<id>/models."))
 			return
 		}
-		s.handleProviderModels(w, r, id, replyErr)
+		s.handleProviderModels(w, r, id)
 		return
 	}
 

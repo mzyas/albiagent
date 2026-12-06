@@ -1,7 +1,13 @@
-import { createEffect, createSignal, For, on, Show } from "solid-js";
-import { addProviderBlock, availablePresets, buildPresetProviderPayload, formsUsable } from "../lib/vault.ts";
+import { createSignal, For, Show } from "solid-js";
+import {
+  addProviderBlock,
+  availablePresets,
+  buildPresetProviderPayload,
+  formsUsable,
+  PROVIDER_ID_PATTERN,
+} from "../lib/vault.ts";
 import type { ProviderPreset, SecretsStatus } from "../protocol.ts";
-import { addProvider, clearTick, presets } from "../state/secrets.ts";
+import { addProvider, createSecretSignal, presets } from "../state/secrets.ts";
 import { Button, Disclosure, Field, Select } from "../ui/index.ts";
 import { CustomProviderForm } from "./CustomProviderForm.tsx";
 
@@ -14,8 +20,7 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
   const [id, setId] = createSignal(props.preset.id);
   const [baseURL, setBaseURL] = createSignal(props.preset.baseURL);
   const [model, setModel] = createSignal(props.preset.defaultModel);
-  const [key, setKey] = createSignal("");
-  createEffect(on(clearTick, () => setKey(""), { defer: true }));
+  const [key, setKey] = createSecretSignal();
 
   const blocked = () => addProviderBlock(props.status);
   const keyRowHidden = () => props.preset.auth === "none" || !formsUsable(props.status);
@@ -24,7 +29,8 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     const payload = buildPresetProviderPayload(props.preset, { id: id(), baseURL: baseURL(), defaultModel: model() });
-    const saved = await addProvider(payload, payload.id ?? props.preset.id, props.preset.auth === "none" ? "" : key());
+    // The key row is hidden for a preset that needs none, so the box is empty then.
+    const saved = await addProvider(payload, payload.id ?? props.preset.id, key());
     if (saved) props.onSaved();
   }
 
@@ -49,7 +55,7 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
           label="Provider ID"
           value={id()}
           onInput={setId}
-          pattern="[a-z0-9][a-z0-9._\-]{0,63}"
+          pattern={PROVIDER_ID_PATTERN}
           hint="Only needs changing to add the same one twice."
           required
         />
@@ -109,7 +115,7 @@ export function AddProviderForm(props: { status: SecretsStatus }) {
         <Show
           when={preset()}
           keyed
-          fallback={<CustomProviderForm status={props.status} embedded onSaved={() => setOpen(false)} />}
+          fallback={<CustomProviderForm status={props.status} onSaved={() => setOpen(false)} />}
         >
           {(p) => <PresetFields preset={p} status={props.status} onSaved={() => setOpen(false)} />}
         </Show>

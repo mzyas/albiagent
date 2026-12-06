@@ -184,20 +184,15 @@ func RegisterVaultProviders(
 				entryPtr = &e
 			}
 		}
-		model := def.DefaultModel
-		if entryPtr != nil && entryPtr.Model != "" {
-			model = entryPtr.Model
-		}
-		prob := vault.ProblemWith(vstore, def, entryPtr)
-		if prob != nil {
-			id, m, msg := def.ID, model, prob.Message
+		resolved := ResolveProviderConfig(def, entryPtr)
+		if prob := vault.ProblemWith(vstore, def, entryPtr); prob != nil {
+			id, m, msg := def.ID, resolved.Model, prob.Message
 			reg.Register(id, func() types.Provider {
 				return NewUnconfiguredProvider(id, m, msg)
 			})
 			continue
 		}
 
-		resolved := ResolveProviderConfig(def, entryPtr)
 		factory := CreateProviderFromConfig
 		if factories != nil {
 			if customFactory, ok := factories[def.ID]; ok && customFactory != nil {

@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createEffect, createSignal, on } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import type { ProviderPreset, ProviderPresetsResponse, SecretsResponse, SecretsStatus } from "../protocol.ts";
@@ -23,7 +23,9 @@ export async function loadSecrets(): Promise<void> {
 /** The vendor presets the server offers (`GET /providers/presets`); empty until fetched. */
 export const [presets, setPresets] = createSignal<ProviderPreset[]>([]);
 
+/** The catalog is fixed for as long as the server runs, so it is asked for once; a failed ask is retried. */
 export async function loadPresets(): Promise<void> {
+  if (presets().length > 0) return;
   try {
     setPresets((await api<ProviderPresetsResponse>("/providers/presets")).presets);
   } catch {
@@ -65,3 +67,10 @@ export async function addProvider(payload: object, providerId: string, apiKey: s
 
 /** Bumped when the dialog closes; secret inputs clear themselves on it. */
 export const [clearTick, setClearTick] = createSignal(0);
+
+/** A signal for a typed secret: it empties itself when the dialog closes, so a key never outlives it. */
+export function createSecretSignal() {
+  const [value, setValue] = createSignal("");
+  createEffect(on(clearTick, () => setValue(""), { defer: true }));
+  return [value, setValue] as const;
+}

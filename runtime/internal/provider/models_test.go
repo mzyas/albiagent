@@ -24,8 +24,8 @@ func TestListModelsOpenAIStyle(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath, gotAuth, gotCustom = r.URL.Path, r.Header.Get("authorization"), r.Header.Get("x-extra")
 		_, _ = w.Write([]byte(`{"object":"list","data":[
-			{"id":"a","name":"A model","context_length":131072},
-			{"id":"b","name":"b","max_context_length":"32000"},
+			{"id":"a","context_length":131072},
+			{"id":"b","max_context_length":"32000"},
 			{"id":"a"},
 			{"id":"c","context_window":8192},
 			{"id":""}
@@ -45,8 +45,8 @@ func TestListModelsOpenAIStyle(t *testing.T) {
 		t.Fatalf("request: path=%q auth=%q custom=%q", gotPath, gotAuth, gotCustom)
 	}
 	want := []ModelInfo{
-		{ID: "a", Name: "A model", ContextWindow: 131072},
-		{ID: "b", ContextWindow: 32000}, // a name that repeats the ID adds nothing; a window may come as a string
+		{ID: "a", ContextWindow: 131072},
+		{ID: "b", ContextWindow: 32000}, // a window may come as a string
 		{ID: "c", ContextWindow: 8192},
 	}
 	if len(got) != len(want) {
@@ -83,7 +83,7 @@ func TestListModelsAnthropicPages(t *testing.T) {
 			return
 		}
 		if r.URL.Query().Get("after_id") == "" {
-			_, _ = w.Write([]byte(`{"data":[{"id":"m1","display_name":"M One","max_input_tokens":200000}],"has_more":true,"last_id":"m1"}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"m1","max_input_tokens":200000}],"has_more":true,"last_id":"m1"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"data":[{"id":"m2","max_input_tokens":null}],"has_more":false,"last_id":"m2"}`))
@@ -96,7 +96,7 @@ func TestListModelsAnthropicPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids := modelIDs(got); len(ids) != 2 || ids[0] != "m1" || ids[1] != "m2" || got[0].ContextWindow != 200000 || got[0].Name != "M One" {
+	if ids := modelIDs(got); len(ids) != 2 || ids[0] != "m1" || ids[1] != "m2" || got[0].ContextWindow != 200000 {
 		t.Fatalf("got %+v", got)
 	}
 	if len(calls) != 2 || !strings.Contains(calls[0], "limit=1000") || !strings.Contains(calls[1], "after_id=m1") {
@@ -127,7 +127,7 @@ func TestListModelsGoogleFiltersAndPages(t *testing.T) {
 		}
 		if r.URL.Query().Get("pageToken") == "" {
 			_, _ = w.Write([]byte(`{"models":[
-				{"name":"models/gemini-x","displayName":"Gemini X","inputTokenLimit":1048576,"supportedGenerationMethods":["generateContent","countTokens"]},
+				{"name":"models/gemini-x","inputTokenLimit":1048576,"supportedGenerationMethods":["generateContent","countTokens"]},
 				{"name":"models/embed-1","supportedGenerationMethods":["embedContent"]}
 			],"nextPageToken":"p2"}`))
 			return

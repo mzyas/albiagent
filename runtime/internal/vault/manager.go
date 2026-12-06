@@ -24,17 +24,26 @@ type ProviderProblem struct {
 	Message string
 }
 
+// ProviderSecret is what the vault holds for provider id: its key and any base URL or model override. It is nil
+// when the vault is locked or unreadable, or holds nothing for that provider.
+func (v *VaultStore) ProviderSecret(id string) *ProviderSecret {
+	if v.State() != StateUnlocked {
+		return nil
+	}
+	all, err := v.Read()
+	if err != nil {
+		return nil
+	}
+	entry, ok := all.Providers[id]
+	if !ok {
+		return nil
+	}
+	return &entry
+}
+
 // ProviderProblemFor checks whether def is usable given the current vault state.
 func ProviderProblemFor(v *VaultStore, def ResolvedProviderDefinition) *ProviderProblem {
-	var entryPtr *ProviderSecret
-	if v.State() == StateUnlocked {
-		if sec, err := v.Read(); err == nil {
-			if e, ok := sec.Providers[def.ID]; ok {
-				entryPtr = &e
-			}
-		}
-	}
-	return ProblemWith(v, def, entryPtr)
+	return ProblemWith(v, def, v.ProviderSecret(def.ID))
 }
 
 // ProblemWith evaluates usability for def and optional vault entry.

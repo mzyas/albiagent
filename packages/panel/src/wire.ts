@@ -265,7 +265,6 @@ export interface ProviderPresetsResponse {
 /** One model the provider itself reports (`ModelInfo` in `internal/provider/models.go`). */
 export interface LiveModel {
   id: string;
-  name?: string;
   /** Input window in tokens, when the provider says. */
   contextWindow?: number;
 }

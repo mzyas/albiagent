@@ -1,16 +1,20 @@
-import { createEffect, createSignal, Match, on, Switch } from "solid-js";
-import { addProviderBlock, buildCustomProviderPayload, type CustomProviderInput, formsUsable } from "../lib/vault.ts";
+import { createSignal, Match, Switch } from "solid-js";
+import {
+  addProviderBlock,
+  buildCustomProviderPayload,
+  type CustomProviderInput,
+  formsUsable,
+  PROVIDER_ID_PATTERN,
+} from "../lib/vault.ts";
 import type { SecretsStatus } from "../protocol.ts";
-import { addProvider, clearTick } from "../state/secrets.ts";
-import { Button, Checkbox, Disclosure, Field, Select } from "../ui/index.ts";
+import { addProvider, createSecretSignal } from "../state/secrets.ts";
+import { Button, Checkbox, Field, Select } from "../ui/index.ts";
 
 /**
- * The form for a provider that fits no preset: the wire API, endpoint and compat toggles by hand. On its own it
- * sits in a disclosure; `embedded` (inside the "Add provider" picker) drops that, and `onSaved` tells the picker
- * to close.
+ * The form for a provider that fits no preset: the wire API, endpoint and compat toggles by hand. It lives in
+ * the "Add provider" picker, which closes (and so discards this form's state) when `onSaved` is called.
  */
-export function CustomProviderForm(props: { status: SecretsStatus; embedded?: boolean; onSaved?: () => void }) {
-  const [open, setOpen] = createSignal(false);
+export function CustomProviderForm(props: { status: SecretsStatus; onSaved: () => void }) {
   const [id, setId] = createSignal("");
   const [name, setName] = createSignal("");
   const [wire, setWire] = createSignal<CustomProviderInput["api"]>("openai-completions");
@@ -31,37 +35,12 @@ export function CustomProviderForm(props: { status: SecretsStatus; embedded?: bo
   const [respEffort, setRespEffort] = createSignal("");
   const [googleThoughts, setGoogleThoughts] = createSignal(true);
   const [googleThinkingLevel, setGoogleThinkingLevel] = createSignal("");
-  const [key, setKey] = createSignal("");
-  createEffect(on(clearTick, () => setKey(""), { defer: true }));
+  const [key, setKey] = createSecretSignal();
 
   const blocked = () => addProviderBlock(props.status);
   // The server refuses new providers while the vault is locked or can't be opened: a key stored under
   // the same ID before could not be cleared.
   const keyRowHidden = () => auth() === "none" || !formsUsable(props.status);
-
-  function reset() {
-    setId("");
-    setName("");
-    setWire("openai-completions");
-    setAuth("api-key");
-    setBaseURL("");
-    setDefaultModel("");
-    setExtraModels("");
-    setContextWindow("");
-    setMaxTokensField("max_completion_tokens");
-    setUsageInStreaming(true);
-    setNonNullContent(false);
-    setDeveloperRole(false);
-    setThinkingMode("none");
-    setEagerToolInput(false);
-    setFallbacks(false);
-    setRespStore(false);
-    setRespEncrypted(false);
-    setRespEffort("");
-    setGoogleThoughts(true);
-    setGoogleThinkingLevel("");
-    setKey("");
-  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -86,13 +65,10 @@ export function CustomProviderForm(props: { status: SecretsStatus; embedded?: bo
     });
     // A key typed before switching the authentication to "none" is not sent.
     const saved = await addProvider(payload, String(payload.id), auth() === "none" ? "" : key());
-    if (!saved) return;
-    reset();
-    setOpen(false);
-    props.onSaved?.();
+    if (saved) props.onSaved();
   }
 
-  const body = () => (
+  return (
     <form class="stack" onSubmit={submit}>
       <div class="grid2">
         <Field
@@ -101,7 +77,7 @@ export function CustomProviderForm(props: { status: SecretsStatus; embedded?: bo
           value={id()}
           onInput={setId}
           placeholder="e.g. deepseek, ollama"
-          pattern="[a-z0-9][a-z0-9._\-]{0,63}"
+          pattern={PROVIDER_ID_PATTERN}
           required
         />
         <Field
@@ -265,20 +241,5 @@ export function CustomProviderForm(props: { status: SecretsStatus; embedded?: bo
         </Button>
       </div>
     </form>
-  );
-
-  return props.embedded ? (
-    body()
-  ) : (
-    <Disclosure
-      variant="plain"
-      class="prov"
-      open={open()}
-      onOpenChange={setOpen}
-      unmountOnClose
-      summary="Add custom provider"
-    >
-      {body()}
-    </Disclosure>
   );
 }

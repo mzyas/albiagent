@@ -14,6 +14,7 @@ import {
   formatContextUsage,
   formsUsable,
   type LiveModelsState,
+  liveModelsStamp,
   modelListNote,
   modelSuggestions,
   providerBadge,
@@ -159,26 +160,38 @@ test("modelListNote says where the suggestions come from and warns when the mode
     models: ids.map((id) => ({ id })),
     error: "",
   });
-  assert.deepEqual(modelListNote(undefined, undefined), { text: "", warn: false });
-  assert.match(modelListNote(view({ configured: false }), undefined).text, /Save a key/);
+  assert.deepEqual(modelListNote(undefined, undefined), {});
+  assert.match(modelListNote(view({ configured: false }), undefined).hint ?? "", /Save a key/);
   const configured = view({ configured: true, hasKey: true });
-  assert.match(modelListNote(configured, undefined).text, /Asking the provider/);
-  assert.match(modelListNote(configured, { status: "loading", models: [], error: "" }).text, /Asking the provider/);
+  assert.match(modelListNote(configured, undefined).hint ?? "", /Asking the provider/);
+  assert.match(
+    modelListNote(configured, { status: "loading", models: [], error: "" }).hint ?? "",
+    /Asking the provider/,
+  );
 
   const failed = modelListNote(configured, { status: "failed", models: [], error: "HTTP 401" });
-  assert.equal(failed.warn, true);
-  assert.match(failed.text, /HTTP 401/);
+  assert.equal(failed.hint, undefined);
+  assert.match(failed.error ?? "", /HTTP 401/);
 
-  assert.deepEqual(modelListNote(configured, ready(["default-model", "b"])), {
-    text: "2 models from the provider.",
-    warn: false,
-  });
+  assert.deepEqual(modelListNote(configured, ready(["default-model", "b"])), { hint: "2 models from the provider." });
   // The override wins over the default when both are set.
   const warned = modelListNote(view({ configured: true, model: "gone" }), ready(["default-model"]));
-  assert.equal(warned.warn, true);
-  assert.match(warned.text, /gone is not in the provider's list/);
+  assert.equal(warned.hint, undefined);
+  assert.match(warned.error ?? "", /gone is not in the provider's list/);
   // An empty answer proves nothing about the model in use.
-  assert.equal(modelListNote(configured, ready([])).warn, false);
+  assert.equal(modelListNote(configured, ready([])).error, undefined);
+});
+
+test("a model list is only reused for the key and address it was asked with", () => {
+  assert.equal(liveModelsStamp(undefined), "");
+  assert.equal(liveModelsStamp(view({ configured: false })), "");
+  const keyed = view({ configured: true, hasKey: true, keyHint: "…abcd", baseURL: "https://a.example/v1" });
+  assert.notEqual(liveModelsStamp(keyed), "");
+  assert.equal(liveModelsStamp(keyed), liveModelsStamp({ ...keyed }));
+  assert.notEqual(liveModelsStamp(keyed), liveModelsStamp({ ...keyed, keyHint: "…wxyz" }));
+  assert.notEqual(liveModelsStamp(keyed), liveModelsStamp({ ...keyed, baseURL: "https://b.example/v1" }));
+  // A provider that needs no key is askable at once, even with nothing to tell it apart by.
+  assert.notEqual(liveModelsStamp(view({ auth: "none", configured: true, keyHint: null })), "");
 });
 
 const deepseekPreset: ProviderPreset = {

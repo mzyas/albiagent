@@ -73,25 +73,33 @@ export interface LiveModelsState {
   error: string;
 }
 
-/** One line under the model box: where the suggestions come from, and a warning when the model in use is not offered. */
+/**
+ * Changes when the key or address a provider's model list was asked with changes, and is empty while it cannot be
+ * asked yet (no key). A list remembered under another stamp is out of date.
+ */
+export function liveModelsStamp(view: ProviderSecretView | undefined): string {
+  return view?.configured ? `${view.keyHint ?? ""}|${view.baseURL ?? ""}` : "";
+}
+
+/**
+ * The line under the model box, as the `hint` and `error` props of its field: where the suggestions come from,
+ * and a warning when the list could not be had or does not offer the model in use.
+ */
 export function modelListNote(
   view: ProviderSecretView | undefined,
   live: LiveModelsState | undefined,
-): { text: string; warn: boolean } {
-  if (!view) return { text: "", warn: false };
-  if (!view.configured) return { text: "Save a key to see the provider's own model list.", warn: false };
-  if (!live || live.status === "loading") return { text: "Asking the provider for its models…", warn: false };
+): { hint?: string; error?: string } {
+  if (!view) return {};
+  if (!view.configured) return { hint: "Save a key to see the provider's own model list." };
+  if (!live || live.status === "loading") return { hint: "Asking the provider for its models…" };
   if (live.status === "failed") {
-    return {
-      text: `Could not get the provider's model list (${live.error}). These are built-in suggestions.`,
-      warn: true,
-    };
+    return { error: `Could not get the provider's model list (${live.error}). These are built-in suggestions.` };
   }
   const inUse = view.model || view.defaultModel;
   if (inUse && live.models.length > 0 && !live.models.some((m) => m.id === inUse)) {
-    return { text: `${inUse} is not in the provider's list. Pick one of the suggestions.`, warn: true };
+    return { error: `${inUse} is not in the provider's list. Pick one of the suggestions.` };
   }
-  return { text: `${live.models.length} models from the provider.`, warn: false };
+  return { hint: `${live.models.length} models from the provider.` };
 }
 
 export interface CustomProviderInput {
@@ -138,6 +146,9 @@ export function availablePresets(presets: ProviderPreset[], status: SecretsStatu
   return presets.filter((p) => !(p.id in status.providers));
 }
 
+/** What a provider ID may look like, as an HTML `pattern`. The same rule as `providerIDPattern` in the kernel's vault. */
+export const PROVIDER_ID_PATTERN = "[a-z0-9][a-z0-9._\\-]{0,63}";
+
 export interface PresetProviderInput {
   id: string;
   baseURL: string;
@@ -150,12 +161,10 @@ export interface PresetProviderInput {
  */
 export function buildPresetProviderPayload(preset: ProviderPreset, f: PresetProviderInput): PresetProviderBody {
   const body: PresetProviderBody = { preset: preset.id };
-  const id = f.id.trim();
-  if (id && id !== preset.id) body.id = id;
-  const baseURL = f.baseURL.trim();
-  if (baseURL && baseURL !== preset.baseURL) body.baseURL = baseURL;
-  const defaultModel = f.defaultModel.trim();
-  if (defaultModel && defaultModel !== preset.defaultModel) body.defaultModel = defaultModel;
+  for (const field of ["id", "baseURL", "defaultModel"] as const) {
+    const value = f[field].trim();
+    if (value && value !== preset[field]) body[field] = value;
+  }
   return body;
 }
 

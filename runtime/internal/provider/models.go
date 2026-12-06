@@ -19,8 +19,7 @@ import (
 
 // ModelInfo is one model a provider says it serves.
 type ModelInfo struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	ID string `json:"id"`
 	// ContextWindow is the input window in tokens, when the provider reports it.
 	ContextWindow int `json:"contextWindow,omitempty"`
 }
@@ -45,7 +44,7 @@ func ListModels(ctx context.Context, client *http.Client, cfg ResolvedProviderCo
 	defer cancel()
 	client = httpClientOrDefault(client)
 
-	var out []ModelInfo
+	out := []ModelInfo{}
 	seen := map[string]bool{}
 	cursor := ""
 	for range maxModelListPages {
@@ -63,7 +62,7 @@ func ListModels(ctx context.Context, client *http.Client, cfg ResolvedProviderCo
 				out = append(out, m)
 			}
 		}
-		if next == "" || next == cursor {
+		if next == "" || next == cursor || len(out) >= maxModelsListed {
 			return out, nil
 		}
 		cursor = next
@@ -149,29 +148,23 @@ func modelsEndpoint(cfg ResolvedProviderConfig, cursor string) (string, error) {
 
 // setModelsAuth authenticates the request the way the adapter for the same wire API does.
 func setModelsAuth(h http.Header, cfg ResolvedProviderConfig) {
+	if cfg.API == types.WireAPIAnthropicMessages {
+		h.Set("anthropic-version", anthropicVersionHeader)
+	}
 	if cfg.Auth == types.AuthModeNone || cfg.APIKey == "" {
-		if cfg.API == types.WireAPIAnthropicMessages {
-			h.Set("anthropic-version", anthropicVersionHeader)
-		}
 		return
 	}
-	switch cfg.API {
-	case types.WireAPIAnthropicMessages:
-		h.Set("anthropic-version", anthropicVersionHeader)
-		if cfg.Auth == types.AuthModeBearer {
-			h.Set("authorization", "Bearer "+cfg.APIKey)
-		} else {
+	if cfg.Auth != types.AuthModeBearer {
+		switch cfg.API {
+		case types.WireAPIAnthropicMessages:
 			h.Set("x-api-key", cfg.APIKey)
-		}
-	case types.WireAPIGoogleGenerativeAI:
-		if cfg.Auth == types.AuthModeBearer {
-			h.Set("authorization", "Bearer "+cfg.APIKey)
-		} else {
+			return
+		case types.WireAPIGoogleGenerativeAI:
 			h.Set("x-goog-api-key", cfg.APIKey)
+			return
 		}
-	default:
-		h.Set("authorization", "Bearer "+cfg.APIKey)
 	}
+	h.Set("authorization", "Bearer "+cfg.APIKey)
 }
 
 // flexInt reads a JSON number that some vendors send as a string.
@@ -197,7 +190,6 @@ func parseModelsPage(api types.WireAPI, body []byte) ([]ModelInfo, string, error
 		var page struct {
 			Data []struct {
 				ID             string  `json:"id"`
-				DisplayName    string  `json:"display_name"`
 				MaxInputTokens flexInt `json:"max_input_tokens"`
 			} `json:"data"`
 			HasMore bool   `json:"has_more"`
@@ -208,7 +200,7 @@ func parseModelsPage(api types.WireAPI, body []byte) ([]ModelInfo, string, error
 		}
 		out := make([]ModelInfo, 0, len(page.Data))
 		for _, m := range page.Data {
-			out = append(out, ModelInfo{ID: m.ID, Name: m.DisplayName, ContextWindow: int(m.MaxInputTokens)})
+			out = append(out, ModelInfo{ID: m.ID, ContextWindow: int(m.MaxInputTokens)})
 		}
 		if page.HasMore {
 			return out, page.LastID, nil
@@ -219,7 +211,6 @@ func parseModelsPage(api types.WireAPI, body []byte) ([]ModelInfo, string, error
 		var page struct {
 			Models []struct {
 				Name            string   `json:"name"`
-				DisplayName     string   `json:"displayName"`
 				InputTokenLimit flexInt  `json:"inputTokenLimit"`
 				Methods         []string `json:"supportedGenerationMethods"`
 			} `json:"models"`
@@ -236,7 +227,6 @@ func parseModelsPage(api types.WireAPI, body []byte) ([]ModelInfo, string, error
 			}
 			out = append(out, ModelInfo{
 				ID:            strings.TrimPrefix(m.Name, "models/"),
-				Name:          m.DisplayName,
 				ContextWindow: int(m.InputTokenLimit),
 			})
 		}
@@ -247,7 +237,6 @@ func parseModelsPage(api types.WireAPI, body []byte) ([]ModelInfo, string, error
 		var page struct {
 			Data []struct {
 				ID               string  `json:"id"`
-				Name             string  `json:"name"`
 				ContextLength    flexInt `json:"context_length"`
 				MaxContextLength flexInt `json:"max_context_length"`
 				ContextWindow    flexInt `json:"context_window"`
@@ -259,11 +248,7 @@ func parseModelsPage(api types.WireAPI, body []byte) ([]ModelInfo, string, error
 		out := make([]ModelInfo, 0, len(page.Data))
 		for _, m := range page.Data {
 			window := max(int(m.ContextLength), int(m.MaxContextLength), int(m.ContextWindow))
-			name := m.Name
-			if name == m.ID {
-				name = ""
-			}
-			out = append(out, ModelInfo{ID: m.ID, Name: name, ContextWindow: window})
+			out = append(out, ModelInfo{ID: m.ID, ContextWindow: window})
 		}
 		return out, "", nil
 	}

@@ -51,9 +51,9 @@ func openAICompat(usageInStreaming bool) ProviderCompat {
 	return c
 }
 
-// providerPresets builds the catalog afresh, so no caller can change another's copy. Built-in providers
-// (BuiltinProviderIDs) are not listed: they exist already.
-func providerPresets() []ProviderPreset {
+// ProviderPresets returns the preset catalog in display order, built afresh so no caller can change another's
+// copy. Built-in providers (BuiltinProviderIDs) are not listed: they exist already.
+func ProviderPresets() []ProviderPreset {
 	return []ProviderPreset{
 		{
 			ID:      "google",
@@ -126,14 +126,9 @@ func providerPresets() []ProviderPreset {
 	}
 }
 
-// ProviderPresets returns the preset catalog in display order. The result is a copy.
-func ProviderPresets() []ProviderPreset {
-	return providerPresets()
-}
-
 // FindProviderPreset looks a preset up by ID.
 func FindProviderPreset(id string) (ProviderPreset, bool) {
-	for _, p := range providerPresets() {
+	for _, p := range ProviderPresets() {
 		if p.ID == id {
 			return p, true
 		}
@@ -141,17 +136,17 @@ func FindProviderPreset(id string) (ProviderPreset, bool) {
 	return ProviderPreset{}, false
 }
 
-// entry is the providers.json entry the preset stands for, as the map ValidateProviderEntryMap takes.
+// entry is the providers.json entry the preset stands for, as the map ValidateProviderEntryMap takes. It only
+// marshals what it borrows from the preset, so nothing is copied first.
 func (p ProviderPreset) entry() (map[string]any, error) {
-	compat := cloneCompat(p.Compat)
 	raw, err := json.Marshal(ProviderConfigEntry{
 		Name:         p.Name,
 		API:          p.API,
 		BaseURL:      p.BaseURL,
 		DefaultModel: p.DefaultModel,
 		Auth:         p.Auth,
-		Compat:       &compat,
-		Models:       cloneModels(p.Models),
+		Compat:       &p.Compat,
+		Models:       p.Models,
 	})
 	if err != nil {
 		return nil, err
@@ -179,8 +174,8 @@ func PresetEntry(body map[string]any) (string, map[string]any, error) {
 	}
 	preset, found := FindProviderPreset(presetID)
 	if !found {
-		ids := make([]string, 0, len(providerPresets()))
-		for _, p := range providerPresets() {
+		var ids []string
+		for _, p := range ProviderPresets() {
 			ids = append(ids, p.ID)
 		}
 		return "", nil, NewError(ErrInvalid, fmt.Sprintf("Unknown provider preset %q. Available: %s.", presetID, strings.Join(ids, ", ")))
@@ -203,31 +198,29 @@ func PresetEntry(body map[string]any) (string, map[string]any, error) {
 		return strings.TrimSpace(s), nil
 	}
 
-	id := preset.ID
-	if v, err := override("id"); err != nil {
+	entry, err := preset.entry()
+	if err != nil {
 		return "", nil, err
-	} else if v != "" {
-		id = v
+	}
+	id := preset.ID
+	for _, field := range presetOverridable {
+		v, err := override(field)
+		if err != nil {
+			return "", nil, err
+		}
+		switch {
+		case v == "":
+		case field == "id":
+			id = v
+		default:
+			entry[field] = v
+		}
 	}
 	if !IsValidProviderID(id) {
 		return "", nil, NewError(ErrInvalid, fmt.Sprintf("Invalid provider id: %s. Use lowercase letters, digits, '.', '_' or '-'.", id))
 	}
 	if IsBuiltinProviderID(id) {
 		return "", nil, NewError(ErrInvalid, fmt.Sprintf("%q is a built-in provider; pick another id.", id))
-	}
-
-	entry, err := preset.entry()
-	if err != nil {
-		return "", nil, err
-	}
-	for _, field := range []string{"name", "baseURL", "defaultModel"} {
-		v, err := override(field)
-		if err != nil {
-			return "", nil, err
-		}
-		if v != "" {
-			entry[field] = v
-		}
 	}
 	return id, entry, nil
 }

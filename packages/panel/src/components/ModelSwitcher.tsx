@@ -1,5 +1,5 @@
-import { createEffect, createSignal, For, on } from "solid-js";
-import { modelListNote, modelSuggestions, providerLabel } from "../lib/vault.ts";
+import { createEffect, createMemo, createSignal, For, on } from "solid-js";
+import { liveModelsStamp, modelListNote, modelSuggestions, providerLabel } from "../lib/vault.ts";
 import { switchModel } from "../state/actions.ts";
 import { liveModels, loadLiveModels } from "../state/models.ts";
 import { vault } from "../state/secrets.ts";
@@ -19,12 +19,14 @@ export function ModelSwitcher() {
     return s?.providerOrder?.length ? s.providerOrder : chat.providers;
   };
   const selected = () => (options().includes(picked()) ? picked() : chat.provider);
-  const suggestions = () => modelSuggestions(vault()?.providers[selected()], liveModels(selected())?.models);
-  const note = () => modelListNote(vault()?.providers[selected()], liveModels(selected()));
+  const view = () => vault()?.providers[selected()];
+  const suggestions = createMemo(() => modelSuggestions(view(), liveModels(selected())?.models));
+  const note = createMemo(() => modelListNote(view(), liveModels(selected())));
+  const stamp = createMemo(() => liveModelsStamp(view()));
 
-  // Opening the popover, or picking another provider in it, asks that provider what it offers now.
+  // Opening the popover, picking another provider in it, or changing its key asks what it offers now.
   createEffect(() => {
-    if (open() && vault()?.providers[selected()]?.configured) void loadLiveModels(selected());
+    if (open()) loadLiveModels(selected(), stamp());
   });
 
   // A switch (ours or another client's) resets the form to what is now active.
@@ -73,12 +75,7 @@ export function ModelSwitcher() {
               </For>
             </Select>
           </Field>
-          <Field
-            id="sw-model"
-            label="Model"
-            hint={note().warn ? undefined : note().text}
-            error={note().warn ? note().text : undefined}
-          >
+          <Field id="sw-model" label="Model" hint={note().hint} error={note().error}>
             <TextInput
               id="sw-model"
               list="sw-models"
