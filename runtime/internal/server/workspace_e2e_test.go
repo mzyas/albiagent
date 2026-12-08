@@ -408,9 +408,9 @@ func idleAfterAssistantCount(evs []map[string]any, wantAssistants int) bool {
 }
 
 func lastEventOfType(evs []map[string]any, kind string) map[string]any {
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i]["type"] == kind {
-			return evs[i]
+	for _, ev := range slices.Backward(evs) {
+		if ev["type"] == kind {
+			return ev
 		}
 	}
 	return nil
