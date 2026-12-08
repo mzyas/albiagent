@@ -530,3 +530,255 @@ func TestToolRegistryAtomicConflictsAndDispose(t *testing.T) {
 		t.Fatalf("expected disposed session to reject Send")
 	}
 }
+
+func TestBaseSystemPromptAndConfigureWorkspaceLifecycle(t *testing.T) {
+	ctx := context.Background()
+	sp := provider.NewScriptedProvider([]provider.ScriptStep{
+		{Text: "no ws reply"},
+		{Text: "general ws reply"},
+		{Text: "coding ws reply"},
+	})
+	reg := makeTestRegistry(sp)
+
+	// Invalid WorkspaceMode combinations are rejected in NewSession.
+	if _, err := NewSession(SessionOptions{
+		Providers:     reg,
+		Provider:      "scripted",
+		Cwd:           t.TempDir(),
+		WorkspaceMode: types.WorkspaceModeNone,
+	}); err == nil {
+		t.Fatalf("expected error for WorkspaceModeNone with non-empty Cwd")
+	}
+	if _, err := NewSession(SessionOptions{
+		Providers:     reg,
+		Provider:      "scripted",
+		WorkspaceMode: types.WorkspaceModeGeneral,
+	}); err == nil {
+		t.Fatalf("expected error for WorkspaceModeGeneral without Cwd")
+	}
+
+	// Start in none mode.
+	sess, err := NewSession(SessionOptions{
+		Providers:     reg,
+		Provider:      "scripted",
+		WorkspaceMode: types.WorkspaceModeNone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.WorkspaceMode() != types.WorkspaceModeNone || sess.Cwd() != "" {
+		t.Fatalf("unexpected initial state: mode=%q cwd=%q", sess.WorkspaceMode(), sess.Cwd())
+	}
+
+	var events []LoggedEvent
+	sess.On(func(ev LoggedEvent) {
+		events = append(events, ev)
+	})
+
+	if err := sess.Send(ctx, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	req0 := sp.Requests[0]
+	if !strings.HasPrefix(req0.System, "You are Albiagent, a careful general-purpose agent") {
+		t.Fatalf("expected unified general-purpose baseSystem, got %q", req0.System)
+	}
+	if !strings.Contains(req0.System, "No workspace folder is attached") {
+		t.Fatalf("expected no-workspace guidance in none mode, got %q", req0.System)
+	}
+
+	// Attach workspace in general mode (with AGENTS.md + skills).
+	wsDir := t.TempDir()
+	skillDir := filepath.Join(wsDir, ".albiagent", "skills", "writer")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: writer\ndescription: Draft markdown.\n---\nBody"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skills := DiscoverSkills(DefaultWorkspaceSkillRoots(wsDir, ""))
+	wsPack := &CapabilityPack{
+		ID:     "workspace",
+		Prompt: "GENERAL_WORKSPACE_PROMPT",
+		Tools: []*Tool{{
+			Name:        "read_file",
+			Description: "read",
+			Risk:        RiskRead,
+			Run: func(context.Context, map[string]any, ToolContext) (types.ToolOutput, error) {
+				return types.ToolOutput{}, nil
+			},
+		}},
+	}
+	err = sess.ConfigureWorkspace(ctx, WorkspaceUpdate{
+		Cwd:           wsDir,
+		Mode:          types.WorkspaceModeGeneral,
+		Packs:         []*CapabilityPack{wsPack},
+		Instructions:  []InstructionFile{{Path: "AGENTS.md", Content: "Follow house style.", Bytes: 19}},
+		Skills:        skills,
+		ReplaceSkills: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Cwd() != wsDir || sess.WorkspaceMode() != types.WorkspaceModeGeneral {
+		t.Fatalf("unexpected general state: (%q, %q)", sess.Cwd(), sess.WorkspaceMode())
+	}
+
+	// Idempotent call succeeds without emitting a duplicate event.
+	beforeCount := len(events)
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Cwd: wsDir, Mode: types.WorkspaceModeGeneral}); err != nil {
+		t.Fatalf("expected idempotent ConfigureWorkspace to succeed, got %v", err)
+	}
+	if len(events) != beforeCount {
+		t.Fatalf("expected no event on idempotent ConfigureWorkspace")
+	}
+
+	// Changing directory on an active session is rejected.
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Cwd: t.TempDir(), Mode: types.WorkspaceModeCoding}); err == nil {
+		t.Fatalf("expected error changing workspace directory")
+	}
+
+	if err := sess.Send(ctx, "write draft"); err != nil {
+		t.Fatal(err)
+	}
+	req1 := sp.Requests[1]
+	if !strings.HasPrefix(req1.System, "You are Albiagent, a careful general-purpose agent") {
+		t.Fatalf("expected baseSystem prefix preserved in general mode, got %q", req1.System)
+	}
+	if strings.Contains(req1.System, "No workspace folder is attached") {
+		t.Fatalf("no-workspace prompt must disappear after attach: %q", req1.System)
+	}
+	if !strings.Contains(req1.System, "GENERAL_WORKSPACE_PROMPT") || !strings.Contains(req1.System, "Follow house style.") || !strings.Contains(req1.System, "writer") {
+		t.Fatalf("expected workspace prompt, AGENTS.md, and skill in system prompt, got %q", req1.System)
+	}
+
+	// Upgrade general -> coding.
+	execPack := &CapabilityPack{
+		ID:     "exec",
+		Prompt: "EXEC_CODING_PROMPT",
+		Tools: []*Tool{{
+			Name:        "run_command",
+			Description: "exec",
+			Risk:        RiskExec,
+			Run: func(context.Context, map[string]any, ToolContext) (types.ToolOutput, error) {
+				return types.ToolOutput{}, nil
+			},
+		}},
+	}
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{
+		Mode:  types.WorkspaceModeCoding,
+		Packs: []*CapabilityPack{execPack},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Send(ctx, "run tests"); err != nil {
+		t.Fatal(err)
+	}
+	req2 := sp.Requests[2]
+	if !strings.Contains(req2.System, "EXEC_CODING_PROMPT") {
+		t.Fatalf("expected coding exec prompt after upgrade, got %q", req2.System)
+	}
+
+	// Downgrade coding -> general is rejected.
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Cwd: wsDir, Mode: types.WorkspaceModeGeneral}); err == nil {
+		t.Fatalf("expected downgrade rejection")
+	}
+
+	snap := sess.Snapshot()
+	if snap.Cwd != wsDir || snap.WorkspaceMode != types.WorkspaceModeCoding || len(snap.Instructions) != 1 || len(snap.Skills) != 1 {
+		t.Fatalf("unexpected snapshot after ConfigureWorkspace: %+v", snap)
+	}
+
+	var wsChangedCount int
+	for _, ev := range events {
+		if ev.Type == EventWorkspaceChanged {
+			wsChangedCount++
+		}
+	}
+	if wsChangedCount != 2 {
+		t.Fatalf("expected 2 EventWorkspaceChanged events, got %d", wsChangedCount)
+	}
+}
+
+func TestConfigureWorkspaceRejectsWhileRunningAndRollsBackConflict(t *testing.T) {
+	ctx := context.Background()
+	gate := make(chan struct{})
+	sp := provider.NewScriptedProvider([]provider.ScriptStep{
+		{
+			DelayFn: func(ctx context.Context) error {
+				select {
+				case <-gate:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+			Text: "finished",
+		},
+	})
+	sess, err := NewSession(SessionOptions{
+		Providers:     makeTestRegistry(sp),
+		Provider:      "scripted",
+		WorkspaceMode: types.WorkspaceModeNone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.Send(ctx, "hi")
+	}()
+	// Wait until session is running.
+	deadline := time.Now().Add(2 * time.Second)
+	for sess.Status() != "running" {
+		if time.Now().After(deadline) {
+			close(gate)
+			t.Fatal("timed out waiting for running status")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	wsDir := t.TempDir()
+	err = sess.ConfigureWorkspace(ctx, WorkspaceUpdate{
+		Cwd:  wsDir,
+		Mode: types.WorkspaceModeGeneral,
+	})
+	if !errors.Is(err, ErrTurnRunning) {
+		close(gate)
+		t.Fatalf("expected ErrTurnRunning during turn, got %v", err)
+	}
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	// Rollback on pack mount conflict.
+	goodPack := &CapabilityPack{
+		ID: "good",
+		Tools: []*Tool{{
+			Name: "good_tool", Description: "g", Risk: RiskRead,
+			Run: func(context.Context, map[string]any, ToolContext) (types.ToolOutput, error) {
+				return types.ToolOutput{}, nil
+			},
+		}},
+	}
+	badPack := &CapabilityPack{
+		ID: "bad",
+		Tools: []*Tool{{
+			Name: "good_tool", Description: "conflict", Risk: RiskRead,
+			Run: func(context.Context, map[string]any, ToolContext) (types.ToolOutput, error) {
+				return types.ToolOutput{}, nil
+			},
+		}},
+	}
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{
+		Cwd:   wsDir,
+		Mode:  types.WorkspaceModeGeneral,
+		Packs: []*CapabilityPack{goodPack, badPack},
+	}); err == nil {
+		t.Fatalf("expected pack conflict error")
+	}
+	if sess.WorkspaceMode() != types.WorkspaceModeNone || sess.Cwd() != "" || sess.toolRegistry.Has("good_tool") {
+		t.Fatalf("expected full rollback on conflict, got mode=%q cwd=%q hasTool=%v", sess.WorkspaceMode(), sess.Cwd(), sess.toolRegistry.Has("good_tool"))
+	}
+}

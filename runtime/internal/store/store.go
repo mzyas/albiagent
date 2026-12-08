@@ -46,17 +46,30 @@ func (s *SessionStore) file(id, ext string) (string, error) {
 // Record creates a lazy Recording for a new session (writes nothing until the first message).
 func (s *SessionStore) Record(providerID, model, cwd string, opts RecordingOptions) *Recording {
 	now := time.Now().UnixMilli()
-	absCwd, err := filepath.Abs(cwd)
+	absCwd := ""
+	if strings.TrimSpace(cwd) != "" {
+		var err error
+		absCwd, err = filepath.Abs(cwd)
+		if err != nil {
+			absCwd = filepath.Clean(cwd)
+		}
+	}
+	wsMode, err := types.ResolveWorkspaceMode(opts.WorkspaceMode, absCwd)
 	if err != nil {
-		absCwd = filepath.Clean(cwd)
+		if absCwd == "" {
+			wsMode = types.WorkspaceModeNone
+		} else {
+			wsMode = types.WorkspaceModeCoding
+		}
 	}
 	meta := SessionMeta{
-		ID:        NewSessionID(),
-		CreatedAt: now,
-		UpdatedAt: now,
-		Cwd:       absCwd,
-		Provider:  providerID,
-		Model:     model,
+		ID:            NewSessionID(),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Cwd:           absCwd,
+		WorkspaceMode: wsMode,
+		Provider:      providerID,
+		Model:         model,
 	}
 	return newRecording(s.Dir, meta, false, 0, opts)
 }
@@ -111,6 +124,8 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 	seq := 0
 	skipped := 0
 	lastAt := header.CreatedAt
+	cwd := header.Cwd
+	wsMode := header.WorkspaceMode
 
 	addNode := func(n *types.HistoryNode) {
 		if _, exists := nodes[n.ID]; !exists {
@@ -211,6 +226,11 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 				t := *rec.TargetID
 				headID = &t
 			}
+
+		case WorkspaceRecord:
+			lastAt = rec.At
+			cwd = rec.Cwd
+			wsMode = rec.WorkspaceMode
 		}
 	}
 
@@ -286,15 +306,23 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 		}
 	}
 
+	if wsMode == "" {
+		if cwd == "" {
+			wsMode = types.WorkspaceModeNone
+		} else {
+			wsMode = types.WorkspaceModeCoding
+		}
+	}
 	meta := SessionMeta{
-		ID:           id,
-		CreatedAt:    header.CreatedAt,
-		UpdatedAt:    lastAt,
-		Cwd:          header.Cwd,
-		Title:        title,
-		Provider:     provider,
-		Model:        model,
-		MessageCount: len(activeMessages),
+		ID:            id,
+		CreatedAt:     header.CreatedAt,
+		UpdatedAt:     lastAt,
+		Cwd:           cwd,
+		WorkspaceMode: wsMode,
+		Title:         title,
+		Provider:      provider,
+		Model:         model,
+		MessageCount:  len(activeMessages),
 	}
 	return LoadedSession{
 		Meta:     meta,

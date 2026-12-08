@@ -16,8 +16,11 @@ export function Welcome() {
       <Logo size={40} />
       <h1>Albiagent</h1>
       <p>
-        Ask for a change, a review, or an explanation. Albiagent reads and edits files in the workspace it was started
-        in.
+        {chat.workspaceMode === "none"
+          ? "Ask anything, brainstorm, or attach a workspace folder when you want Albiagent to read and save files."
+          : chat.workspaceMode === "general"
+            ? "Ask for drafts, analysis, or files. Albiagent can read and write files in the attached workspace."
+            : "Ask for a change, a review, or an explanation. Albiagent reads and edits files in the workspace it was started in."}
       </p>
       <Show when={chat.ready && needsSetup().needed}>
         <div class="callout">

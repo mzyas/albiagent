@@ -8,6 +8,7 @@ import { Sidebar } from "./components/Sidebar.tsx";
 import { SidePane } from "./components/SidePane.tsx";
 import { TaskTray } from "./components/TaskTray.tsx";
 import { TopBar } from "./components/TopBar.tsx";
+import { WorkspaceDialog } from "./components/WorkspaceDialog.tsx";
 import { waitingCount } from "./lib/sessions.ts";
 import { sessions } from "./state/sessions.ts";
 import {
@@ -20,8 +21,10 @@ import {
   setNewSessionOpen,
   setPaneWidth,
   setSidebarWidth,
+  setWorkspaceDialogOpen,
   sidebarOpen,
   sidebarWidth,
+  workspaceDialogOpen,
 } from "./state/ui.ts";
 import { SplitPane } from "./ui/index.ts";
 
@@ -54,6 +57,7 @@ export function App() {
       </SplitPane>
       <KeysDialog open={keysOpen()} onClose={() => setKeysOpen(false)} />
       <NewSessionDialog open={newSessionOpen()} onClose={() => setNewSessionOpen(false)} />
+      <WorkspaceDialog open={workspaceDialogOpen()} onClose={() => setWorkspaceDialogOpen(false)} />
     </div>
   );
 }

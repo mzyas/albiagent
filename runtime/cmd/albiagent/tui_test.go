@@ -158,3 +158,101 @@ func TestTuiCommandEndToEndAndContinue(t *testing.T) {
 		t.Fatal("RunTuiCommand #2 timed out on /exit")
 	}
 }
+
+func waitTuiOutputContains(t *testing.T, term *tui.MemoryTerminalIO, needle string) string {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		out := term.Output()
+		if strings.Contains(out, needle) {
+			return out
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	out := term.Output()
+	t.Fatalf("timed out waiting for TUI output %q; got:\n%s", needle, out)
+	return out
+}
+
+func TestTuiWorkspaceAttachAndUpgrade(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "config")
+	workDir := filepath.Join(root, "work")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	_ = os.MkdirAll(workDir, 0o755)
+	_ = os.WriteFile(filepath.Join(workDir, "AGENTS.md"), []byte("TUI test instructions.\n"), 0o644)
+
+	providersJSON := fmt.Sprintf(`{"providers":{"mock":{"name":"Mock","api":"openai-completions","baseURL":%q,"auth":"none","defaultModel":"m1"}}}`, srv.URL+"/v1")
+	_ = os.WriteFile(filepath.Join(cfgDir, "providers.json"), []byte(providersJSON), 0o600)
+
+	args, err := parseRootArgs([]string{"--tui", "--no-workspace", "--provider", "mock", "--config-dir", cfgDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := tui.NewMemoryTerminalIO(tui.MemoryTerminalOptions{Columns: 110, Rows: 28})
+	var readyMu sync.Mutex
+	var ctrl tui.TuiController
+	var errBuf bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- RunTuiCommand(context.Background(), args, TuiIO{
+			Stderr:           &errBuf,
+			WorkingDir:       root,
+			ConfigDir:        cfgDir,
+			Terminal:         term,
+			DisableProtector: true,
+			OnReady: func(c tui.TuiController) {
+				readyMu.Lock()
+				ctrl = c
+				readyMu.Unlock()
+			},
+		})
+	}()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		readyMu.Lock()
+		ready := ctrl != nil
+		readyMu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ctrl == nil {
+		t.Fatalf("TUI failed to start (stderr=%s)", errBuf.String())
+	}
+
+	waitTuiOutputContains(t, term, "no workspace")
+
+	term.EmitData("/context\r")
+	waitTuiOutputContains(t, term, "Workspace: none")
+
+	term.EmitData(fmt.Sprintf("/workspace general %q\r", workDir))
+	waitTuiOutputContains(t, term, "Attached workspace:")
+	term.EmitData("/context\r")
+	waitTuiOutputContains(t, term, "general · ")
+
+	term.EmitData("/workspace coding\r")
+	waitTuiOutputContains(t, term, "Upgraded workspace to coding mode:")
+	term.EmitData("/context\r")
+	waitTuiOutputContains(t, term, "coding · ")
+
+	term.EmitData("/exit\r")
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("RunTuiCommand exited with %d (stderr=%s)", code, errBuf.String())
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("RunTuiCommand timed out on /exit")
+	}
+}

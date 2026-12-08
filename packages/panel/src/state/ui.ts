@@ -85,6 +85,7 @@ export function setSidebarOpen(value: boolean): void {
 }
 
 export const [newSessionOpen, setNewSessionOpen] = createSignal(false);
+export const [workspaceDialogOpen, setWorkspaceDialogOpen] = createSignal(false);
 
 // ---- model switcher (opened by `/model`) -------------------------------------------------------
 

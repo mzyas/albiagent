@@ -5,7 +5,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { api, setApiSession } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import { chooseActive } from "../lib/sessions.ts";
-import type { CreateSessionBody, SessionSummary, SessionsResponse } from "../protocol.ts";
+import type { CreateSessionBody, SessionSummary, SessionsResponse, UpdateWorkspaceBody } from "../protocol.ts";
 
 const PREF = "albiagent.session";
 
@@ -47,11 +47,16 @@ let listRequests = 0;
 let autoStarting = false;
 
 /** Starts a session because there is none to show. Several list updates in a row start only one. */
-async function autoStart(cwd: string): Promise<void> {
+async function autoStart(res: SessionsResponse): Promise<void> {
   if (autoStarting) return;
   autoStarting = true;
   try {
-    await create({ cwd });
+    const mode = res.defaultWorkspaceMode ?? (res.cwd ? "coding" : "none");
+    if (mode === "none" || !res.cwd) {
+      await create({ workspaceMode: "none" });
+    } else {
+      await create({ cwd: res.cwd, workspaceMode: mode });
+    }
   } finally {
     autoStarting = false;
   }
@@ -79,13 +84,13 @@ export async function loadSessions(): Promise<void> {
     const row = fresh.sessions.find((s) => s.id === chosen);
     if (row && !row.live && !(await open(chosen))) {
       // It can't be opened (its workspace may be gone): don't leave the page empty.
-      if (fresh.canCreate) await autoStart(fresh.cwd);
+      if (fresh.canCreate) await autoStart(fresh);
       return;
     }
     activate(chosen);
     return;
   }
-  if (fresh.canCreate) await autoStart(fresh.cwd);
+  if (fresh.canCreate) await autoStart(fresh);
 }
 
 /** Brings a saved session into the server's memory. Returns false, with the reason shown, if it can't. */
@@ -125,6 +130,18 @@ export async function selectSession(id: string): Promise<void> {
 export function startSession(body: CreateSessionBody): Promise<string | null> {
   setSessionError("");
   return create(body);
+}
+
+/** Attaches a workspace or upgrades workspace mode on `id`. Resolves to the error message if rejected. */
+export async function updateWorkspace(id: string, body: UpdateWorkspaceBody): Promise<string | null> {
+  setSessionError("");
+  try {
+    await api(`/sessions/${encodeURIComponent(id)}/workspace`, body);
+    void loadSessions();
+    return null;
+  } catch (err) {
+    return errorMessage(err);
+  }
 }
 
 export async function removeSession(id: string): Promise<void> {

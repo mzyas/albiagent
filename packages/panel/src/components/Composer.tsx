@@ -62,7 +62,7 @@ export function Composer() {
     on(
       () => {
         const t = trigger();
-        return t?.kind === "mention" ? t.query : null;
+        return t?.kind === "mention" && chat.cwd ? t.query : null;
       },
       (query) => {
         if (query === null) {

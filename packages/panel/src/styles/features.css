@@ -603,12 +603,36 @@
   /* ---- workspace chip ---- */
 
   .workspace-chip {
-    max-width: 200px;
+    max-width: 220px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font: 12.5px var(--al-font-mono);
     color: var(--al-fg-muted);
+  }
+  .workspace-chip-btn {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 12.5px var(--al-font-mono);
+  }
+  .mode-field {
+    display: grid;
+    gap: var(--al-space-1);
+  }
+  .field-label {
+    font-size: var(--al-text-base);
+    font-weight: 600;
+  }
+  .mode-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--al-space-1);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-inline-size: 0;
   }
 
   /* ---- side pane ---- */
@@ -765,6 +789,28 @@
     border-radius: var(--al-radius-md);
     font: var(--al-text-sm) / var(--al-leading-normal) var(--al-font-mono);
     white-space: pre;
+  }
+  .file-preview-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--al-space-2);
+  }
+  .file-preview-md {
+    padding: var(--al-space-2) 10px;
+    background: var(--al-bg-surface);
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-md);
+    overflow: auto;
+    max-height: calc(100vh - 220px);
+  }
+  .html-preview-frame {
+    width: 100%;
+    height: min(65vh, 560px);
+    min-height: 260px;
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-md);
+    background: #ffffff;
   }
 
   .context section {
@@ -984,7 +1030,8 @@
     }
     .chip-model,
     .brand span,
-    .workspace-chip {
+    .workspace-chip,
+    .workspace-chip-btn {
       display: none;
     }
     .topbar {

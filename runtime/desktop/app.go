@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +17,7 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/provider"
 	"github.com/mzyas/albiagent/runtime/internal/server"
 	"github.com/mzyas/albiagent/runtime/internal/store"
-	"github.com/mzyas/albiagent/runtime/internal/tools"
+	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -144,11 +143,7 @@ func (a *App) startKernel(ctx context.Context) error {
 	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
 	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
 
-	cwd, providerID := resolveInitialWorkspace(ss, cfg)
-	if cwd == "" {
-		vstore.Lock()
-		return errors.New("could not determine a valid workspace directory")
-	}
+	cwd, wsMode, providerID := resolveInitialWorkspace(ss, cfg)
 
 	vaultSecrets, err := vault.NewSecretResolver(vstore)
 	if err != nil {
@@ -159,17 +154,17 @@ func (a *App) startKernel(ctx context.Context) error {
 	var reportedSaveErr atomic.Bool
 	saveEnabled := true
 	manager := server.NewSessionManager(server.ManagerOptions{
-		Registry:      reg,
-		Tools:         tools.BuiltinTools(),
-		AutoApprove:   []core.Risk{core.RiskRead},
-		Store:         ss,
-		Save:          &saveEnabled,
-		Provider:      providerID,
-		Cwd:           cwd,
-		Artifacts:     store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
-		SkillsDir:     fsutil.DefaultSkillsDir(configDir),
-		McpConfigFile: fsutil.DefaultMcpConfigFile(configDir),
-		Secrets:       vaultSecrets,
+		Registry:             reg,
+		AutoApprove:          []core.Risk{core.RiskRead},
+		Store:                ss,
+		Save:                 &saveEnabled,
+		Provider:             providerID,
+		Cwd:                  cwd,
+		DefaultWorkspaceMode: types.WorkspaceModeNone,
+		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
+		SkillsDir:            fsutil.DefaultSkillsDir(configDir),
+		McpConfigFile:        fsutil.DefaultMcpConfigFile(configDir),
+		Secrets:              vaultSecrets,
 		OnPackError: func(id string, perr error) {
 			log.Printf("albiagent desktop: could not load %s: %v", id, perr)
 		},
@@ -181,8 +176,9 @@ func (a *App) startKernel(ctx context.Context) error {
 	})
 
 	if _, err := manager.Create(ctx, server.CreateSessionOptions{
-		Cwd:      cwd,
-		Provider: providerID,
+		Cwd:           cwd,
+		WorkspaceMode: wsMode,
+		Provider:      providerID,
 	}); err != nil {
 		disposeKernel(nil, manager, nil, nil, vstore)
 		return err
@@ -341,7 +337,7 @@ func (a *App) OpenExternal(rawURL string) error {
 	return nil
 }
 
-func resolveInitialWorkspace(ss *store.SessionStore, cfg *vault.ProviderConfigStore) (string, string) {
+func resolveInitialWorkspace(ss *store.SessionStore, cfg *vault.ProviderConfigStore) (string, types.WorkspaceMode, string) {
 	providerID := defaultProviderID
 	if !cfg.Has(providerID) {
 		if ids := cfg.IDs(); len(ids) > 0 {
@@ -351,28 +347,26 @@ func resolveInitialWorkspace(ss *store.SessionStore, cfg *vault.ProviderConfigSt
 
 	if metas, err := ss.List(store.ListFilter{}); err == nil {
 		for _, meta := range metas {
+			if meta.WorkspaceMode == types.WorkspaceModeNone || meta.Cwd == "" {
+				if meta.Provider != "" && cfg.Has(meta.Provider) {
+					providerID = meta.Provider
+				}
+				return "", types.WorkspaceModeNone, providerID
+			}
 			if valid, err := server.CheckWorkspace(meta.Cwd); err == nil {
 				if meta.Provider != "" && cfg.Has(meta.Provider) {
 					providerID = meta.Provider
 				}
-				return valid, providerID
+				mode := meta.WorkspaceMode
+				if mode == "" {
+					mode = types.WorkspaceModeCoding
+				}
+				return valid, mode, providerID
 			}
 		}
 	}
 
-	if home, err := os.UserHomeDir(); err == nil {
-		if valid, err := server.CheckWorkspace(home); err == nil {
-			return valid, providerID
-		}
-	}
-	if wd, err := os.Getwd(); err == nil {
-		if abs, err := filepath.Abs(wd); err == nil {
-			if valid, err := server.CheckWorkspace(abs); err == nil {
-				return valid, providerID
-			}
-		}
-	}
-	return "", providerID
+	return "", types.WorkspaceModeNone, providerID
 }
 
 // wailsAllowedOrigins are the origins Wails gives the page: http://wails.localhost on Windows and

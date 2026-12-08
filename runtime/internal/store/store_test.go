@@ -307,3 +307,77 @@ func TestFileArtifactStorePaginationAndPutReader(t *testing.T) {
 		t.Fatalf("expected deleted artifact gone, f=%v err=%v", f, err)
 	}
 }
+
+func TestWorkspaceModePersistenceAndEmptyCwd(t *testing.T) {
+	if !SameDir("", "") || SameDir("", t.TempDir()) || SameDir(t.TempDir(), "") {
+		t.Fatalf("SameDir empty path invariant violated")
+	}
+
+	root := t.TempDir()
+	sessDir := filepath.Join(root, "sessions")
+	ws := filepath.Join(root, "ws")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ss := NewSessionStore(sessDir)
+
+	// 1. Lazy empty-cwd session upgraded before first write stays clean until first message
+	rLazy := ss.Record("anthropic", "claude-opus-5-5", "", RecordingOptions{WorkspaceMode: types.WorkspaceModeNone})
+	rLazy.UpdateWorkspace(ws, types.WorkspaceModeGeneral)
+	rLazy.Flush()
+	if _, err := os.Stat(filepath.Join(sessDir, rLazy.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("expected no file before first message")
+	}
+	rLazy.RecordEvent(types.HistoryEvent{
+		Type: types.HistoryEventMessage,
+		Node: &types.HistoryNode{
+			ID:      "u0",
+			At:      100,
+			Message: types.Message{ID: "u0", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}},
+		},
+	})
+	rLazy.Stop()
+	loadedLazy, err := ss.Load(rLazy.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loadedLazy.Meta.Cwd != ws || loadedLazy.Meta.WorkspaceMode != types.WorkspaceModeGeneral {
+		t.Fatalf("unexpected lazy updated meta: %+v", loadedLazy.Meta)
+	}
+
+	// 2. Empty-cwd session written first, then attached (general) and upgraded (coding)
+	r := ss.Record("anthropic", "claude-opus-5-5", "", RecordingOptions{WorkspaceMode: types.WorkspaceModeNone})
+	r.RecordEvent(types.HistoryEvent{
+		Type: types.HistoryEventMessage,
+		Node: &types.HistoryNode{
+			ID:      "u1",
+			At:      200,
+			Message: types.Message{ID: "u1", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "start without workspace"}}},
+		},
+	})
+	r.Flush()
+	loadedEmpty, err := ss.Load(r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loadedEmpty.Meta.Cwd != "" || loadedEmpty.Meta.WorkspaceMode != types.WorkspaceModeNone {
+		t.Fatalf("expected empty none meta, got %+v", loadedEmpty.Meta)
+	}
+
+	r.UpdateWorkspace(ws, types.WorkspaceModeGeneral)
+	r.Flush()
+	r.UpdateWorkspace(ws, types.WorkspaceModeCoding)
+	r.Stop()
+
+	// Delete <id>.json cache to force full JSONL replay.
+	if err := os.Remove(filepath.Join(sessDir, r.ID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := ss.Load(r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.Meta.Cwd != ws || replayed.Meta.WorkspaceMode != types.WorkspaceModeCoding {
+		t.Fatalf("expected JSONL replay to preserve (%q, coding), got %+v", ws, replayed.Meta)
+	}
+}

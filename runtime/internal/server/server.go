@@ -50,11 +50,12 @@ var sessionHTTPStatus = map[ManagerErrorCode]int{
 
 // PanelServerOptions configures StartPanelServer and StartSingleSessionServer.
 type PanelServerOptions struct {
-	Port           int                  // 0 picks an ephemeral free loopback port
-	PublicDir      string               // optional directory overriding panel_dist/monorepo index.html
-	PanelHTML      []byte               // optional in-memory HTML override (for tests/embedding)
-	Secrets        *vault.SecretManager // optional Vault SecretManager backing /secrets and /providers
-	AllowedOrigins []string             // optional exact Origin allowlist for desktop WebView hosts (e.g. Wails)
+	Port              int                        // 0 picks an ephemeral free loopback port
+	PublicDir         string                     // optional directory overriding panel_dist/monorepo index.html
+	PanelHTML         []byte                     // optional in-memory HTML override (for tests/embedding)
+	Secrets           *vault.SecretManager       // optional Vault SecretManager backing /secrets and /providers
+	AllowedOrigins    []string                   // optional exact Origin allowlist for desktop WebView hosts (e.g. Wails)
+	OpenFileInBrowser func(absPath string) error // optional launcher hook for POST /workspace/open
 }
 
 // PanelServer is a running loopback HTTP/SSE server bridging GUI/panel clients to SessionManager.
@@ -287,6 +288,9 @@ func (s *PanelServer) closeAllStreams() {
 
 func (s *PanelServer) workspaceOf(ms *ManagedSession) *Workspace {
 	cwd := ms.Session.Cwd()
+	if cwd == "" {
+		return nil
+	}
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
 	if ws, ok := s.workspaces[cwd]; ok {
@@ -419,14 +423,20 @@ func (s *PanelServer) serveHTTP(w http.ResponseWriter, r *http.Request, allowedH
 		return
 	}
 
-	if r.Method == http.MethodGet && strings.HasPrefix(escapedPath, "/workspace/") {
-		ms := s.targetSession(q.Get("session"))
-		if ms == nil {
-			noSuchSession(w)
+	if strings.HasPrefix(escapedPath, "/workspace/") {
+		if r.Method == http.MethodGet {
+			ms := s.targetSession(q.Get("session"))
+			if ms == nil {
+				noSuchSession(w)
+				return
+			}
+			s.handleWorkspace(w, r, escapedPath, s.workspaceOf(ms))
 			return
 		}
-		s.handleWorkspace(w, r, escapedPath, s.workspaceOf(ms))
-		return
+		if r.Method == http.MethodPost && escapedPath == "/workspace/open" {
+			s.handleWorkspaceOpen(w, r, q.Get("session"))
+			return
+		}
 	}
 
 	if r.Method == http.MethodPost && escapedPath == "/command" {
@@ -575,6 +585,20 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 			replyErr(err)
 			return
 		}
+		rawMode, err := optionalString(body, "workspaceMode")
+		if err != nil {
+			replyErr(err)
+			return
+		}
+		var wsMode types.WorkspaceMode
+		if rawMode != "" {
+			parsed, ok := types.ParseWorkspaceMode(rawMode)
+			if !ok {
+				replyErr(&ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode (expected none, general, or coding)."})
+				return
+			}
+			wsMode = parsed
+		}
 		prov, err := optionalString(body, "provider")
 		if err != nil {
 			replyErr(err)
@@ -586,9 +610,10 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 			return
 		}
 		ms, err := s.manager.Create(r.Context(), CreateSessionOptions{
-			Cwd:      cwd,
-			Provider: prov,
-			Model:    model,
+			Cwd:           cwd,
+			WorkspaceMode: wsMode,
+			Provider:      prov,
+			Model:         model,
 		})
 		if err != nil {
 			replyErr(err)
@@ -612,6 +637,35 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 		ms, oerr := s.manager.Open(r.Context(), id, OpenOverrides{})
 		if oerr != nil {
 			replyErr(oerr)
+			return
+		}
+		replyJSON(w, http.StatusOK, map[string]any{"session": s.manager.Summarize(ms)})
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "workspace" && r.Method == http.MethodPost {
+		body, berr := readJSONObject(r.Body)
+		if berr != nil {
+			replyJSON(w, http.StatusBadRequest, map[string]any{"error": berr.Error(), "code": ManagerErrInvalid})
+			return
+		}
+		cwd, cerr := optionalString(body, "cwd")
+		if cerr != nil {
+			replyErr(cerr)
+			return
+		}
+		rawMode, merr := optionalString(body, "workspaceMode")
+		if merr != nil {
+			replyErr(merr)
+			return
+		}
+		if rawMode == "" {
+			replyErr(&ManagerError{Code: ManagerErrInvalid, Message: "workspaceMode is required."})
+			return
+		}
+		ms, uerr := s.manager.UpdateWorkspace(r.Context(), id, cwd, types.WorkspaceMode(rawMode))
+		if uerr != nil {
+			replyErr(uerr)
 			return
 		}
 		replyJSON(w, http.StatusOK, map[string]any{"session": s.manager.Summarize(ms)})
@@ -876,6 +930,19 @@ func parseServiceSecretUpdateBody(body map[string]any) (vault.ServiceSecretUpdat
 }
 
 func (s *PanelServer) handleWorkspace(w http.ResponseWriter, r *http.Request, escapedPath string, ws *Workspace) {
+	if ws == nil {
+		switch escapedPath {
+		case "/workspace/changes":
+			replyJSON(w, http.StatusOK, Changes{Git: false, Reason: "no-workspace", Files: []ChangedFile{}})
+		case "/workspace/files":
+			replyJSON(w, http.StatusOK, FileList{Files: []string{}, Total: 0})
+		case "/workspace/diff", "/workspace/file":
+			replyJSON(w, http.StatusBadRequest, map[string]any{"error": "This session has no workspace.", "code": WorkspaceErrInvalid})
+		default:
+			replyJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		}
+		return
+	}
 	q := r.URL.Query()
 	var (
 		res any

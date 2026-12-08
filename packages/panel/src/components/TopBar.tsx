@@ -1,9 +1,16 @@
-import { Show } from "solid-js";
+import { Match, Show, Switch } from "solid-js";
 import { attention } from "../lib/vault.ts";
 import { folderName } from "../lib/workspace.ts";
 import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
-import { paneOpen, setKeysOpen, setPaneOpen, setSidebarOpen, sidebarOpen } from "../state/ui.ts";
+import {
+  paneOpen,
+  setKeysOpen,
+  setPaneOpen,
+  setSidebarOpen,
+  setWorkspaceDialogOpen,
+  sidebarOpen,
+} from "../state/ui.ts";
 import { changes, dataOf } from "../state/workspace.ts";
 import { Badge, Button } from "../ui/index.ts";
 import { Logo } from "./Logo.tsx";
@@ -44,10 +51,38 @@ export function TopBar() {
       <Badge variant="pill" tone={statusTone()} data-state={state()} role="status">
         {state()}
       </Badge>
-      <Show when={chat.cwd}>
-        <span class="workspace-chip" title={chat.cwd}>
-          {folderName(chat.cwd)}
-        </span>
+      <Show when={chat.ready}>
+        <Switch>
+          <Match when={chat.workspaceMode === "none"}>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="workspace-chip-btn"
+              disabled={chat.status === "running"}
+              title="Attach a workspace folder to read or save files"
+              onClick={() => setWorkspaceDialogOpen(true)}
+            >
+              + Add workspace
+            </Button>
+          </Match>
+          <Match when={chat.workspaceMode === "general" && chat.cwd}>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="workspace-chip-btn"
+              disabled={chat.status === "running"}
+              title={`${chat.cwd} (General mode — click to enable Coding mode)`}
+              onClick={() => setWorkspaceDialogOpen(true)}
+            >
+              {folderName(chat.cwd)} · General
+            </Button>
+          </Match>
+          <Match when={chat.cwd}>
+            <span class="workspace-chip" title={`${chat.cwd} (Coding mode)`}>
+              {folderName(chat.cwd)} · Coding
+            </span>
+          </Match>
+        </Switch>
       </Show>
       <span class="spacer" />
       <ModelSwitcher />

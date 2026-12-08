@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
 	"github.com/mzyas/albiagent/runtime/internal/server"
+	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
@@ -457,9 +459,13 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, savePreviousDraft
 	a.state = NewChatState()
 	ApplySnapshot(a.state, snap)
 
-	cwdLabel := snap.Cwd
-	if cwdLabel == "" {
-		cwdLabel = "no workspace"
+	cwdLabel := "no workspace"
+	if snap.Cwd != "" {
+		mode := snap.WorkspaceMode
+		if mode == "" {
+			mode = types.WorkspaceModeCoding
+		}
+		cwdLabel = fmt.Sprintf("%s · %s", mode, snap.Cwd)
 	}
 	width := max(10, a.terminal.Columns())
 	a.pendingScroll = append(a.pendingScroll,
@@ -900,13 +906,58 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			return
 		}
 		cwd := sess.Cwd()
+		wsMode := sess.WorkspaceMode()
 		provID := sess.ProviderID()
 		go func() {
 			created, err := a.opts.Manager.Create(a.appCtx, server.CreateSessionOptions{
-				Cwd:      cwd,
-				Provider: provID,
+				Cwd:           cwd,
+				WorkspaceMode: wsMode,
+				Provider:      provID,
 			})
 			a.q.push(uiMsg{kind: msgSessionCreated, created: created, err: err})
+		}()
+	case "workspace":
+		raw := strings.TrimSpace(cmd.RawArgs)
+		if raw == "" {
+			wsLabel := "none"
+			if a.state.Cwd != "" {
+				wsLabel = fmt.Sprintf("%s · %s", a.state.WorkspaceMode, a.state.Cwd)
+			}
+			AddLocalMessage(a.state, ItemNotice, fmt.Sprintf("Workspace: %s\nUsage: /workspace [general|coding] [dir]", wsLabel))
+			return
+		}
+		if a.state.Status == "running" {
+			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /workspace.")
+			return
+		}
+		modeStr := cmd.Args[0]
+		mode, ok := types.ParseWorkspaceMode(modeStr)
+		if !ok || mode == types.WorkspaceModeNone {
+			AddLocalMessage(a.state, ItemError, "Usage: /workspace [general|coding] [dir]")
+			return
+		}
+		restDir := strings.TrimSpace(raw[len(modeStr):])
+		if len(restDir) >= 2 && ((restDir[0] == '"' && restDir[len(restDir)-1] == '"') || (restDir[0] == '\'' && restDir[len(restDir)-1] == '\'')) {
+			restDir = restDir[1 : len(restDir)-1]
+		}
+		if restDir == "" && a.state.Cwd == "" {
+			AddLocalMessage(a.state, ItemError, fmt.Sprintf("Specify a directory path: /workspace %s <dir>", mode))
+			return
+		}
+		targetDir := ""
+		if restDir != "" {
+			abs, err := filepath.Abs(restDir)
+			if err != nil {
+				AddLocalMessage(a.state, ItemError, "Invalid workspace directory path.")
+				return
+			}
+			targetDir = abs
+		}
+		activeID := a.active.ID
+		go func() {
+			if _, err := a.opts.Manager.UpdateWorkspace(a.appCtx, activeID, targetDir, mode); err != nil {
+				a.PushNotice(err.Error())
+			}
 		}()
 	}
 }
@@ -978,6 +1029,7 @@ func (a *TuiApp) flushRender() {
 		Provider:         a.state.Provider,
 		Model:            a.state.Model,
 		Cwd:              a.state.Cwd,
+		WorkspaceMode:    a.state.WorkspaceMode,
 		Status:           a.state.Status,
 		ContextTokens:    a.state.Context,
 		ContextWindow:    cw,

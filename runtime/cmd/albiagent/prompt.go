@@ -26,22 +26,24 @@ import (
 const defaultProviderID = "anthropic"
 
 type rootCLIArgs struct {
-	provider     string
-	model        string
-	cwd          string
-	configDir    string
-	tui          bool
-	web          bool
-	port         *string
-	noPanel      bool
-	yolo         bool
-	prompt       *string
-	continueLast bool
-	resume       *string
-	noSave       bool
-	help         bool
-	version      bool
-	positionals  []string
+	provider      string
+	model         string
+	cwd           string
+	workspaceMode string
+	noWorkspace   bool
+	configDir     string
+	tui           bool
+	web           bool
+	port          *string
+	noPanel       bool
+	yolo          bool
+	prompt        *string
+	continueLast  bool
+	resume        *string
+	noSave        bool
+	help          bool
+	version       bool
+	positionals   []string
 }
 
 func parseRootArgs(argv []string) (rootCLIArgs, error) {
@@ -74,6 +76,16 @@ func parseRootArgs(argv []string) (rootCLIArgs, error) {
 			out.continueLast = true
 		case arg == "--no-save":
 			out.noSave = true
+		case arg == "--no-workspace":
+			out.noWorkspace = true
+		case arg == "--workspace-mode":
+			if i+1 >= len(argv) {
+				return rootCLIArgs{}, fmt.Errorf("option `--workspace-mode <mode>` argument missing")
+			}
+			i++
+			out.workspaceMode = argv[i]
+		case strings.HasPrefix(arg, "--workspace-mode="):
+			out.workspaceMode = strings.TrimPrefix(arg, "--workspace-mode=")
 		case arg == "-p" || arg == "--provider":
 			if i+1 >= len(argv) {
 				return rootCLIArgs{}, fmt.Errorf("option `%s <id>` argument missing", arg)
@@ -200,6 +212,27 @@ func checkWorkspace(dir string) (string, error) {
 	return abs, nil
 }
 
+func resolveCLIWorkspaceMode(args rootCLIArgs) (types.WorkspaceMode, error) {
+	var parsed types.WorkspaceMode
+	if strings.TrimSpace(args.workspaceMode) != "" {
+		m, ok := types.ParseWorkspaceMode(args.workspaceMode)
+		if !ok {
+			return "", fmt.Errorf("invalid `--workspace-mode` %q (expected none, general, or coding)", args.workspaceMode)
+		}
+		parsed = m
+	}
+	if args.noWorkspace {
+		if parsed != "" && parsed != types.WorkspaceModeNone {
+			return "", fmt.Errorf("--no-workspace cannot be used together with --workspace-mode=%s", parsed)
+		}
+		parsed = types.WorkspaceModeNone
+	}
+	if parsed == types.WorkspaceModeNone && strings.TrimSpace(args.cwd) != "" {
+		return "", fmt.Errorf("--cwd cannot be used together with --no-workspace or --workspace-mode=none")
+	}
+	return parsed, nil
+}
+
 // RunPromptCommand executes headless `--prompt` mode end-to-end and returns an exit code.
 func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	fail := func(msg string, code int) int {
@@ -210,13 +243,21 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		_, _ = fmt.Fprintf(pio.Stderr, "albiagent: %s\n", msg)
 	}
 
-	rawCwd := args.cwd
-	if rawCwd == "" {
-		rawCwd = pio.WorkingDir
-	}
-	cwd, err := checkWorkspace(rawCwd)
+	explicitMode, err := resolveCLIWorkspaceMode(args)
 	if err != nil {
-		return fail(err.Error(), 1)
+		return fail(err.Error(), 2)
+	}
+
+	cwd := ""
+	if explicitMode != types.WorkspaceModeNone {
+		rawCwd := args.cwd
+		if rawCwd == "" {
+			rawCwd = pio.WorkingDir
+		}
+		cwd, err = checkWorkspace(rawCwd)
+		if err != nil {
+			return fail(err.Error(), 1)
+		}
 	}
 
 	configDir := args.configDir
@@ -255,8 +296,25 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		if resumed.Skipped > 0 {
 			note(fmt.Sprintf("%d unreadable line(s) in the saved session were skipped", resumed.Skipped))
 		}
-		if !store.SameDir(resumed.Meta.Cwd, cwd) {
-			note(fmt.Sprintf("that session ran in %s; tools now work in %s (change it with --cwd)", resumed.Meta.Cwd, cwd))
+		if explicitMode == "" && args.cwd == "" && resumed.Meta.WorkspaceMode == types.WorkspaceModeNone {
+			cwd = ""
+		} else if !store.SameDir(resumed.Meta.Cwd, cwd) {
+			if resumed.Meta.Cwd == "" {
+				note(fmt.Sprintf("that session had no workspace; tools now work in %s", cwd))
+			} else {
+				note(fmt.Sprintf("that session ran in %s; tools now work in %s (change it with --cwd)", resumed.Meta.Cwd, cwd))
+			}
+		}
+	}
+
+	wsMode := explicitMode
+	if wsMode == "" {
+		if resumed != nil && resumed.Meta.WorkspaceMode != "" {
+			wsMode = resumed.Meta.WorkspaceMode
+		} else if cwd == "" {
+			wsMode = types.WorkspaceModeNone
+		} else {
+			wsMode = types.WorkspaceModeCoding
 		}
 	}
 
@@ -313,11 +371,19 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 
 	artifacts := store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir))
 	activeTools := pio.Tools
-	if activeTools == nil {
-		activeTools = tools.CreateCodingTools(tools.CodingOptions{Cwd: cwd})
-	}
 
 	var packs []*core.CapabilityPack
+	if activeTools == nil {
+		switch wsMode {
+		case types.WorkspaceModeGeneral:
+			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Cwd: cwd}))
+		case types.WorkspaceModeCoding:
+			packs = append(packs,
+				tools.CreateWorkspacePack(tools.CodingOptions{Cwd: cwd}),
+				tools.CreateExecPack(tools.CodingOptions{Cwd: cwd}),
+			)
+		}
+	}
 	if !hasToolNamed(activeTools, "read_artifact") {
 		packs = append(packs, core.CreateArtifactPack(artifacts))
 	}
@@ -325,12 +391,24 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		packs = append(packs, core.CreateSubagentPack())
 	}
 
-	instructions := core.LoadInstructions(cwd)
+	var instructions []core.InstructionFile
+	if cwd != "" {
+		instructions = core.LoadInstructions(cwd)
+	}
 	skillsDir := pio.SkillsDir
 	if skillsDir == "" {
 		skillsDir = fsutil.DefaultSkillsDir(configDir)
 	}
-	skills := core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(cwd, skillsDir))
+	var skills []core.SkillEntry
+	if cwd != "" {
+		skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(cwd, skillsDir))
+	} else if strings.TrimSpace(skillsDir) != "" {
+		uDir, err := filepath.Abs(skillsDir)
+		if err != nil {
+			uDir = filepath.Clean(skillsDir)
+		}
+		skills = core.DiscoverSkills([]core.SkillRoot{{Dir: uDir, Source: "user"}})
+	}
 
 	secrets, err := vault.NewSecretResolver(vstore)
 	if err != nil {
@@ -373,18 +451,19 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	}
 
 	sess, err := core.NewSession(core.SessionOptions{
-		Providers:    reg,
-		Provider:     providerID,
-		Model:        modelID,
-		Tools:        activeTools,
-		Packs:        packs,
-		Cwd:          cwd,
-		Instructions: instructions,
-		AutoApprove:  autoApprove,
-		Artifacts:    artifacts,
-		Skills:       skills,
-		Secrets:      secrets,
-		Tree:         tree,
+		Providers:     reg,
+		Provider:      providerID,
+		Model:         modelID,
+		Tools:         activeTools,
+		Packs:         packs,
+		Cwd:           cwd,
+		WorkspaceMode: wsMode,
+		Instructions:  instructions,
+		AutoApprove:   autoApprove,
+		Artifacts:     artifacts,
+		Skills:        skills,
+		Secrets:       secrets,
+		Tree:          tree,
 	})
 	if err != nil {
 		for _, mp := range mcpPacks {
@@ -402,6 +481,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	if !args.noSave {
 		var reportedSaveErr atomic.Bool
 		recOpts := store.RecordingOptions{
+			WorkspaceMode: wsMode,
 			OnError: func(saveErr error) {
 				if reportedSaveErr.CompareAndSwap(false, true) {
 					note(fmt.Sprintf("could not save the conversation (%s); it continues unsaved", saveErr.Error()))

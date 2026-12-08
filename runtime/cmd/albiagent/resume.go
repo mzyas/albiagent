@@ -18,11 +18,29 @@ func ChooseSession(st *store.SessionStore, continueLast bool, resumeID *string, 
 	if !continueLast {
 		return nil, "", nil
 	}
-	latest, err := st.Latest(cwd)
-	if err != nil {
-		return nil, "", err
+	var latest *store.SessionMeta
+	var err error
+	if cwd == "" {
+		list, lerr := st.List(store.ListFilter{})
+		if lerr != nil {
+			return nil, "", lerr
+		}
+		for i := range list {
+			if list[i].Cwd == "" {
+				latest = &list[i]
+				break
+			}
+		}
+	} else {
+		latest, err = st.Latest(cwd)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 	if latest == nil {
+		if cwd == "" {
+			return nil, "no earlier no-workspace session; starting a new one", nil
+		}
 		return nil, "no earlier session in this directory; starting a new one", nil
 	}
 	loaded, err := st.Load(latest.ID)

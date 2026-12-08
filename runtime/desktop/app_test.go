@@ -72,9 +72,9 @@ func TestDesktopBindingsRequireReadyContext(t *testing.T) {
 	}
 }
 
-func recordTestSession(t *testing.T, ss *store.SessionStore, providerID, model, cwd string, at int64) {
+func recordTestSession(t *testing.T, ss *store.SessionStore, providerID, model, cwd string, mode types.WorkspaceMode, at int64) {
 	t.Helper()
-	rec := ss.Record(providerID, model, cwd, store.RecordingOptions{})
+	rec := ss.Record(providerID, model, cwd, store.RecordingOptions{WorkspaceMode: mode})
 	rec.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{
@@ -107,15 +107,15 @@ func TestResolveInitialWorkspace(t *testing.T) {
 	}
 
 	ss := store.NewSessionStore(filepath.Join(root, "sessions"))
-	recordTestSession(t, ss, "openai", "gpt-5", olderDir, 1000)
-	recordTestSession(t, ss, "anthropic", "claude-sonnet-4", missingDir, 2000)
+	recordTestSession(t, ss, "openai", "gpt-5", olderDir, types.WorkspaceModeGeneral, 1000)
+	recordTestSession(t, ss, "anthropic", "claude-sonnet-4", missingDir, types.WorkspaceModeCoding, 2000)
 	if err := os.RemoveAll(missingDir); err != nil {
 		t.Fatal(err)
 	}
 
-	cwd, prov := resolveInitialWorkspace(ss, cfg)
-	if cwd != olderDir || prov != "openai" {
-		t.Fatalf("skipping deleted newest workspace: got (%q, %q), want (%q, %q)", cwd, prov, olderDir, "openai")
+	cwd, mode, prov := resolveInitialWorkspace(ss, cfg)
+	if cwd != olderDir || mode != types.WorkspaceModeGeneral || prov != "openai" {
+		t.Fatalf("skipping deleted newest workspace: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, olderDir, types.WorkspaceModeGeneral, "openai")
 	}
 
 	// A newer session with an unknown provider keeps its workspace and falls back to defaultProviderID.
@@ -123,18 +123,25 @@ func TestResolveInitialWorkspace(t *testing.T) {
 	if err := os.MkdirAll(unknownProvDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	recordTestSession(t, ss, "no-such-provider", "m", unknownProvDir, 3000)
+	recordTestSession(t, ss, "no-such-provider", "m", unknownProvDir, types.WorkspaceModeCoding, 3000)
 
-	cwd, prov = resolveInitialWorkspace(ss, cfg)
-	if cwd != unknownProvDir || prov != defaultProviderID {
-		t.Fatalf("unknown provider fallback: got (%q, %q), want (%q, %q)", cwd, prov, unknownProvDir, defaultProviderID)
+	cwd, mode, prov = resolveInitialWorkspace(ss, cfg)
+	if cwd != unknownProvDir || mode != types.WorkspaceModeCoding || prov != defaultProviderID {
+		t.Fatalf("unknown provider fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, unknownProvDir, types.WorkspaceModeCoding, defaultProviderID)
 	}
 
-	// Empty session store falls back cleanly to a valid directory (home or cwd).
+	// A newer session with WorkspaceModeNone resolves cleanly to ("", none).
+	recordTestSession(t, ss, "openai", "gpt-5", "", types.WorkspaceModeNone, 4000)
+	cwd, mode, prov = resolveInitialWorkspace(ss, cfg)
+	if cwd != "" || mode != types.WorkspaceModeNone || prov != "openai" {
+		t.Fatalf("none workspace session: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, "openai")
+	}
+
+	// Empty session store falls back cleanly to WorkspaceModeNone (never $HOME).
 	emptySS := store.NewSessionStore(filepath.Join(root, "empty-sessions"))
-	cwd, prov = resolveInitialWorkspace(emptySS, cfg)
-	if cwd == "" || prov != defaultProviderID {
-		t.Fatalf("empty store fallback: got (%q, %q), want non-empty cwd and %q", cwd, prov, defaultProviderID)
+	cwd, mode, prov = resolveInitialWorkspace(emptySS, cfg)
+	if cwd != "" || mode != types.WorkspaceModeNone || prov != defaultProviderID {
+		t.Fatalf("empty store fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, defaultProviderID)
 	}
 }
 

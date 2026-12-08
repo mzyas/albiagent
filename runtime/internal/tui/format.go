@@ -549,6 +549,7 @@ type StatusBarInfo struct {
 	Provider         string
 	Model            string
 	Cwd              string
+	WorkspaceMode    types.WorkspaceMode
 	Status           string
 	ContextTokens    int
 	ContextWindow    int
@@ -561,11 +562,14 @@ type StatusBarInfo struct {
 // FormatStatusBar formats the 3-line bottom footer (divider, badges, keybind hints).
 func FormatStatusBar(info StatusBarInfo, width int, style Style) []string {
 	maxW := max(10, width)
-	folder := "no-cwd"
+	folder := "no workspace"
 	if info.Cwd != "" {
 		folder = filepath.Base(info.Cwd)
 		if folder == "" {
 			folder = info.Cwd
+		}
+		if info.WorkspaceMode != "" {
+			folder = fmt.Sprintf("%s · %s", folder, info.WorkspaceMode)
 		}
 	}
 	stateLabel := style.Green("○ idle")
@@ -612,9 +616,13 @@ func FormatStatusBar(info StatusBarInfo, width int, style Style) []string {
 // FormatContextSummary formats the `/context` diagnostic notice.
 func FormatContextSummary(state *TuiChatState, secretsStatus *vault.SecretsStatus) string {
 	cw := ActiveModelContextWindow(secretsStatus, state.Provider, state.Model)
-	cwdLabel := state.Cwd
-	if cwdLabel == "" {
-		cwdLabel = "(none)"
+	cwdLabel := "none"
+	if state.Cwd != "" {
+		mode := state.WorkspaceMode
+		if mode == "" {
+			mode = types.WorkspaceModeCoding
+		}
+		cwdLabel = fmt.Sprintf("%s · %s", mode, state.Cwd)
 	}
 
 	instStr := "none"

@@ -120,3 +120,47 @@ func TestContentPartEmptyTextAndNativeRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected native round-trip: %+v", round.Native)
 	}
 }
+
+func TestWorkspaceModeParseAndResolve(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want WorkspaceMode
+		ok   bool
+	}{
+		{"none", WorkspaceModeNone, true},
+		{"GENERAL", WorkspaceModeGeneral, true},
+		{" coding ", WorkspaceModeCoding, true},
+		{"", "", false},
+		{"readonly", "", false},
+	} {
+		got, ok := ParseWorkspaceMode(tc.raw)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("ParseWorkspaceMode(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	for _, tc := range []struct {
+		mode    WorkspaceMode
+		cwd     string
+		want    WorkspaceMode
+		wantErr bool
+	}{
+		{"", "", WorkspaceModeNone, false},
+		{"", "/tmp/ws", WorkspaceModeCoding, false},
+		{WorkspaceModeNone, "", WorkspaceModeNone, false},
+		{WorkspaceModeNone, "/tmp/ws", "", true},
+		{WorkspaceModeGeneral, "", "", true},
+		{WorkspaceModeGeneral, "/tmp/ws", WorkspaceModeGeneral, false},
+		{WorkspaceModeCoding, "", "", true},
+		{WorkspaceModeCoding, "/tmp/ws", WorkspaceModeCoding, false},
+		{"bogus", "/tmp/ws", "", true},
+	} {
+		got, err := ResolveWorkspaceMode(tc.mode, tc.cwd)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("ResolveWorkspaceMode(%q, %q) err=%v, wantErr=%v", tc.mode, tc.cwd, err, tc.wantErr)
+		}
+		if err == nil && got != tc.want {
+			t.Fatalf("ResolveWorkspaceMode(%q, %q) = %q, want %q", tc.mode, tc.cwd, got, tc.want)
+		}
+	}
+}

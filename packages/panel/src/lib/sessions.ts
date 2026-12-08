@@ -42,13 +42,18 @@ export function groupByWorkspace(sessions: readonly SessionSummary[]): Workspace
     const key = workspaceKey(s.cwd);
     const group = groups.get(key);
     if (group) group.sessions.push(s);
-    else groups.set(key, { cwd: s.cwd, name: segments(s.cwd).at(-1) ?? s.cwd, sessions: [s] });
+    else {
+      const name = s.cwd === "" ? "No workspace" : (segments(s.cwd).at(-1) ?? s.cwd);
+      groups.set(key, { cwd: s.cwd, name, sessions: [s] });
+    }
   }
   const all = [...groups.values()];
   const count = new Map<string, number>();
-  for (const g of all) count.set(g.name, (count.get(g.name) ?? 0) + 1);
   for (const g of all) {
-    if ((count.get(g.name) ?? 0) > 1) g.name = segments(g.cwd).slice(-2).join("/");
+    if (g.cwd !== "") count.set(g.name, (count.get(g.name) ?? 0) + 1);
+  }
+  for (const g of all) {
+    if (g.cwd !== "" && (count.get(g.name) ?? 0) > 1) g.name = segments(g.cwd).slice(-2).join("/");
   }
   return all;
 }
