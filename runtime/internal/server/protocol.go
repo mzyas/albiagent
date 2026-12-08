@@ -63,6 +63,7 @@ type SessionSummary struct {
 	Title         string              `json:"title"`
 	Cwd           string              `json:"cwd"`
 	WorkspaceMode types.WorkspaceMode `json:"workspaceMode"`
+	ForkedFrom    *types.ForkOrigin   `json:"forkedFrom,omitempty"`
 	Provider      string              `json:"provider"`
 	Model         string              `json:"model"`
 	CreatedAt     int64               `json:"createdAt"`

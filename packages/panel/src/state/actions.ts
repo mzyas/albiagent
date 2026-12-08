@@ -1,4 +1,5 @@
 import { postCommand } from "../api.ts";
+import { activeId, forkSession } from "./sessions.ts";
 import { pushLocalError, setChat } from "./store.ts";
 
 async function run(cmd: Parameters<typeof postCommand>[0]): Promise<boolean> {
@@ -36,8 +37,23 @@ export function steerMessage(text: string): void {
   void run({ type: "steer", text });
 }
 
+export function insertMessage(text: string): void {
+  void run({ type: "insert", text });
+}
+
 export function followUpMessage(text: string): void {
   void run({ type: "follow_up", text });
+}
+
+export async function forkActiveSession(targetNodeId?: string): Promise<void> {
+  const sid = activeId();
+  if (!sid) return;
+  const err = await forkSession(sid, targetNodeId ? { targetNodeId } : {});
+  if (err) pushLocalError(err);
+}
+
+export function branchSession(targetId: string | null): void {
+  void run({ type: "branch", targetId });
 }
 
 export function cancelQueuedMessage(id: string): void {

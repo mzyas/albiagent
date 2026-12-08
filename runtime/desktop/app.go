@@ -162,8 +162,10 @@ func (a *App) startKernel(ctx context.Context) error {
 		Cwd:                  cwd,
 		DefaultWorkspaceMode: types.WorkspaceModeNone,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
+		SnapshotsDir:         fsutil.DefaultSnapshotsDir(configDir),
 		SkillsDir:            fsutil.DefaultSkillsDir(configDir),
 		McpConfigFile:        fsutil.DefaultMcpConfigFile(configDir),
+		HooksConfigFile:      fsutil.DefaultHooksConfigFile(configDir),
 		Secrets:              vaultSecrets,
 		OnPackError: func(id string, perr error) {
 			log.Printf("albiagent desktop: could not load %s: %v", id, perr)

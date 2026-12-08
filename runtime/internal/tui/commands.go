@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
 // CommandSpec describes a local slash command handled directly by TUI.
@@ -18,6 +20,11 @@ type CommandSpec struct {
 var Commands = []CommandSpec{
 	{Name: "model", Usage: "/model [provider] [model]", Summary: "Show or switch provider / model"},
 	{Name: "new", Summary: "Start a new session"},
+	{Name: "fork", Usage: "/fork [checkpointId]", Summary: "Fork an independent session from a checkpoint"},
+	{Name: "insert", Usage: "/insert <text>", Summary: "Insert guidance at next step without skipping tools"},
+	{Name: "checkpoints", Summary: "List conversation checkpoints and workspace snapshots"},
+	{Name: "branch", Usage: "/branch <checkpointId|root>", Summary: "Switch conversation branch without touching files"},
+	{Name: "rollback", Usage: "/rollback [checkpointId|root] [--conversation|--files|--both]", Summary: "Rollback conversation and/or workspace files"},
 	{Name: "retry", Summary: "Run the last turn again"},
 	{Name: "compact", Usage: "/compact [instructions]", Summary: "Compact earlier conversation history"},
 	{Name: "clear", Summary: "Clear the active conversation branch"},
@@ -112,4 +119,46 @@ func ResolveModelArgs(args []string, providers []string, current string) ModelRe
 		return ModelRequest{Provider: first}
 	}
 	return ModelRequest{Provider: current, Model: first}
+}
+
+// RollbackRequest holds parsed options from `/rollback [checkpointId|root] [--conversation|--files|--both] [--before|--after]`.
+type RollbackRequest struct {
+	TargetID *string
+	ToRoot   bool
+	Mode     types.RollbackMode
+	Scope    types.RollbackScope
+	Error    string
+}
+
+// ResolveRollbackArgs parses positional checkpoint/root and flag options for `/rollback`.
+func ResolveRollbackArgs(args []string) RollbackRequest {
+	const usage = "Usage: /rollback [checkpointId|root] [--conversation|--files|--both] [--before|--after]"
+	var req RollbackRequest
+	var seenTarget bool
+	for _, a := range args {
+		switch a {
+		case "--conversation":
+			req.Scope = types.RollbackConversation
+		case "--files":
+			req.Scope = types.RollbackWorkspace
+		case "--both":
+			req.Scope = types.RollbackBoth
+		case "--before":
+			req.Mode = types.RollbackBefore
+		case "--after":
+			req.Mode = types.RollbackAfter
+		default:
+			if strings.HasPrefix(a, "-") || seenTarget {
+				return RollbackRequest{Error: usage}
+			}
+			seenTarget = true
+			if a == "root" {
+				req.ToRoot = true
+			} else {
+				cp := a
+				req.TargetID = &cp
+			}
+		}
+	}
+	return req
 }

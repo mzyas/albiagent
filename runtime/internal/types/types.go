@@ -335,20 +335,22 @@ type ToolUpdate struct {
 	Progress *float64 `json:"progress,omitempty"`
 }
 
-// QueueKind distinguishes steering vs follow-up user turn queues.
+// QueueKind distinguishes steering, non-preemptive mid-turn insert, and follow-up queues.
 type QueueKind string
 
 const (
 	QueueSteer    QueueKind = "steer"
+	QueueInsert   QueueKind = "insert"
 	QueueFollowUp QueueKind = "follow_up"
 )
 
-// QueuedInput is a user prompt queued while a turn is active.
+// QueuedInput is a prompt queued while a turn is active (or injected by a plugin).
 type QueuedInput struct {
-	ID   string    `json:"id"`
-	Kind QueueKind `json:"kind"`
-	Text string    `json:"text"`
-	At   int64     `json:"at"`
+	ID     string    `json:"id"`
+	Kind   QueueKind `json:"kind"`
+	Text   string    `json:"text"`
+	At     int64     `json:"at"`
+	Source string    `json:"source,omitempty"`
 }
 
 // LiveToolState tracks streaming progress of an active tool execution.
@@ -384,6 +386,7 @@ type TaskDeliveryMode string
 const (
 	TaskDeliverFollowUp TaskDeliveryMode = "follow_up"
 	TaskDeliverSteer    TaskDeliveryMode = "steer"
+	TaskDeliverInsert   TaskDeliveryMode = "insert"
 	TaskDeliverNone     TaskDeliveryMode = "none"
 )
 
@@ -402,15 +405,78 @@ type BackgroundTaskState struct {
 	Model     string               `json:"model,omitempty"`
 }
 
+// ForkOrigin records provenance when a session is forked from another session or node.
+type ForkOrigin struct {
+	SessionID string `json:"sessionId"`
+	NodeID    string `json:"nodeId,omitempty"`
+	At        int64  `json:"at"`
+}
+
+// RollbackScope controls whether rollback rewinds conversation history, workspace files, or both.
+type RollbackScope string
+
+const (
+	RollbackConversation RollbackScope = "conversation"
+	RollbackWorkspace    RollbackScope = "workspace"
+	RollbackBoth         RollbackScope = "both"
+)
+
+// ParseRollbackScope parses an explicit rollback scope ("conversation", "workspace", or "both").
+func ParseRollbackScope(raw string) (RollbackScope, bool) {
+	switch RollbackScope(strings.ToLower(strings.TrimSpace(raw))) {
+	case RollbackConversation:
+		return RollbackConversation, true
+	case RollbackWorkspace:
+		return RollbackWorkspace, true
+	case RollbackBoth:
+		return RollbackBoth, true
+	default:
+		return "", false
+	}
+}
+
+// RollbackMode controls whether rollback lands strictly before or right after the target checkpoint.
+type RollbackMode string
+
+const (
+	RollbackBefore RollbackMode = "before"
+	RollbackAfter  RollbackMode = "after"
+)
+
+// ParseRollbackMode parses an explicit rollback mode ("before" or "after").
+func ParseRollbackMode(raw string) (RollbackMode, bool) {
+	switch RollbackMode(strings.ToLower(strings.TrimSpace(raw))) {
+	case RollbackBefore:
+		return RollbackBefore, true
+	case RollbackAfter:
+		return RollbackAfter, true
+	default:
+		return "", false
+	}
+}
+
+// SnapshotBackendKind identifies the workspace snapshot implementation used for a checkpoint.
+type SnapshotBackendKind string
+
+const (
+	SnapshotBackendGit  SnapshotBackendKind = "git"
+	SnapshotBackendFile SnapshotBackendKind = "file"
+)
+
 // CheckpointInfo summarizes a node in the session's history tree.
 type CheckpointInfo struct {
-	ID       string  `json:"id"`
-	ParentID *string `json:"parentId"`
-	At       int64   `json:"at"`
-	Role     string  `json:"role"`
-	Kind     string  `json:"kind"`
-	Preview  string  `json:"preview"`
-	Active   bool    `json:"active"`
+	ID               string              `json:"id"`
+	ParentID         *string             `json:"parentId"`
+	At               int64               `json:"at"`
+	Role             string              `json:"role"`
+	Kind             string              `json:"kind"`
+	Preview          string              `json:"preview"`
+	Active           bool                `json:"active"`
+	IsBranchTip      bool                `json:"isBranchTip,omitempty"`
+	HasSnapshot      bool                `json:"hasSnapshot,omitempty"`
+	SnapshotBackend  SnapshotBackendKind `json:"snapshotBackend,omitempty"`
+	SnapshotPartial  bool                `json:"snapshotPartial,omitempty"`
+	SnapshotWarnings []string            `json:"snapshotWarnings,omitempty"`
 }
 
 // InstructionInfo exposes metadata (not full content) about a loaded AGENTS.md instruction file.

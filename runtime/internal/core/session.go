@@ -32,11 +32,14 @@ var previewWSRe = regexp.MustCompile(`\s+`)
 
 // SessionOptions configures NewSession.
 type SessionOptions struct {
+	SessionID          string
 	Providers          types.ProviderLookup
 	Provider           string
 	Model              string
 	Tools              []*Tool
 	Packs              []*CapabilityPack
+	Plugins            []Plugin
+	Orchestrator       OrchestratorBridge
 	Cwd                string
 	WorkspaceMode      types.WorkspaceMode
 	System             string
@@ -77,6 +80,7 @@ type Session struct {
 	liveTools         map[string]types.LiveToolState
 	liveToolOrder     []string
 	steerQueue        []types.QueuedInput
+	insertQueue       []types.QueuedInput
 	followUpQueue     []types.QueuedInput
 	queueSeq          int64
 	pending           map[string]chan ApprovalResponse
@@ -96,10 +100,16 @@ type Session struct {
 	historyListeners map[int]func(types.HistoryEvent)
 	nextSubID        int
 
+	sessionID         string
+	orchestrator      OrchestratorBridge
 	toolRegistry      *ToolRegistry
 	policy            ApprovalPolicy
-	hooks             []SessionHooks
-	contextTransforms []ContextTransform
+	hooks             []hookEntry
+	contextTransforms []transformEntry
+	policies          []policyEntry
+	nextExtID         int
+	plugins           map[string]*installedPlugin
+	pluginOrder       []string
 	convertToLlm      ConvertToLlm
 	autoCompact       *AutoCompactOptions
 	artifacts         types.ArtifactStore
@@ -213,7 +223,14 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		)
 	}
 
+	sessID := strings.TrimSpace(opts.SessionID)
+	if sessID == "" {
+		sessID = newHistoryID()
+	}
+
 	s := &Session{
+		sessionID:         sessID,
+		orchestrator:      opts.Orchestrator,
 		nodes:             make(map[string]*types.HistoryNode),
 		liveTools:         make(map[string]types.LiveToolState),
 		pending:           make(map[string]chan ApprovalResponse),
@@ -222,10 +239,9 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		eventListeners:    make(map[int]func(LoggedEvent)),
 		messageListeners:  make(map[int]func(types.Message)),
 		historyListeners:  make(map[int]func(types.HistoryEvent)),
+		plugins:           make(map[string]*installedPlugin),
 		toolRegistry:      toolReg,
 		policy:            policy,
-		hooks:             append([]SessionHooks(nil), opts.Hooks...),
-		contextTransforms: append([]ContextTransform(nil), opts.TransformContext...),
 		convertToLlm:      convertFn,
 		autoCompact:       opts.AutoCompact,
 		artifacts:         opts.Artifacts,
@@ -247,6 +263,12 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		modelPinned:       modelPinned,
 		cwd:               cwd,
 		workspaceMode:     wsMode,
+	}
+	for _, h := range opts.Hooks {
+		s.addHook(h)
+	}
+	for _, t := range opts.TransformContext {
+		s.addContextTransform(t)
 	}
 
 	s.taskManager = NewTaskManager(TaskManagerOptions{
@@ -275,9 +297,12 @@ func NewSession(opts SessionOptions) (*Session, error) {
 				if disposed {
 					return
 				}
-				if mode == types.TaskDeliverSteer {
+				switch mode {
+				case types.TaskDeliverSteer:
 					_, _ = s.Steer(message)
-				} else {
+				case types.TaskDeliverInsert:
+					_, _ = s.Insert(message, InsertOptions{Source: "task"})
+				default:
 					_, _ = s.FollowUp(message)
 				}
 			},
@@ -360,7 +385,47 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		}
 	}
 
+	for _, p := range opts.Plugins {
+		if err := s.UsePlugin(context.Background(), p); err != nil {
+			_ = s.Dispose(context.Background())
+			return nil, err
+		}
+	}
+
 	return s, nil
+}
+
+func (s *Session) SessionID() string {
+	return s.sessionID
+}
+
+func (s *Session) HeadID() *string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.headID == nil {
+		return nil
+	}
+	h := *s.headID
+	return &h
+}
+
+func (s *Session) Orchestrator() OrchestratorBridge {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.orchestrator
+}
+
+func (s *Session) SetOrchestrator(bridge OrchestratorBridge) {
+	s.mu.Lock()
+	s.orchestrator = bridge
+	s.mu.Unlock()
+}
+
+func (s *Session) EmitNotice(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	s.emit(KernelEvent{Type: EventNotice, Text: text})
 }
 
 func (s *Session) ProviderID() string {
@@ -481,9 +546,11 @@ func (s *Session) Queues() QueuesSnapshot {
 func (s *Session) queuesLocked() QueuesSnapshot {
 	steer := make([]types.QueuedInput, len(s.steerQueue))
 	copy(steer, s.steerQueue)
+	insert := make([]types.QueuedInput, len(s.insertQueue))
+	copy(insert, s.insertQueue)
 	follow := make([]types.QueuedInput, len(s.followUpQueue))
 	copy(follow, s.followUpQueue)
-	return QueuesSnapshot{Steer: steer, FollowUp: follow}
+	return QueuesSnapshot{Steer: steer, Insert: insert, FollowUp: follow}
 }
 
 func (s *Session) Checkpoints() []types.CheckpointInfo {
@@ -493,6 +560,12 @@ func (s *Session) Checkpoints() []types.CheckpointInfo {
 	activeSet := make(map[string]struct{}, len(activeNodes))
 	for _, n := range activeNodes {
 		activeSet[n.ID] = struct{}{}
+	}
+	hasChild := make(map[string]bool, len(s.nodeOrder))
+	for _, id := range s.nodeOrder {
+		if n := s.nodes[id]; n != nil && n.ParentID != nil && *n.ParentID != "" {
+			hasChild[*n.ParentID] = true
+		}
 	}
 	out := make([]types.CheckpointInfo, 0, len(s.nodeOrder))
 	for _, id := range s.nodeOrder {
@@ -506,16 +579,63 @@ func (s *Session) Checkpoints() []types.CheckpointInfo {
 		}
 		_, isActive := activeSet[id]
 		out = append(out, types.CheckpointInfo{
-			ID:       n.ID,
-			ParentID: n.ParentID,
-			At:       n.At,
-			Role:     n.Message.Role,
-			Kind:     kind,
-			Preview:  messagePreview(n.Message),
-			Active:   isActive,
+			ID:          n.ID,
+			ParentID:    n.ParentID,
+			At:          n.At,
+			Role:        n.Message.Role,
+			Kind:        kind,
+			Preview:     messagePreview(n.Message),
+			Active:      isActive,
+			IsBranchTip: !hasChild[n.ID],
 		})
 	}
 	return out
+}
+
+// ExportForkPrefix returns a deep-cloned linear branch prefix up to targetID (or the active head when nil).
+func (s *Session) ExportForkPrefix(targetID *string) (types.SessionTreeState, *string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var resolvedID *string
+	if targetID != nil {
+		if _, ok := s.nodes[*targetID]; !ok {
+			return types.SessionTreeState{}, nil, fmt.Errorf("Unknown checkpoint: %s", *targetID)
+		}
+		idCopy := *targetID
+		resolvedID = &idCopy
+	} else if s.headID != nil {
+		idCopy := *s.headID
+		resolvedID = &idCopy
+	}
+	if resolvedID == nil {
+		return types.SessionTreeState{}, nil, nil
+	}
+
+	branch, _ := types.ReconstructBranchHistory(s.nodes, resolvedID)
+	return CloneTreePrefix(branch), resolvedID, nil
+}
+
+// CloneTreePrefix deep-clones a reconstructed linear branch segment into a self-contained SessionTreeState.
+func CloneTreePrefix(branch []*types.HistoryNode) types.SessionTreeState {
+	if len(branch) == 0 {
+		return types.SessionTreeState{}
+	}
+	clonedNodes := make([]types.HistoryNode, 0, len(branch))
+	var prevID *string
+	for i, n := range branch {
+		cp := cloneHistoryNode(n)
+		if i == 0 {
+			cp.ParentID = nil
+		} else {
+			p := *prevID
+			cp.ParentID = &p
+		}
+		clonedNodes = append(clonedNodes, cp)
+		nextID := cp.ID
+		prevID = &nextID
+	}
+	return types.SessionTreeState{HeadID: prevID, Nodes: clonedNodes}
 }
 
 func (s *Session) TreeState() types.SessionTreeState {
@@ -756,9 +876,10 @@ func (s *Session) Approve(id string, resp ApprovalResponse) {
 
 func (s *Session) Abort() {
 	s.mu.Lock()
-	queueCleared := len(s.steerQueue) > 0 || len(s.followUpQueue) > 0
+	queueCleared := len(s.steerQueue) > 0 || len(s.insertQueue) > 0 || len(s.followUpQueue) > 0
 	if queueCleared {
 		s.steerQueue = nil
+		s.insertQueue = nil
 		s.followUpQueue = nil
 		s.publishQueuesLocked()
 	}
@@ -1074,6 +1195,23 @@ func (s *Session) Dispose(ctx context.Context) error {
 		}
 	}
 	_ = s.taskManager.Dispose(ctx)
+
+	s.mu.Lock()
+	order := slices.Clone(s.pluginOrder)
+	pluginRecords := make([]*installedPlugin, 0, len(order))
+	for _, id := range slices.Backward(order) {
+		if rec, ok := s.plugins[id]; ok {
+			pluginRecords = append(pluginRecords, rec)
+		}
+	}
+	s.plugins = make(map[string]*installedPlugin)
+	s.pluginOrder = nil
+	s.mu.Unlock()
+
+	for _, rec := range pluginRecords {
+		_ = rec.plugin.Uninstall(ctx)
+		s.cleanupPluginRecord(ctx, rec)
+	}
 	for _, packID := range s.toolRegistry.PackIDs() {
 		_, _ = s.toolRegistry.Unmount(ctx, packID)
 	}
@@ -1094,6 +1232,34 @@ func (s *Session) Steer(text string) (types.QueuedInput, error) {
 		At:   time.Now().UnixMilli(),
 	}
 	s.steerQueue = append(s.steerQueue, item)
+	s.publishQueuesLocked()
+	start := s.drainLocked()
+	s.mu.Unlock()
+
+	s.deliver()
+	start()
+	return item, nil
+}
+
+func (s *Session) Insert(text string, opts ...InsertOptions) (types.QueuedInput, error) {
+	source := ""
+	if len(opts) > 0 {
+		source = opts[0].Source
+	}
+	s.mu.Lock()
+	if s.disposed {
+		s.mu.Unlock()
+		return types.QueuedInput{}, errors.New("Session has been disposed.")
+	}
+	s.queueSeq++
+	item := types.QueuedInput{
+		ID:     fmt.Sprintf("q_%d", s.queueSeq),
+		Kind:   types.QueueInsert,
+		Text:   text,
+		At:     time.Now().UnixMilli(),
+		Source: source,
+	}
+	s.insertQueue = append(s.insertQueue, item)
 	s.publishQueuesLocked()
 	start := s.drainLocked()
 	s.mu.Unlock()
@@ -1170,15 +1336,19 @@ func (s *Session) finishRewriteAndUnlock(change types.HistoryEvent, reason, noti
 
 	s.mu.Lock()
 	s.rebuildLogLocked(reason, noticeText)
-	s.rewrite = nil
-	close(done)
-	start := func() {}
-	if !s.disposed && s.queueSeq != queuedBefore && len(s.steerQueue)+len(s.followUpQueue) > 0 {
-		start = s.drainLocked()
-	}
+	start := s.clearRewriteLocked(done, queuedBefore)
 	s.mu.Unlock()
 	s.deliver()
 	start()
+}
+
+func (s *Session) clearRewriteLocked(done chan struct{}, queuedBefore int64) func() {
+	s.rewrite = nil
+	close(done)
+	if !s.disposed && s.queueSeq != queuedBefore && len(s.steerQueue)+len(s.insertQueue)+len(s.followUpQueue) > 0 {
+		return s.drainLocked()
+	}
+	return func() {}
 }
 
 func (s *Session) CancelQueued(id string) bool {
@@ -1189,6 +1359,15 @@ func (s *Session) CancelQueued(id string) bool {
 			s.steerQueue = append(s.steerQueue[:i], s.steerQueue[i+1:]...)
 			removed = true
 			break
+		}
+	}
+	if !removed {
+		for i, q := range s.insertQueue {
+			if q.ID == id {
+				s.insertQueue = append(s.insertQueue[:i], s.insertQueue[i+1:]...)
+				removed = true
+				break
+			}
 		}
 	}
 	if !removed {
@@ -1263,6 +1442,94 @@ func (s *Session) Branch(targetID *string) error {
 	return nil
 }
 
+// RollbackTimeline atomically guards idle state across applyWorkspace and (unless scope is
+// workspace-only) rewinds the active conversation branch to targetID.
+func (s *Session) RollbackTimeline(
+	ctx context.Context,
+	targetID *string,
+	scope types.RollbackScope,
+	applyWorkspace func() (notice string, err error),
+) error {
+	if err := s.lockPastRewrite(ctx); err != nil {
+		return err
+	}
+	if err := s.idleErrLocked("rollback"); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if scope != types.RollbackWorkspace && targetID != nil {
+		if _, ok := s.nodes[*targetID]; !ok {
+			s.mu.Unlock()
+			return fmt.Errorf("Unknown checkpoint: %s", *targetID)
+		}
+	}
+
+	done := make(chan struct{})
+	s.rewrite = done
+	queuedBefore := s.queueSeq
+	s.mu.Unlock()
+
+	var notice string
+	var wsErr error
+	if applyWorkspace != nil {
+		notice, wsErr = applyWorkspace()
+	}
+	if wsErr != nil {
+		s.mu.Lock()
+		start := s.clearRewriteLocked(done, queuedBefore)
+		s.mu.Unlock()
+		s.deliver()
+		start()
+		return wsErr
+	}
+
+	if scope == types.RollbackWorkspace {
+		s.mu.Lock()
+		start := s.clearRewriteLocked(done, queuedBefore)
+		s.mu.Unlock()
+		if notice != "" {
+			s.emit(KernelEvent{Type: EventNotice, Text: notice})
+		} else {
+			s.deliver()
+		}
+		start()
+		return nil
+	}
+
+	s.mu.Lock()
+	at := time.Now().UnixMilli()
+	if targetID == nil {
+		s.headID = nil
+	} else {
+		h := *targetID
+		s.headID = &h
+	}
+	_, msgs := types.ReconstructBranchHistory(s.nodes, s.headID)
+	s.history = msgs
+	s.lastContextTokens = 0
+	if notice == "" {
+		notice = "Rolled back to earlier checkpoint. External side effects from earlier turns are not undone."
+		if targetID == nil {
+			notice = "Rolled back to empty root. External side effects from earlier turns are not undone."
+		}
+	}
+	s.mu.Unlock()
+
+	s.notifyHistory(types.HistoryEvent{
+		Type:     types.HistoryEventBranch,
+		TargetID: targetID,
+		At:       at,
+	})
+
+	s.mu.Lock()
+	s.rebuildLogLocked("branched", notice)
+	start := s.clearRewriteLocked(done, queuedBefore)
+	s.mu.Unlock()
+	s.deliver()
+	start()
+	return nil
+}
+
 func (s *Session) Compact(ctx context.Context, opts CompactOptions) (result CompactResult, err error) {
 	if err := s.lockPastRewrite(ctx); err != nil {
 		return CompactResult{}, err
@@ -1283,7 +1550,7 @@ func (s *Session) Compact(ctx context.Context, opts CompactOptions) (result Comp
 		s.mu.Lock()
 		// Input queued meanwhile saw a running session and is waiting to be taken, so a turn starts for it,
 		// still under this one's "running". After a failure or an abort it stays queued, as after a turn.
-		if compacted && !aborted && !s.disposed && len(s.steerQueue)+len(s.followUpQueue) > 0 {
+		if compacted && !aborted && !s.disposed && len(s.steerQueue)+len(s.insertQueue)+len(s.followUpQueue) > 0 {
 			nextCtx, nextCancel := context.WithCancel(context.Background())
 			s.turnCancel = nextCancel
 			s.mu.Unlock()
@@ -1369,23 +1636,54 @@ func (s *Session) runLoopStarted(turnCtx context.Context, cancel context.CancelF
 
 	first := true
 	for turnCtx.Err() == nil {
-		if first && entry.kind == "send" {
-			s.commitUserText(entry.text)
-		} else if !first || entry.kind == "drain" {
-			if ended = s.dequeueNextUserTurn(); ended != nil {
+		var userNodeID, turnText string
+		switch {
+		case first && entry.kind == "send":
+			userNodeID = s.commitUserText(entry.text)
+			turnText = entry.text
+		case !first || entry.kind == "drain":
+			var item types.QueuedInput
+			var ok bool
+			item, userNodeID, ended, ok = s.dequeueNextUserTurn()
+			if !ok {
 				return
 			}
+			turnText = item.Text
+		case first && entry.kind == "retry":
+			userNodeID, turnText = s.retryTurnInfo()
 		}
 		first = false
 
-		if err := s.runSteps(turnCtx); err != nil {
+		blocked, beforeNotice, extraInsert, beforeErr := s.runBeforeTurnHooks(turnCtx, userNodeID, turnText)
+		if beforeErr != nil {
+			s.emit(KernelEvent{Type: EventError, Message: beforeErr.Error()})
+			s.runAfterTurnHooks(context.Background(), userNodeID, "error", false)
+			return
+		}
+		if beforeNotice != "" {
+			s.emit(KernelEvent{Type: EventNotice, Text: beforeNotice})
+		}
+		if blocked {
+			s.runAfterTurnHooks(context.Background(), userNodeID, "aborted", false)
+			continue
+		}
+		if strings.TrimSpace(extraInsert) != "" {
+			s.commitInsertedText(extraInsert, "plugin")
+		}
+
+		hadSideEffect, err := s.runSteps(turnCtx)
+		if err != nil {
+			afterStatus := "error"
 			if turnCtx.Err() != nil {
+				afterStatus = "aborted"
 				s.emit(KernelEvent{Type: EventNotice, Text: "Aborted."})
 			} else {
 				s.emit(KernelEvent{Type: EventError, Message: err.Error()})
 			}
+			s.runAfterTurnHooks(context.Background(), userNodeID, afterStatus, hadSideEffect)
 			return
 		}
+		s.runAfterTurnHooks(turnCtx, userNodeID, "completed", hadSideEffect)
 	}
 }
 
@@ -1424,8 +1722,9 @@ func (s *Session) announceTurnEnd(end *turnEnd) {
 	<-end.idle
 }
 
-func (s *Session) runSteps(ctx context.Context) error {
+func (s *Session) runSteps(ctx context.Context) (bool, error) {
 	autoCompactPaused := false
+	hadSideEffect := false
 	for step := range s.maxSteps {
 		if s.autoCompact != nil && !autoCompactPaused {
 			s.mu.Lock()
@@ -1442,7 +1741,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 					Summarizer:   s.autoCompact.Summarizer,
 				})
 				if err != nil {
-					return err
+					return hadSideEffect, err
 				}
 				s.mu.Lock()
 				afterTokens := EstimateTokens(s.history)
@@ -1464,7 +1763,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 		system := s.buildSystemPrompt()
 		tools := s.toolRegistry.Specs()
 
-		for _, transform := range s.contextTransforms {
+		for _, transform := range s.transformsSnapshot() {
 			nextMsgs, err := transform(ctx, messages, ContextTransformContext{
 				Provider:          prov.ID(),
 				Model:             model,
@@ -1473,17 +1772,17 @@ func (s *Session) runSteps(ctx context.Context) error {
 				LastContextTokens: lastTok,
 			})
 			if err != nil {
-				return err
+				return hadSideEffect, err
 			}
 			messages = nextMsgs
 		}
 		var err error
 		messages, err = s.convertToLlm(messages)
 		if err != nil {
-			return err
+			return hadSideEffect, err
 		}
 
-		for _, hook := range s.hooks {
+		for _, hook := range s.hooksSnapshot() {
 			if hook.BeforeModelCall == nil {
 				continue
 			}
@@ -1497,7 +1796,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 				Cwd:      cwd,
 			})
 			if err != nil {
-				return err
+				return hadSideEffect, err
 			}
 			if res != nil {
 				if res.System != nil {
@@ -1514,7 +1813,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 
 		if ctx.Err() != nil {
 			s.emit(KernelEvent{Type: EventNotice, Text: "Aborted."})
-			return nil
+			return hadSideEffect, nil
 		}
 
 		s.mu.Lock()
@@ -1546,7 +1845,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 		s.live = nil
 		s.mu.Unlock()
 		if turnErr != nil {
-			return turnErr
+			return hadSideEffect, turnErr
 		}
 
 		var textBuf strings.Builder
@@ -1566,9 +1865,15 @@ func (s *Session) runSteps(ctx context.Context) error {
 		s.lastContextTokens = res.Usage.InputTokens + cacheRead
 		s.mu.Unlock()
 
+		msgID := res.Message.ID
+		if msgID == "" {
+			msgID = newHistoryID()
+		}
+
 		s.emit(KernelEvent{
 			Type:       EventAssistantEnd,
 			Text:       textBuf.String(),
+			NodeID:     msgID,
 			StopReason: res.StopReason,
 			Usage:      res.Usage,
 			Provider:   prov.ID(),
@@ -1577,10 +1882,11 @@ func (s *Session) runSteps(ctx context.Context) error {
 
 		if res.StopReason == types.StopReasonRefusal {
 			s.emit(KernelEvent{Type: EventNotice, Text: "The model refused this request."})
-			return nil
+			return hadSideEffect, nil
 		}
 
 		msg := res.Message
+		msg.ID = msgID
 		msg.Meta = &types.MessageMeta{
 			Provider:   prov.ID(),
 			Model:      model,
@@ -1594,11 +1900,11 @@ func (s *Session) runSteps(ctx context.Context) error {
 			if res.StopReason == types.StopReasonMaxTokens {
 				s.emit(KernelEvent{Type: EventNotice, Text: "Output hit the token limit."})
 			}
-			if ctx.Err() == nil && s.hasPendingSteer() && step < s.maxSteps-1 {
-				s.drainSteerQueue()
+			if ctx.Err() == nil && (s.hasPendingSteer() || s.hasPendingInsert()) && step < s.maxSteps-1 {
+				s.drainStepQueues()
 				continue
 			}
-			return nil
+			return hadSideEffect, nil
 		}
 
 		batches := s.groupToolBatches(calls)
@@ -1632,6 +1938,13 @@ func (s *Session) runSteps(ctx context.Context) error {
 				continue
 			}
 
+			for _, call := range batch {
+				if t, ok := s.toolRegistry.Get(call.Name); !ok || t.Risk != RiskRead {
+					hadSideEffect = true
+					break
+				}
+			}
+
 			outcomes := make([]callOutcome, len(batch))
 			if len(batch) == 1 {
 				outcomes[0] = s.runCall(ctx, batch[0])
@@ -1660,23 +1973,23 @@ func (s *Session) runSteps(ctx context.Context) error {
 		s.commit(types.Message{Role: "user", Content: results})
 		if ctx.Err() != nil {
 			s.emit(KernelEvent{Type: EventNotice, Text: "Aborted."})
-			return nil
+			return hadSideEffect, nil
 		}
 		for _, n := range notices {
 			s.emit(KernelEvent{Type: EventNotice, Text: n})
 		}
 		if stopTurn {
-			return nil
+			return hadSideEffect, nil
 		}
-		if s.hasPendingSteer() && step < s.maxSteps-1 {
-			s.drainSteerQueue()
+		if (s.hasPendingSteer() || s.hasPendingInsert()) && step < s.maxSteps-1 {
+			s.drainStepQueues()
 			continue
 		}
 		if step == s.maxSteps-1 {
 			s.emit(KernelEvent{Type: EventNotice, Text: fmt.Sprintf("Stopped after %d steps.", s.maxSteps)})
 		}
 	}
-	return nil
+	return hadSideEffect, nil
 }
 
 type callOutcome struct {
@@ -1754,7 +2067,7 @@ func (s *Session) runBeforeToolHooks(
 ) (map[string]any, string, bool) {
 	cwd := s.Cwd()
 	effective := initialInput
-	for _, h := range s.hooks {
+	for _, h := range s.hooksSnapshot() {
 		if h.BeforeToolCall == nil {
 			continue
 		}
@@ -1797,7 +2110,7 @@ func (s *Session) authorizeToolCall(
 	input map[string]any,
 	caps []ToolCapability,
 ) (bool, string) {
-	dec, err := s.policy.Evaluate(ctx, PolicyRequest{
+	dec, err := s.effectivePolicy().Evaluate(ctx, PolicyRequest{
 		Tool:         tool.Name,
 		Input:        input,
 		Risk:         tool.Risk,
@@ -2063,7 +2376,7 @@ func (s *Session) runAfterToolHooks(
 	notice := ""
 
 	cwd := s.Cwd()
-	for _, h := range s.hooks {
+	for _, h := range s.hooksSnapshot() {
 		if h.AfterToolCall == nil {
 			continue
 		}
@@ -2114,6 +2427,16 @@ func (s *Session) compactInternal(ctx context.Context, opts CompactOptions) (Com
 	cut := FindCompactionCut(histSnap, keepRecent)
 	if cut <= 0 {
 		s.emit(KernelEvent{Type: EventNotice, Text: "Nothing to compact yet."})
+		return CompactResult{Compacted: false, KeptCount: len(histSnap)}, nil
+	}
+
+	if blocked, reason, herr := s.runBeforeCompactHooks(ctx, len(histSnap), opts.Instructions); herr != nil {
+		return CompactResult{}, herr
+	} else if blocked {
+		if reason == "" {
+			reason = "Compaction blocked by hook."
+		}
+		s.emit(KernelEvent{Type: EventNotice, Text: reason})
 		return CompactResult{Compacted: false, KeptCount: len(histSnap)}, nil
 	}
 
@@ -2306,56 +2629,81 @@ func (s *Session) hasPendingSteer() bool {
 	return len(s.steerQueue) > 0
 }
 
-func (s *Session) drainSteerQueue() {
+func (s *Session) hasPendingInsert() bool {
 	s.mu.Lock()
-	if len(s.steerQueue) == 0 {
+	defer s.mu.Unlock()
+	return len(s.insertQueue) > 0
+}
+
+func (s *Session) drainStepQueues() {
+	s.mu.Lock()
+	if len(s.steerQueue) == 0 && len(s.insertQueue) == 0 {
 		s.mu.Unlock()
 		return
 	}
-	drained := s.steerQueue
+	steers := s.steerQueue
+	inserts := s.insertQueue
 	s.steerQueue = nil
+	s.insertQueue = nil
 	s.publishQueuesLocked()
 	s.mu.Unlock()
 
 	s.deliver()
-	for _, item := range drained {
+	for _, item := range steers {
 		s.commitUserText(item.Text)
+	}
+	for _, item := range inserts {
+		s.commitInsertedText(item.Text, item.Source)
 	}
 }
 
-// dequeueNextUserTurn commits the next queued input and returns nil. With nothing queued it ends the
-// turn under the same lock: releasing the session any later would let Steer or FollowUp see a running
-// turn and leave their input behind a loop that has already decided to stop.
-func (s *Session) dequeueNextUserTurn() *turnEnd {
+// dequeueNextUserTurn commits the next queued input and returns ok=true. With nothing queued it ends the
+// turn under the same lock: releasing the session any later would let Steer, Insert, or FollowUp see a
+// running turn and leave their input behind a loop that has already decided to stop.
+func (s *Session) dequeueNextUserTurn() (item types.QueuedInput, nodeID string, ended *turnEnd, ok bool) {
 	s.mu.Lock()
-	var next types.QueuedInput
 	switch {
 	case len(s.steerQueue) > 0:
-		next, s.steerQueue = s.steerQueue[0], s.steerQueue[1:]
+		item, s.steerQueue = s.steerQueue[0], s.steerQueue[1:]
+	case len(s.insertQueue) > 0:
+		item, s.insertQueue = s.insertQueue[0], s.insertQueue[1:]
 	case len(s.followUpQueue) > 0:
-		next, s.followUpQueue = s.followUpQueue[0], s.followUpQueue[1:]
+		item, s.followUpQueue = s.followUpQueue[0], s.followUpQueue[1:]
 	default:
 		end := s.endTurnLocked()
 		s.mu.Unlock()
-		return end
+		return types.QueuedInput{}, "", end, false
 	}
 	s.publishQueuesLocked()
 	s.mu.Unlock()
 	s.deliver()
-	s.commitUserText(next.Text)
-	return nil
+	if item.Kind == types.QueueInsert {
+		nodeID = s.commitInsertedText(item.Text, item.Source)
+	} else {
+		nodeID = s.commitUserText(item.Text)
+	}
+	return item, nodeID, nil, true
 }
 
 // publishQueuesLocked reports the queues as they are now. The caller holds s.mu and calls deliver after
 // unlocking.
 func (s *Session) publishQueuesLocked() {
 	q := s.queuesLocked()
-	s.publishLocked(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, FollowUp: q.FollowUp}, nil)
+	s.publishLocked(KernelEvent{Type: EventQueueChanged, Steer: q.Steer, Insert: q.Insert, FollowUp: q.FollowUp}, nil)
 }
 
-func (s *Session) commitUserText(text string) {
-	s.commit(types.Message{Role: "user", Content: []types.ContentPart{{Type: "text", Text: text}}})
-	s.emit(KernelEvent{Type: EventUser, Text: text})
+func (s *Session) commitUserText(text string) string {
+	return s.commitUserMessage(text, "", "")
+}
+
+func (s *Session) commitInsertedText(text, source string) string {
+	return s.commitUserMessage(text, "insert", source)
+}
+
+func (s *Session) commitUserMessage(text, kind, source string) string {
+	nodeID := s.commit(types.Message{Role: "user", Kind: kind, Content: []types.ContentPart{{Type: "text", Text: text}}})
+	s.emit(KernelEvent{Type: EventUser, Text: text, NodeID: nodeID, Kind: kind, Source: source})
+	return nodeID
 }
 
 func (s *Session) buildSystemPrompt() string {
@@ -2535,7 +2883,7 @@ func (s *Session) failTool(id, name, message string) types.ContentPart {
 	}
 }
 
-func (s *Session) commit(message types.Message) {
+func (s *Session) commit(message types.Message) string {
 	s.mu.Lock()
 	id := message.ID
 	if id == "" {
@@ -2575,6 +2923,346 @@ func (s *Session) commit(message types.Message) {
 		safeInvokeMsg(fn, committed)
 	}
 	s.notifyHistory(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &node})
+	return id
+}
+
+func (s *Session) addHook(h SessionHooks) func() {
+	s.mu.Lock()
+	s.nextExtID++
+	id := s.nextExtID
+	s.hooks = append(s.hooks, hookEntry{id: id, hook: h})
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.hooks = slices.DeleteFunc(s.hooks, func(e hookEntry) bool { return e.id == id })
+		s.mu.Unlock()
+	}
+}
+
+func (s *Session) addContextTransform(fn ContextTransform) func() {
+	s.mu.Lock()
+	s.nextExtID++
+	id := s.nextExtID
+	s.contextTransforms = append(s.contextTransforms, transformEntry{id: id, fn: fn})
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.contextTransforms = slices.DeleteFunc(s.contextTransforms, func(e transformEntry) bool { return e.id == id })
+		s.mu.Unlock()
+	}
+}
+
+func (s *Session) addPolicy(p ApprovalPolicy) func() {
+	if p == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	s.nextExtID++
+	id := s.nextExtID
+	s.policies = append(s.policies, policyEntry{id: id, policy: p})
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.policies = slices.DeleteFunc(s.policies, func(e policyEntry) bool { return e.id == id })
+		s.mu.Unlock()
+	}
+}
+
+func (s *Session) hooksSnapshot() []SessionHooks {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]SessionHooks, len(s.hooks))
+	for i, e := range s.hooks {
+		out[i] = e.hook
+	}
+	return out
+}
+
+func (s *Session) transformsSnapshot() []ContextTransform {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]ContextTransform, len(s.contextTransforms))
+	for i, e := range s.contextTransforms {
+		out[i] = e.fn
+	}
+	return out
+}
+
+func (s *Session) effectivePolicy() ApprovalPolicy {
+	s.mu.Lock()
+	base := s.policy
+	extra := make([]ApprovalPolicy, 0, len(s.policies))
+	for _, p := range s.policies {
+		if p.policy != nil {
+			extra = append(extra, p.policy)
+		}
+	}
+	s.mu.Unlock()
+	if len(extra) == 0 {
+		return base
+	}
+	all := make([]ApprovalPolicy, 0, 1+len(extra))
+	if base != nil {
+		all = append(all, base)
+	}
+	all = append(all, extra...)
+	return ComposePolicies(all...)
+}
+
+func (s *Session) retryTurnInfo() (nodeID, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.headID != nil {
+		nodeID = *s.headID
+	}
+	if len(s.history) > 0 {
+		last := s.history[len(s.history)-1]
+		var parts []string
+		for _, p := range last.Content {
+			if p.Type == "text" {
+				parts = append(parts, p.Text)
+			}
+		}
+		text = strings.Join(parts, "\n")
+	}
+	return nodeID, text
+}
+
+func (s *Session) headIDString() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.headID == nil {
+		return ""
+	}
+	return *s.headID
+}
+
+func (s *Session) runBeforeTurnHooks(ctx context.Context, userNodeID, text string) (blocked bool, notice, extraInsert string, err error) {
+	cwd := s.Cwd()
+	wsMode := s.WorkspaceMode()
+	var noticeParts []string
+	var insertParts []string
+	for _, h := range s.hooksSnapshot() {
+		if h.BeforeTurn == nil {
+			continue
+		}
+		res, herr := h.BeforeTurn(ctx, BeforeTurnContext{
+			SessionID:     s.sessionID,
+			UserNodeID:    userNodeID,
+			Text:          text,
+			Cwd:           cwd,
+			WorkspaceMode: wsMode,
+		})
+		if herr != nil {
+			return false, "", "", herr
+		}
+		if res == nil {
+			continue
+		}
+		if res.Notice != "" {
+			noticeParts = append(noticeParts, res.Notice)
+		}
+		if strings.TrimSpace(res.ExtraInsert) != "" {
+			insertParts = append(insertParts, res.ExtraInsert)
+		}
+		if res.Block {
+			if res.Reason != "" {
+				noticeParts = append(noticeParts, res.Reason)
+			} else if len(noticeParts) == 0 {
+				noticeParts = append(noticeParts, "Turn blocked by plugin hook.")
+			}
+			return true, strings.Join(noticeParts, "\n"), "", nil
+		}
+	}
+	return false, strings.Join(noticeParts, "\n"), strings.Join(insertParts, "\n"), nil
+}
+
+func (s *Session) runAfterTurnHooks(ctx context.Context, userNodeID, status string, hadSideEffect bool) {
+	cwd := s.Cwd()
+	wsMode := s.WorkspaceMode()
+	headID := s.headIDString()
+	for _, h := range s.hooksSnapshot() {
+		if h.AfterTurn == nil {
+			continue
+		}
+		_ = h.AfterTurn(ctx, AfterTurnContext{
+			SessionID:          s.sessionID,
+			UserNodeID:         userNodeID,
+			HeadNodeID:         headID,
+			Status:             status,
+			HadSideEffectTools: hadSideEffect,
+			Cwd:                cwd,
+			WorkspaceMode:      wsMode,
+		})
+	}
+}
+
+func (s *Session) runBeforeCompactHooks(ctx context.Context, msgCount int, instructions string) (bool, string, error) {
+	cwd := s.Cwd()
+	for _, h := range s.hooksSnapshot() {
+		if h.BeforeCompact == nil {
+			continue
+		}
+		res, err := h.BeforeCompact(ctx, BeforeCompactContext{
+			SessionID:    s.sessionID,
+			MessageCount: msgCount,
+			Instructions: instructions,
+			Cwd:          cwd,
+		})
+		if err != nil {
+			return false, "", err
+		}
+		if res != nil && res.Block {
+			return true, res.Reason, nil
+		}
+	}
+	return false, "", nil
+}
+
+// RunBeforeForkHooks executes registered BeforeFork hooks before cloning history.
+func (s *Session) RunBeforeForkHooks(ctx context.Context, targetNodeID *string) error {
+	cwd := s.Cwd()
+	wsMode := s.WorkspaceMode()
+	for _, h := range s.hooksSnapshot() {
+		if h.BeforeFork == nil {
+			continue
+		}
+		res, err := h.BeforeFork(ctx, BeforeForkContext{
+			SourceSessionID: s.sessionID,
+			TargetNodeID:    targetNodeID,
+			Cwd:             cwd,
+			WorkspaceMode:   wsMode,
+		})
+		if err != nil {
+			return err
+		}
+		if res != nil && res.Block {
+			reason := res.Reason
+			if reason == "" {
+				reason = "Fork blocked by plugin hook."
+			}
+			return errors.New(reason)
+		}
+	}
+	return nil
+}
+
+// RunAfterForkHooks notifies registered AfterFork hooks once a forked session is live.
+func (s *Session) RunAfterForkHooks(ctx context.Context, forkedSessionID string, targetNodeID *string) {
+	for _, h := range s.hooksSnapshot() {
+		if h.AfterFork == nil {
+			continue
+		}
+		_ = h.AfterFork(ctx, AfterForkContext{
+			SourceSessionID: s.sessionID,
+			ForkedSessionID: forkedSessionID,
+			TargetNodeID:    targetNodeID,
+		})
+	}
+}
+
+// RunBeforeRollbackHooks executes registered BeforeRollback hooks prior to rewinding state.
+func (s *Session) RunBeforeRollbackHooks(ctx context.Context, targetNodeID *string, mode types.RollbackMode, scope types.RollbackScope) error {
+	cwd := s.Cwd()
+	wsMode := s.WorkspaceMode()
+	for _, h := range s.hooksSnapshot() {
+		if h.BeforeRollback == nil {
+			continue
+		}
+		res, err := h.BeforeRollback(ctx, BeforeRollbackContext{
+			SessionID:     s.sessionID,
+			TargetNodeID:  targetNodeID,
+			Mode:          mode,
+			Scope:         scope,
+			Cwd:           cwd,
+			WorkspaceMode: wsMode,
+		})
+		if err != nil {
+			return err
+		}
+		if res != nil && res.Block {
+			reason := res.Reason
+			if reason == "" {
+				reason = "Rollback blocked by plugin hook."
+			}
+			return errors.New(reason)
+		}
+	}
+	return nil
+}
+
+// RunAfterRollbackHooks notifies registered AfterRollback hooks once rollback completes.
+func (s *Session) RunAfterRollbackHooks(ctx context.Context, headNodeID *string, mode types.RollbackMode, scope types.RollbackScope, restoredFiles int) {
+	for _, h := range s.hooksSnapshot() {
+		if h.AfterRollback == nil {
+			continue
+		}
+		_ = h.AfterRollback(ctx, AfterRollbackContext{
+			SessionID:     s.sessionID,
+			HeadNodeID:    headNodeID,
+			Mode:          mode,
+			Scope:         scope,
+			RestoredFiles: restoredFiles,
+		})
+	}
+}
+
+func cloneHistoryNode(n *types.HistoryNode) types.HistoryNode {
+	if n == nil {
+		return types.HistoryNode{}
+	}
+	cp := *n
+	if n.ParentID != nil {
+		p := *n.ParentID
+		cp.ParentID = &p
+	}
+	cp.Message = cloneMessage(n.Message)
+	return cp
+}
+
+func cloneMessage(m types.Message) types.Message {
+	cp := m
+	if m.Content != nil {
+		cp.Content = make([]types.ContentPart, len(m.Content))
+		for i, p := range m.Content {
+			cpPart := p
+			if p.Input != nil {
+				cpPart.Input = slices.Clone(p.Input)
+			}
+			if p.IsError != nil {
+				b := *p.IsError
+				cpPart.IsError = &b
+			}
+			if p.Parts != nil {
+				cpPart.Parts = make([]types.ToolResultPart, len(p.Parts))
+				for j, sub := range p.Parts {
+					cpSub := sub
+					if sub.Bytes != nil {
+						v := *sub.Bytes
+						cpSub.Bytes = &v
+					}
+					cpPart.Parts[j] = cpSub
+				}
+			}
+			cp.Content[i] = cpPart
+		}
+	}
+	if m.Native != nil {
+		np := *m.Native
+		if m.Native.Payload != nil {
+			np.Payload = slices.Clone(m.Native.Payload)
+		}
+		cp.Native = &np
+	}
+	if m.Meta != nil {
+		mp := *m.Meta
+		if m.Meta.Usage.CacheReadTokens != nil {
+			v := *m.Meta.Usage.CacheReadTokens
+			mp.Usage.CacheReadTokens = &v
+		}
+		cp.Meta = &mp
+	}
+	return cp
 }
 
 func (s *Session) notifyHistory(ev types.HistoryEvent) {

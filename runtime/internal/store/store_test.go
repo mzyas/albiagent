@@ -381,3 +381,67 @@ func TestWorkspaceModePersistenceAndEmptyCwd(t *testing.T) {
 		t.Fatalf("expected JSONL replay to preserve (%q, coding), got %+v", ws, replayed.Meta)
 	}
 }
+
+func TestCreateForkAndInsertMessageColdReplay(t *testing.T) {
+	root := t.TempDir()
+	sessDir := filepath.Join(root, "sessions")
+	ws := filepath.Join(root, "ws")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ss := NewSessionStore(sessDir)
+
+	headID := "n2"
+	parentID := "n1"
+	tree := types.SessionTreeState{
+		HeadID: &headID,
+		Nodes: []types.HistoryNode{
+			{
+				ID:      "n1",
+				At:      100,
+				Message: types.Message{ID: "n1", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "initial request"}}},
+			},
+			{
+				ID:       "n2",
+				ParentID: &parentID,
+				At:       200,
+				Message:  types.Message{ID: "n2", Role: "user", Kind: "insert", Content: []types.ContentPart{{Type: "text", Text: "inserted constraint"}}},
+			},
+		},
+	}
+	origin := types.ForkOrigin{SessionID: "parent-sess-1", NodeID: "n2", At: 300}
+	rec, err := ss.CreateFork("openai", "gpt-5", ws, tree, origin, RecordingOptions{WorkspaceMode: types.WorkspaceModeGeneral})
+	if err != nil {
+		t.Fatalf("CreateFork failed: %v", err)
+	}
+	forkID := rec.ID
+	rec.Stop()
+
+	listed, err := ss.List(ListFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].ForkedFrom == nil || listed[0].ForkedFrom.SessionID != "parent-sess-1" || listed[0].Title != "initial request" {
+		t.Fatalf("unexpected listed fork meta: %+v", listed)
+	}
+
+	if err := os.Remove(filepath.Join(sessDir, forkID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := ss.Load(forkID)
+	if err != nil {
+		t.Fatalf("Load forked session without cache failed: %v", err)
+	}
+	if loaded.Skipped != 0 {
+		t.Fatalf("expected 0 skipped lines (insert kind must validate), got %d", loaded.Skipped)
+	}
+	if loaded.Meta.ForkedFrom == nil || loaded.Meta.ForkedFrom.SessionID != "parent-sess-1" || loaded.Meta.ForkedFrom.NodeID != "n2" {
+		t.Fatalf("unexpected cold replayed ForkedFrom: %+v", loaded.Meta.ForkedFrom)
+	}
+	if loaded.Meta.WorkspaceMode != types.WorkspaceModeGeneral || !SameDir(loaded.Meta.Cwd, ws) {
+		t.Fatalf("unexpected workspace after fork replay: %+v", loaded.Meta)
+	}
+	if len(loaded.Messages) != 2 || loaded.Messages[1].Kind != "insert" {
+		t.Fatalf("expected 2 messages including kind=insert, got %+v", loaded.Messages)
+	}
+}

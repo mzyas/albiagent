@@ -223,12 +223,19 @@ func FormatCommittedItem(item *ChatItem, width int, style Style) []string {
 	case ItemUser:
 		clean := SanitizeTerminalText(item.Text)
 		wrapped := WrapStyledText(clean, max(4, maxW-2))
-		out := make([]string, 0, len(wrapped)+1)
+		out := make([]string, 0, len(wrapped)+2)
 		out = append(out, "")
+		if item.MsgKind == "insert" {
+			out = append(out, style.Dim("  [inserted]"))
+		}
 		for i, line := range wrapped {
 			prefix := "  "
 			if i == 0 {
-				prefix = style.Bold(style.Blue("› "))
+				if item.MsgKind == "insert" {
+					prefix = style.Bold(style.Blue("↳ "))
+				} else {
+					prefix = style.Bold(style.Blue("› "))
+				}
 			}
 			out = append(out, prefix+line)
 		}
@@ -429,11 +436,14 @@ func FormatApprovalRequest(req *ApprovalRequest, width int, style Style) []strin
 	return out
 }
 
-// FormatQueuesStrip formats pending steer and follow-up user inputs.
+// FormatQueuesStrip formats pending steer, insert, and follow-up user inputs.
 func FormatQueuesStrip(queues core.QueuesSnapshot, width int, style Style) []string {
 	var out []string
 	for _, item := range queues.Steer {
 		out = append(out, TruncateWidth(style.Gold("↳ steer:")+" "+SanitizeInlineText(item.Text), width))
+	}
+	for _, item := range queues.Insert {
+		out = append(out, TruncateWidth(style.Blue("↳ insert:")+" "+SanitizeInlineText(item.Text), width))
 	}
 	for _, item := range queues.FollowUp {
 		out = append(out, TruncateWidth(style.Blue("↳ follow-up:")+" "+SanitizeInlineText(item.Text), width))
@@ -603,7 +613,7 @@ func FormatStatusBar(info StatusBarInfo, width int, style Style) []string {
 	top := TruncateWidth(strings.Join(badges, style.Dim(" | ")), maxW)
 	defaultHint := "Enter send · Shift/Alt+Enter or Ctrl+J newline · / commands · @ files · Ctrl+C×2 exit"
 	if info.Status == "running" {
-		defaultHint = "Esc abort · Enter steer · Alt+Enter follow-up · Ctrl+C stop"
+		defaultHint = "Esc abort · Enter steer · Alt+Enter follow-up · /insert · Ctrl+X cancel"
 	}
 	hintText := defaultHint
 	if info.Hint != "" {
@@ -663,6 +673,35 @@ func FormatContextSummary(state *TuiChatState, secretsStatus *vault.SecretsStatu
 	return strings.Join(lines, "\n")
 }
 
+// FormatCheckpointsSummary formats the `/checkpoints` tree inspection notice.
+func FormatCheckpointsSummary(cps []types.CheckpointInfo) string {
+	if len(cps) == 0 {
+		return "No checkpoints yet."
+	}
+	lines := make([]string, 0, len(cps)+1)
+	lines = append(lines, "Checkpoints:")
+	for _, cp := range cps {
+		mark := " "
+		if cp.Active {
+			mark = "*"
+		}
+		snapTag := ""
+		if cp.HasSnapshot {
+			if cp.SnapshotPartial {
+				snapTag = fmt.Sprintf(" [snap:%s,partial]", cp.SnapshotBackend)
+			} else {
+				snapTag = fmt.Sprintf(" [snap:%s]", cp.SnapshotBackend)
+			}
+		}
+		tipTag := ""
+		if cp.IsBranchTip {
+			tipTag = " [tip]"
+		}
+		lines = append(lines, fmt.Sprintf("  %s %s  %s/%s%s%s  %s", mark, cp.ID, cp.Role, cp.Kind, tipTag, snapTag, cp.Preview))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // FormatHelpText formats the `/help` slash command and keyboard shortcut guide.
 func FormatHelpText() string {
 	lines := []string{"Slash commands (run locally, never sent to the model):"}
@@ -682,7 +721,7 @@ func FormatHelpText() string {
 		"  Tab                    Accept @file or /command completion",
 		"  Esc                    Abort running turn / Deny approval (when input empty)",
 		"  Ctrl+Y / Ctrl+N        Approve once / Deny pending tool call",
-		"  Ctrl+X                 Cancel newest queued steer or follow-up",
+		"  Ctrl+X                 Cancel newest queued steer, insert, or follow-up",
 		"  Ctrl+C                 Abort (running) / Clear input / Press twice to exit",
 	)
 	return strings.Join(lines, "\n")

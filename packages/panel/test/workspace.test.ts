@@ -144,6 +144,15 @@ test("parseCommand only knows the commands it has; anything else is an ordinary 
     name: "compact",
     args: ["keep", "auth", "choices"],
   });
+  assert.deepEqual(parseCommand("/insert check edge cases"), {
+    name: "insert",
+    args: ["check", "edge", "cases"],
+  });
+  assert.deepEqual(parseCommand("/fork cp_1"), {
+    name: "fork",
+    args: ["cp_1"],
+  });
+  assert.deepEqual(parseCommand("/timeline"), { name: "timeline", args: [] });
   assert.deepEqual(parseCommand("/clear"), { name: "clear", args: [] });
   assert.equal(parseCommand("/usr/bin/env is missing"), null);
   assert.equal(parseCommand("/nosuchcommand"), null);

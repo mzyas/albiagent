@@ -164,3 +164,38 @@ func TestWorkspaceModeParseAndResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRollbackScopeAndMode(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want RollbackScope
+		ok   bool
+	}{
+		{"both", RollbackBoth, true},
+		{" CONVERSATION ", RollbackConversation, true},
+		{"Workspace", RollbackWorkspace, true},
+		{"", "", false},
+		{"all", "", false},
+	} {
+		got, ok := ParseRollbackScope(tc.raw)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("ParseRollbackScope(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want RollbackMode
+		ok   bool
+	}{
+		{"before", RollbackBefore, true},
+		{" AFTER ", RollbackAfter, true},
+		{"", "", false},
+		{"middle", "", false},
+	} {
+		got, ok := ParseRollbackMode(tc.raw)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("ParseRollbackMode(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+}

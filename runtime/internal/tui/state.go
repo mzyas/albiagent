@@ -66,6 +66,7 @@ const (
 // ChatItem is one logical block in the TUI conversation view.
 type ChatItem struct {
 	Kind      ChatItemKind
+	MsgKind   string
 	Text      string
 	Reasoning string
 	Live      bool
@@ -256,6 +257,7 @@ func ApplySnapshot(s *TuiChatState, snap core.Snapshot) {
 	}
 	if snap.Queues != nil {
 		s.Queues.Steer = append([]types.QueuedInput(nil), snap.Queues.Steer...)
+		s.Queues.Insert = append([]types.QueuedInput(nil), snap.Queues.Insert...)
 		s.Queues.FollowUp = append([]types.QueuedInput(nil), snap.Queues.FollowUp...)
 	}
 	if len(snap.Tasks) > 0 {
@@ -327,6 +329,7 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 	case core.EventQueueChanged:
 		s.Queues = core.QueuesSnapshot{
 			Steer:    append([]types.QueuedInput(nil), ev.Steer...),
+			Insert:   append([]types.QueuedInput(nil), ev.Insert...),
 			FollowUp: append([]types.QueuedInput(nil), ev.FollowUp...),
 		}
 		return
@@ -382,7 +385,7 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 	closeLive(s)
 	switch ev.Type {
 	case core.EventUser:
-		s.Items = append(s.Items, &ChatItem{Kind: ItemUser, Text: ev.Text})
+		s.Items = append(s.Items, &ChatItem{Kind: ItemUser, MsgKind: ev.Kind, Text: ev.Text})
 	case core.EventToolCall:
 		call := &ToolCall{
 			ID:    ev.ID,

@@ -5,7 +5,14 @@ import { createStore, reconcile } from "solid-js/store";
 import { api, setApiSession } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import { chooseActive } from "../lib/sessions.ts";
-import type { CreateSessionBody, SessionSummary, SessionsResponse, UpdateWorkspaceBody } from "../protocol.ts";
+import type {
+  CreateSessionBody,
+  ForkSessionBody,
+  ForkSessionResponse,
+  SessionSummary,
+  SessionsResponse,
+  UpdateWorkspaceBody,
+} from "../protocol.ts";
 
 const PREF = "albiagent.session";
 
@@ -130,6 +137,21 @@ export async function selectSession(id: string): Promise<void> {
 export function startSession(body: CreateSessionBody): Promise<string | null> {
   setSessionError("");
   return create(body);
+}
+
+/** Forks `sourceId` (from optional `targetNodeId`) into a new independent session and activates it. */
+export async function forkSession(sourceId: string, body: ForkSessionBody = {}): Promise<string | null> {
+  setSessionError("");
+  try {
+    const { session } = await api<ForkSessionResponse>(`/sessions/${encodeURIComponent(sourceId)}/fork`, body);
+    activate(session.id);
+    void loadSessions();
+    return null;
+  } catch (err) {
+    const message = errorMessage(err);
+    setSessionError(message);
+    return message;
+  }
 }
 
 /** Attaches a workspace or upgrades workspace mode on `id`. Resolves to the error message if rejected. */

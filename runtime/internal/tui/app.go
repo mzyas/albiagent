@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,22 +59,24 @@ const (
 	msgMentionResults
 	msgSessionCreated
 	msgCompactResult
+	msgRollbackResult
 	msgNotice
 	msgClose
 )
 
 type uiMsg struct {
-	kind       uiMsgKind
-	keyEvent   KeyEvent
-	sessionID  string
-	event      core.LoggedEvent
-	mentionSeq uint64
-	query      string
-	files      []string
-	created    *server.ManagedSession
-	compactRes core.CompactResult
-	err        error
-	text       string
+	kind        uiMsgKind
+	keyEvent    KeyEvent
+	sessionID   string
+	event       core.LoggedEvent
+	mentionSeq  uint64
+	query       string
+	files       []string
+	created     *server.ManagedSession
+	compactRes  core.CompactResult
+	rollbackRes core.RollbackResult
+	err         error
+	text        string
 }
 
 type uiQueue struct {
@@ -342,6 +345,26 @@ func (a *TuiApp) processBatch(msgs []uiMsg) (flushNow, schedule bool) {
 				AddLocalMessage(a.state, ItemNotice, m.err.Error())
 			} else if m.created != nil {
 				a.attachSession(m.created, true)
+				if m.text != "" {
+					AddLocalMessage(a.state, ItemNotice, m.text)
+				}
+			}
+			flushNow = true
+		case msgRollbackResult:
+			if m.err != nil {
+				AddLocalMessage(a.state, ItemError, m.err.Error())
+			} else {
+				msg := fmt.Sprintf("Rollback complete (%s).", m.rollbackRes.Scope)
+				if len(m.rollbackRes.RestoredFiles) > 0 {
+					msg = fmt.Sprintf("Rollback complete: restored %d workspace file(s).", len(m.rollbackRes.RestoredFiles))
+				}
+				if m.rollbackRes.UndoCheckpointNote != "" {
+					msg += " " + m.rollbackRes.UndoCheckpointNote
+				}
+				for _, w := range m.rollbackRes.Warnings {
+					msg += "\nWarning: " + w
+				}
+				AddLocalMessage(a.state, ItemNotice, msg)
 			}
 			flushNow = true
 		case msgCompactResult:
@@ -615,6 +638,8 @@ func (a *TuiApp) handleInput(ev KeyEvent) (needFlush bool) {
 		var queuedID string
 		if n := len(a.state.Queues.FollowUp); n > 0 {
 			queuedID = a.state.Queues.FollowUp[n-1].ID
+		} else if n := len(a.state.Queues.Insert); n > 0 {
+			queuedID = a.state.Queues.Insert[n-1].ID
 		} else if n := len(a.state.Queues.Steer); n > 0 {
 			queuedID = a.state.Queues.Steer[n-1].ID
 		}
@@ -916,6 +941,95 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			})
 			a.q.push(uiMsg{kind: msgSessionCreated, created: created, err: err})
 		}()
+	case "insert":
+		text := strings.TrimSpace(cmd.RawArgs)
+		if text == "" {
+			AddLocalMessage(a.state, ItemError, "Usage: /insert <text>")
+			return
+		}
+		if _, err := sess.Insert(text); err != nil {
+			AddLocalMessage(a.state, ItemError, err.Error())
+		}
+	case "checkpoints":
+		res, err := a.opts.Manager.Checkpoints(a.active.ID)
+		if err != nil {
+			AddLocalMessage(a.state, ItemError, err.Error())
+			return
+		}
+		AddLocalMessage(a.state, ItemNotice, FormatCheckpointsSummary(res.Checkpoints))
+	case "fork":
+		if !a.opts.Manager.CanCreate() {
+			AddLocalMessage(a.state, ItemNotice, "Forking sessions is disabled in single-session mode.")
+			return
+		}
+		if len(cmd.Args) > 1 {
+			AddLocalMessage(a.state, ItemError, "Usage: /fork [checkpointId]")
+			return
+		}
+		var targetID *string
+		if len(cmd.Args) == 1 {
+			idCopy := cmd.Args[0]
+			targetID = &idCopy
+		}
+		sourceID := a.active.ID
+		go func() {
+			forked, err := a.opts.Manager.Fork(a.appCtx, sourceID, server.ForkSessionOptions{TargetNodeID: targetID})
+			var note string
+			if forked != nil {
+				note = fmt.Sprintf("Forked into session %s.", forked.ID)
+			}
+			a.q.push(uiMsg{kind: msgSessionCreated, created: forked, text: note, err: err})
+		}()
+	case "branch":
+		if a.state.Status == "running" {
+			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /branch.")
+			return
+		}
+		if len(cmd.Args) != 1 {
+			AddLocalMessage(a.state, ItemError, "Usage: /branch <checkpointId|root>")
+			return
+		}
+		var targetID *string
+		if cmd.Args[0] != "root" {
+			idCopy := cmd.Args[0]
+			targetID = &idCopy
+		}
+		if err := sess.Branch(targetID); err != nil {
+			AddLocalMessage(a.state, ItemError, err.Error())
+		}
+	case "rollback":
+		if a.state.Status == "running" {
+			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /rollback.")
+			return
+		}
+		req := ResolveRollbackArgs(cmd.Args)
+		if req.Error != "" {
+			AddLocalMessage(a.state, ItemError, req.Error)
+			return
+		}
+		targetID := req.TargetID
+		if !req.ToRoot && targetID == nil {
+			cpRes, err := a.opts.Manager.Checkpoints(a.active.ID)
+			if err != nil {
+				AddLocalMessage(a.state, ItemError, err.Error())
+				return
+			}
+			targetID = defaultRollbackTarget(cpRes.Checkpoints)
+			if targetID == nil {
+				AddLocalMessage(a.state, ItemNotice, "Nothing to roll back.")
+				return
+			}
+		}
+		activeID := a.active.ID
+		opts := server.RollbackSessionOptions{
+			TargetID: targetID,
+			Mode:     req.Mode,
+			Scope:    req.Scope,
+		}
+		go func() {
+			res, err := a.opts.Manager.Rollback(a.appCtx, activeID, opts)
+			a.q.push(uiMsg{kind: msgRollbackResult, rollbackRes: res, err: err})
+		}()
 	case "workspace":
 		raw := strings.TrimSpace(cmd.RawArgs)
 		if raw == "" {
@@ -998,7 +1112,7 @@ func (a *TuiApp) flushRender() {
 
 	placeholderText := "Ask Albiagent anything… (/help for commands)"
 	if a.state.Status == "running" {
-		placeholderText = "Type to steer (Enter) or follow up (Alt+Enter)…"
+		placeholderText = "Type to steer (Enter), follow up (Alt+Enter), or /insert…"
 	}
 	prefixW := VisibleWidth(promptFirst)
 	laid := a.composer.Layout(
@@ -1071,4 +1185,22 @@ func (a *TuiApp) flushRender() {
 func RunTui(ctx context.Context, opts TuiOptions) error {
 	app := NewTuiApp(opts)
 	return app.Run(ctx)
+}
+
+func defaultRollbackTarget(cps []types.CheckpointInfo) *string {
+	var fallback *string
+	for _, cp := range slices.Backward(cps) {
+		if !cp.Active {
+			continue
+		}
+		if cp.Role == "user" {
+			id := cp.ID
+			return &id
+		}
+		if fallback == nil {
+			id := cp.ID
+			fallback = &id
+		}
+	}
+	return fallback
 }

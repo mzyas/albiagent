@@ -35,6 +35,9 @@ function SessionRow(props: { session: SessionSummary }) {
               !
             </Badge>
           </Show>
+          <Show when={props.session.forkedFrom}>
+            <Badge tone="neutral">fork</Badge>
+          </Show>
           <span data-waiting={props.session.pending > 0}>{status()}</span>
         </span>
       </Button>

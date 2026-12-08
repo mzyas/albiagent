@@ -61,9 +61,104 @@ type AfterToolCallResult struct {
 	Notice   *string
 }
 
-// SessionHooks holds optional lifecycle hooks around model requests and tool invocations.
+// BeforeTurnContext describes an interactive turn about to enter model/tool execution.
+type BeforeTurnContext struct {
+	SessionID     string
+	UserNodeID    string
+	Text          string
+	Cwd           string
+	WorkspaceMode types.WorkspaceMode
+}
+
+// BeforeTurnResult optionally blocks a turn, emits a notice, or injects extra mid-turn context.
+type BeforeTurnResult struct {
+	Block       bool
+	Reason      string
+	Notice      string
+	ExtraInsert string
+}
+
+// AfterTurnContext summarizes a completed turn after its final step finishes.
+type AfterTurnContext struct {
+	SessionID          string
+	UserNodeID         string
+	HeadNodeID         string
+	Status             string // "completed" | "aborted" | "error"
+	HadSideEffectTools bool
+	Cwd                string
+	WorkspaceMode      types.WorkspaceMode
+}
+
+// BeforeCompactContext exposes parameters before history compaction runs.
+type BeforeCompactContext struct {
+	SessionID    string
+	MessageCount int
+	Instructions string
+	Cwd          string
+}
+
+// BeforeCompactResult optionally vetoes manual or automatic compaction.
+type BeforeCompactResult struct {
+	Block  bool
+	Reason string
+}
+
+// BeforeForkContext identifies a fork source right before cloning its history prefix.
+type BeforeForkContext struct {
+	SourceSessionID string
+	TargetNodeID    *string
+	Cwd             string
+	WorkspaceMode   types.WorkspaceMode
+}
+
+// BeforeForkResult optionally blocks creating a fork.
+type BeforeForkResult struct {
+	Block  bool
+	Reason string
+}
+
+// AfterForkContext notifies plugins once a forked session is live and persisted.
+type AfterForkContext struct {
+	SourceSessionID string
+	ForkedSessionID string
+	TargetNodeID    *string
+}
+
+// BeforeRollbackContext describes a pending rollback right before modifying history or files.
+type BeforeRollbackContext struct {
+	SessionID     string
+	TargetNodeID  *string
+	Mode          types.RollbackMode
+	Scope         types.RollbackScope
+	Cwd           string
+	WorkspaceMode types.WorkspaceMode
+}
+
+// BeforeRollbackResult optionally blocks rolling back.
+type BeforeRollbackResult struct {
+	Block  bool
+	Reason string
+}
+
+// AfterRollbackContext reports the settled state after a rollback completes.
+type AfterRollbackContext struct {
+	SessionID     string
+	HeadNodeID    *string
+	Mode          types.RollbackMode
+	Scope         types.RollbackScope
+	RestoredFiles int
+}
+
+// SessionHooks holds optional lifecycle hooks around turns, model calls, tools, compact, fork, and rollback.
 type SessionHooks struct {
+	BeforeTurn      func(ctx context.Context, hctx BeforeTurnContext) (*BeforeTurnResult, error)
+	AfterTurn       func(ctx context.Context, hctx AfterTurnContext) error
 	BeforeModelCall func(ctx context.Context, hctx BeforeModelCallContext) (*BeforeModelCallResult, error)
 	BeforeToolCall  func(ctx context.Context, hctx BeforeToolCallContext) (*BeforeToolCallResult, error)
 	AfterToolCall   func(ctx context.Context, hctx AfterToolCallContext) (*AfterToolCallResult, error)
+	BeforeCompact   func(ctx context.Context, hctx BeforeCompactContext) (*BeforeCompactResult, error)
+	BeforeFork      func(ctx context.Context, hctx BeforeForkContext) (*BeforeForkResult, error)
+	AfterFork       func(ctx context.Context, hctx AfterForkContext) error
+	BeforeRollback  func(ctx context.Context, hctx BeforeRollbackContext) (*BeforeRollbackResult, error)
+	AfterRollback   func(ctx context.Context, hctx AfterRollbackContext) error
 }

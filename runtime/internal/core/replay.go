@@ -37,8 +37,12 @@ func EventsFromHistory(history []types.Message, riskOf func(tool string) Risk) [
 		}
 
 		if m.Role == "user" {
+			kind := ""
+			if m.Kind == "insert" {
+				kind = "insert"
+			}
 			if text != "" {
-				out = append(out, KernelEvent{Type: EventUser, Text: text})
+				out = append(out, KernelEvent{Type: EventUser, Text: text, NodeID: m.ID, Kind: kind})
 			} else {
 				var imgSummaries []string
 				for _, p := range m.Content {
@@ -47,7 +51,7 @@ func EventsFromHistory(history []types.Message, riskOf func(tool string) Risk) [
 					}
 				}
 				if len(imgSummaries) > 0 {
-					out = append(out, KernelEvent{Type: EventUser, Text: strings.Join(imgSummaries, " ")})
+					out = append(out, KernelEvent{Type: EventUser, Text: strings.Join(imgSummaries, " "), NodeID: m.ID, Kind: kind})
 				}
 			}
 			for _, p := range m.Content {
@@ -88,6 +92,7 @@ func EventsFromHistory(history []types.Message, riskOf func(tool string) Risk) [
 		out = append(out, KernelEvent{
 			Type:       EventAssistantEnd,
 			Text:       text,
+			NodeID:     m.ID,
 			StopReason: stop,
 			Usage:      usage,
 			Provider:   prov,

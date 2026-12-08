@@ -4,6 +4,7 @@ import type { ServerEvent } from "../protocol.ts";
 import { loadSecrets } from "./secrets.ts";
 import { loadSessions } from "./sessions.ts";
 import { dispatchBatch, resetChat, setChat } from "./store.ts";
+import { refreshTimeline, resetTimeline } from "./timeline.ts";
 import { noteEvent, resetWorkspace } from "./workspace.ts";
 
 /**
@@ -14,12 +15,25 @@ import { noteEvent, resetWorkspace } from "./workspace.ts";
 export function connect(session: string): () => void {
   resetChat();
   resetWorkspace();
+  resetTimeline();
   const batcher = createEventBatcher((events) => {
     dispatchBatch(events);
+    let shouldRefreshTimeline = false;
     for (const ev of events) {
       noteEvent(ev);
-      if (ev.type === "snapshot") void loadSecrets();
+      if (ev.type === "snapshot") {
+        void loadSecrets();
+        shouldRefreshTimeline = true;
+      } else if (
+        ev.type === "history_reset" ||
+        ev.type === "user" ||
+        ev.type === "assistant_end" ||
+        (ev.type === "status" && ev.state === "idle")
+      ) {
+        shouldRefreshTimeline = true;
+      }
     }
+    if (shouldRefreshTimeline) void refreshTimeline();
   });
   const es = new EventSource(
     apiUrl(`/events?session=${encodeURIComponent(session)}&token=${encodeURIComponent(apiToken())}`),

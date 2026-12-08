@@ -468,3 +468,63 @@ test("snapshot and workspace_changed track workspaceMode, cwd, instructions, and
   ] as never);
   assert.equal(explicit.workspaceMode, "general");
 });
+
+test("user/assistant nodeId, kind=insert, and queue_changed.insert preserve deep equality on legacy events", () => {
+  const s = feed([
+    {
+      type: "snapshot",
+      log: [
+        { type: "user", text: "first", nodeId: "n1", seq: 1 },
+        {
+          type: "assistant_end",
+          text: "reply",
+          nodeId: "n2",
+          usage,
+          provider: "p",
+          model: "m",
+          stopReason: "end_turn",
+          seq: 2,
+        },
+        { type: "user", text: "inserted note", nodeId: "n3", kind: "insert", source: "user", seq: 3 },
+      ],
+      live: null,
+      queues: {
+        steer: [],
+        insert: [{ id: "q_i1", kind: "insert", text: "queued insert", at: 4, source: "plugin:test" }],
+        followUp: [],
+      },
+      pending: [],
+      status: "running",
+      provider: "p",
+      model: "m",
+      providers: ["p"],
+    },
+  ] as never);
+
+  assert.equal(s.items[0]?.kind === "user" && s.items[0].nodeId, "n1");
+  assert.equal(s.items[1]?.kind === "assistant" && s.items[1].nodeId, "n2");
+  assert.deepEqual(s.items[2], {
+    kind: "user",
+    text: "inserted note",
+    nodeId: "n3",
+    insertKind: "insert",
+    source: "user",
+  });
+  assert.deepEqual(s.queues.insert, [
+    { id: "q_i1", kind: "insert", text: "queued insert", at: 4, source: "plugin:test" },
+  ]);
+
+  feed(
+    [
+      {
+        type: "queue_changed",
+        steer: [],
+        insert: [],
+        followUp: [{ id: "q_f1", kind: "follow_up", text: "later", at: 5 }],
+      },
+    ] as never,
+    s,
+  );
+  assert.equal(s.queues.insert.length, 0);
+  assert.equal(s.queues.followUp.length, 1);
+});

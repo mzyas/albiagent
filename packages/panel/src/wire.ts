@@ -29,13 +29,14 @@ export interface Usage {
   cacheReadTokens?: number;
 }
 
-export type QueueKind = "steer" | "follow_up";
+export type QueueKind = "steer" | "insert" | "follow_up";
 
 export interface QueuedInput {
   id: string;
   kind: QueueKind;
   text: string;
   at: number;
+  source?: string;
 }
 
 export interface LiveToolState {
@@ -84,10 +85,18 @@ export type WorkspaceMode = "none" | "general" | "coding";
 
 /** Events are what the page consumes: one per thing that happens in a session. */
 export type KernelEvent =
-  | { type: "user"; text: string }
+  | { type: "user"; text: string; nodeId?: string; kind?: string; source?: string }
   | { type: "text_delta"; text: string }
   | { type: "reasoning_delta"; text: string }
-  | { type: "assistant_end"; text: string; stopReason: StopReason; usage: Usage; provider: string; model: string }
+  | {
+      type: "assistant_end";
+      text: string;
+      nodeId?: string;
+      stopReason: StopReason;
+      usage: Usage;
+      provider: string;
+      model: string;
+    }
   | { type: "tool_call"; id: string; name: string; input: unknown; risk: Risk | "unknown" }
   | { type: "tool_update"; id: string; name: string; text?: string; status?: string; progress?: number }
   | {
@@ -102,7 +111,7 @@ export type KernelEvent =
     }
   | { type: "approval_resolved"; id: string; allow: boolean }
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
-  | { type: "queue_changed"; steer: QueuedInput[]; followUp: QueuedInput[] }
+  | { type: "queue_changed"; steer: QueuedInput[]; insert?: QueuedInput[]; followUp: QueuedInput[] }
   | { type: "task_start"; task: BackgroundTaskState }
   | { type: "task_update"; id: string; progress?: string; text?: string }
   | { type: "task_end"; task: BackgroundTaskState }
@@ -126,7 +135,7 @@ export interface Snapshot {
   log: LoggedEvent[];
   live: { text: string; reasoning: string } | null;
   liveTools?: LiveToolState[];
-  queues?: { steer: QueuedInput[]; followUp: QueuedInput[] };
+  queues?: { steer: QueuedInput[]; insert?: QueuedInput[]; followUp: QueuedInput[] };
   tasks?: BackgroundTaskState[];
   status: "idle" | "running";
   provider: string;
@@ -362,6 +371,12 @@ export interface WorkspaceFailure {
 
 // ---- sessions ---------------------------------------------------------------------------------
 
+export interface ForkOrigin {
+  sessionId: string;
+  nodeId?: string;
+  at: number;
+}
+
 /** One row of the session list: a session running in this server, or one saved on disk. */
 export interface SessionSummary {
   id: string;
@@ -370,6 +385,7 @@ export interface SessionSummary {
   /** The workspace the session works in. */
   cwd: string;
   workspaceMode?: WorkspaceMode;
+  forkedFrom?: ForkOrigin;
   provider: string;
   model: string;
   createdAt: number;
@@ -412,10 +428,63 @@ export interface UpdateWorkspaceBody {
   workspaceMode: WorkspaceMode;
 }
 
+/** `POST /sessions/:id/fork` */
+export interface ForkSessionBody {
+  targetNodeId?: string;
+  cwd?: string;
+  workspaceMode?: WorkspaceMode;
+  provider?: string;
+  model?: string;
+}
+
+/** `POST /sessions/:id/fork` response */
+export interface ForkSessionResponse {
+  session: SessionSummary;
+  forkedFrom: ForkOrigin;
+}
+
+export type RollbackScope = "conversation" | "workspace" | "both";
+export type RollbackMode = "before" | "after";
+export type SnapshotBackendKind = "git" | "file";
+
+/** `POST /sessions/:id/rollback` and `POST /sessions/:id/rollback/preview` */
+export interface RollbackBody {
+  targetId?: string | null;
+  mode?: RollbackMode;
+  scope?: RollbackScope;
+}
+
+export interface RollbackFileChange {
+  path: string;
+  action: "restore" | "recreate" | "delete";
+}
+
+export interface RollbackPreview {
+  targetHeadId: string | null;
+  scope: RollbackScope;
+  mode: RollbackMode;
+  droppedMessages: number;
+  workspaceAvailable: boolean;
+  backend?: SnapshotBackendKind;
+  partial?: boolean;
+  warnings?: string[];
+  files: RollbackFileChange[];
+}
+
+export interface RollbackResult {
+  headId: string | null;
+  scope: RollbackScope;
+  mode: RollbackMode;
+  restoredFiles: RollbackFileChange[];
+  undoSnapshotId?: string;
+  undoCheckpointNote?: string;
+  warnings?: string[];
+}
+
 /** Every session route answers `{ error, code }` with a 4xx status when it can't do what was asked. */
 export interface SessionFailure {
   error: string;
-  code: "invalid" | "not_found" | "unsupported";
+  code: "invalid" | "not_found" | "unsupported" | "conflict";
 }
 
 export interface CheckpointSummary {
@@ -423,9 +492,14 @@ export interface CheckpointSummary {
   parentId: string | null;
   at: number;
   role: "user" | "assistant";
-  kind: "message" | "compaction" | "notice";
+  kind: "message" | "insert" | "compaction" | "notice";
   preview: string;
   active: boolean;
+  isBranchTip?: boolean;
+  hasSnapshot?: boolean;
+  snapshotBackend?: SnapshotBackendKind;
+  snapshotPartial?: boolean;
+  snapshotWarnings?: string[];
 }
 
 export interface CheckpointsResponse {

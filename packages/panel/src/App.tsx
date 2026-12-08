@@ -4,6 +4,7 @@ import { Composer } from "./components/Composer.tsx";
 import { Conversation } from "./components/Conversation.tsx";
 import { KeysDialog } from "./components/KeysDialog.tsx";
 import { NewSessionDialog } from "./components/NewSessionDialog.tsx";
+import { RollbackDialog } from "./components/RollbackDialog.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { SidePane } from "./components/SidePane.tsx";
 import { TaskTray } from "./components/TaskTray.tsx";
@@ -58,6 +59,7 @@ export function App() {
       <KeysDialog open={keysOpen()} onClose={() => setKeysOpen(false)} />
       <NewSessionDialog open={newSessionOpen()} onClose={() => setNewSessionOpen(false)} />
       <WorkspaceDialog open={workspaceDialogOpen()} onClose={() => setWorkspaceDialogOpen(false)} />
+      <RollbackDialog />
     </div>
   );
 }

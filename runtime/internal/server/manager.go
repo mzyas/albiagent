@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
 	"github.com/mzyas/albiagent/runtime/internal/provider"
+	"github.com/mzyas/albiagent/runtime/internal/snapshot"
 	"github.com/mzyas/albiagent/runtime/internal/store"
 	"github.com/mzyas/albiagent/runtime/internal/tools"
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -26,6 +28,7 @@ const (
 	ManagerErrInvalid     ManagerErrorCode = "invalid"
 	ManagerErrNotFound    ManagerErrorCode = "not_found"
 	ManagerErrUnsupported ManagerErrorCode = "unsupported"
+	ManagerErrConflict    ManagerErrorCode = "conflict"
 )
 
 // ManagerError is a user-safe error emitted by SessionManager.
@@ -105,6 +108,8 @@ type ManagerOptions struct {
 	Cwd                  string
 	DefaultWorkspaceMode types.WorkspaceMode
 	Artifacts            types.ArtifactStore
+	SnapshotsDir         string
+	DisableSnapshots     bool
 	AutoCompact          *core.AutoCompactOptions
 	Secrets              types.SecretResolver
 	DisableSubagents     bool
@@ -112,6 +117,9 @@ type ManagerOptions struct {
 	DisableSkills        bool
 	McpConfigFile        string
 	McpServers           []tools.McpServerConfig
+	Plugins              []ManagerPlugin
+	HooksConfigFile      string
+	ExternalHookAdapter  core.ExternalHookAdapter
 	OnPackError          func(packID string, err error)
 	OnSaveError          func(err error)
 }
@@ -124,6 +132,22 @@ type CreateSessionOptions struct {
 	Model         string
 }
 
+// ForkSessionOptions configures cloning a prefix of an existing session into a new independent session.
+type ForkSessionOptions struct {
+	TargetNodeID  *string
+	Cwd           string
+	WorkspaceMode types.WorkspaceMode
+	Provider      string
+	Model         string
+}
+
+// RollbackSessionOptions configures previewing or applying timeline and/or workspace rollback.
+type RollbackSessionOptions struct {
+	TargetID *string
+	Mode     types.RollbackMode
+	Scope    types.RollbackScope
+}
+
 // OpenOverrides allows CLI callers to override workspace, provider, or model on resume.
 type OpenOverrides struct {
 	Cwd           string
@@ -134,10 +158,12 @@ type OpenOverrides struct {
 
 // ManagedSession represents one live Session managed by SessionManager.
 type ManagedSession struct {
-	ID        string
-	Session   *core.Session
-	CreatedAt int64
-	Recording *store.Recording
+	ID         string
+	Session    *core.Session
+	CreatedAt  int64
+	Recording  *store.Recording
+	ForkedFrom *types.ForkOrigin
+	Snapshots  *snapshot.Manager
 }
 
 const (
@@ -153,6 +179,13 @@ type openCall struct {
 	err      error
 }
 
+type installedManagerPlugin struct {
+	mu           sync.Mutex
+	plugin       ManagerPlugin
+	cleanups     []func()
+	uninstalling bool
+}
+
 // SessionManager orchestrates multiple concurrent live and persisted Sessions.
 type SessionManager struct {
 	options   ManagerOptions
@@ -164,6 +197,13 @@ type SessionManager struct {
 	primaryID *string
 	opening   map[string]*openCall
 	stops     map[string]func()
+
+	plugins          map[string]*installedManagerPlugin
+	pluginOrder      []string
+	sessionFactories map[int]SessionPluginFactory
+	factoryOrder     []int
+	commands         map[string]CommandHandler
+	nextPluginExtID  int
 
 	changeListeners  map[int]func()
 	addedListeners   map[int]func(*ManagedSession)
@@ -177,43 +217,51 @@ type SessionManager struct {
 	pending  sync.WaitGroup // creations, openings and deletions under way
 }
 
-// NewSessionManager constructs a multi-session manager.
-func NewSessionManager(opts ManagerOptions) *SessionManager {
+func newSessionManagerBase(opts ManagerOptions, canCreate bool) *SessionManager {
 	closing, shutDown := context.WithCancel(context.Background())
 	return &SessionManager{
 		closing:          closing,
 		shutDown:         shutDown,
 		options:          opts,
-		canCreate:        true,
+		canCreate:        canCreate,
 		live:             make(map[string]*ManagedSession),
 		opening:          make(map[string]*openCall),
 		stops:            make(map[string]func()),
+		plugins:          make(map[string]*installedManagerPlugin),
+		sessionFactories: make(map[int]SessionPluginFactory),
+		commands:         make(map[string]CommandHandler),
 		changeListeners:  make(map[int]func()),
 		addedListeners:   make(map[int]func(*ManagedSession)),
 		removedListeners: make(map[int]func(*ManagedSession)),
 	}
 }
 
+// NewSessionManager constructs a multi-session manager.
+func NewSessionManager(opts ManagerOptions) *SessionManager {
+	m := newSessionManagerBase(opts, true)
+	for _, p := range opts.Plugins {
+		if p == nil {
+			continue
+		}
+		if err := m.InstallPlugin(context.Background(), p); err != nil && opts.OnPackError != nil {
+			opts.OnPackError("plugin:"+p.ID(), err)
+		}
+	}
+	return m
+}
+
 // SingleSessionManager wraps one pre-built Session with canCreate=false.
 func SingleSessionManager(sess *core.Session) *SessionManager {
-	closing, shutDown := context.WithCancel(context.Background())
-	m := &SessionManager{
-		closing:  closing,
-		shutDown: shutDown,
-		options: ManagerOptions{
-			Registry: provider.NewRegistry(),
-			Cwd:      sess.Cwd(),
-		},
-		canCreate:        false,
-		live:             make(map[string]*ManagedSession),
-		opening:          make(map[string]*openCall),
-		stops:            make(map[string]func()),
-		changeListeners:  make(map[int]func()),
-		addedListeners:   make(map[int]func(*ManagedSession)),
-		removedListeners: make(map[int]func(*ManagedSession)),
+	m := newSessionManagerBase(ManagerOptions{
+		Registry: provider.NewRegistry(),
+		Cwd:      sess.Cwd(),
+	}, false)
+	sid := sess.SessionID()
+	if sid == "" {
+		sid = store.NewSessionID()
 	}
 	_, _ = m.add(&ManagedSession{
-		ID:        store.NewSessionID(),
+		ID:        sid,
 		Session:   sess,
 		CreatedAt: time.Now().UnixMilli(),
 	}) // cannot fail: nothing has disposed of this manager yet
@@ -367,7 +415,9 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	}
 	buildCtx, stopBuild := m.untilClosing(ctx)
 	defer stopBuild()
-	sess, err := m.build(buildCtx, buildSessionParams{
+	sessionID := store.NewSessionID()
+	sess, snapMgr, err := m.build(buildCtx, buildSessionParams{
+		sessionID:     sessionID,
 		cwd:           cwd,
 		workspaceMode: wsMode,
 		provider:      provID,
@@ -376,7 +426,7 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	if err != nil {
 		return nil, err
 	}
-	return m.start(sess, cwd, wsMode)
+	return m.start(sessionID, sess, snapMgr, cwd, wsMode, nil)
 }
 
 // UpdateWorkspace attaches a workspace to a `none` session or upgrades a `general` session to `coding`.
@@ -555,11 +605,13 @@ func (m *SessionManager) Delete(ctx context.Context, id string) error {
 		if err := m.options.Store.Delete(id); err != nil {
 			var se *store.Error
 			if managed != nil && errors.As(err, &se) && se.Code == store.ErrNotFound {
+				_ = snapshot.CleanupSession(m.options.SnapshotsDir, id)
 				return nil
 			}
 			return toManagerError(err)
 		}
 	}
+	_ = snapshot.CleanupSession(m.options.SnapshotsDir, id)
 	return nil
 }
 
@@ -612,6 +664,13 @@ func (m *SessionManager) Dispose(ctx context.Context) error {
 	}
 
 	m.mu.Lock()
+	pluginIDs := slices.Clone(m.pluginOrder)
+	m.mu.Unlock()
+	for _, id := range slices.Backward(pluginIDs) {
+		_, _ = m.RemovePlugin(ctx, id)
+	}
+
+	m.mu.Lock()
 	m.disposed = true
 	if m.changeTimer != nil {
 		m.changeTimer.Stop()
@@ -650,6 +709,7 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 			Title:         meta.Title,
 			Cwd:           meta.Cwd,
 			WorkspaceMode: wsMode,
+			ForkedFrom:    meta.ForkedFrom,
 			Provider:      meta.Provider,
 			Model:         meta.Model,
 			CreatedAt:     meta.CreatedAt,
@@ -750,11 +810,17 @@ func (m *SessionManager) Summarize(ms *ManagedSession) SessionSummary {
 		}
 	}
 
+	forkedFrom := ms.ForkedFrom
+	if forkedFrom == nil && ms.Recording != nil {
+		forkedFrom = ms.Recording.Info().ForkedFrom
+	}
+
 	return SessionSummary{
 		ID:            ms.ID,
 		Title:         title,
 		Cwd:           ms.Session.Cwd(),
 		WorkspaceMode: ms.Session.WorkspaceMode(),
+		ForkedFrom:    forkedFrom,
 		Provider:      ms.Session.ProviderID(),
 		Model:         ms.Session.Model(),
 		CreatedAt:     ms.CreatedAt,
@@ -857,12 +923,14 @@ func (m *SessionManager) Each(visit func(sess *core.Session, id string) func()) 
 }
 
 type buildSessionParams struct {
+	sessionID     string
 	cwd           string
 	workspaceMode types.WorkspaceMode
 	provider      string
 	model         string
 	history       []types.Message
 	tree          *types.SessionTreeState
+	forkedFrom    *types.ForkOrigin
 }
 
 func discoverSessionSkills(cwd, skillsDir string) []core.SkillEntry {
@@ -888,7 +956,7 @@ func hasToolWithName(list []*core.Tool, name string) bool {
 	return false
 }
 
-func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core.Session, error) {
+func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core.Session, *snapshot.Manager, error) {
 	var mcpPacks []*core.CapabilityPack
 	disposeMcp := func() {
 		for _, mp := range mcpPacks {
@@ -900,7 +968,7 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 
 	wsMode, err := types.ResolveWorkspaceMode(p.workspaceMode, p.cwd)
 	if err != nil {
-		return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
+		return nil, nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
 	}
 
 	var packs []*core.CapabilityPack
@@ -970,12 +1038,71 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 	}
 	packs = append(packs, mcpPacks...)
 
+	var snapMgr *snapshot.Manager
+	var sessionPlugins []core.Plugin
+	if strings.TrimSpace(m.options.SnapshotsDir) != "" && !m.options.DisableSnapshots && p.sessionID != "" {
+		snapMgr = snapshot.NewManager(snapshot.ManagerOptions{
+			Dir:       m.options.SnapshotsDir,
+			SessionID: p.sessionID,
+		})
+		sessionPlugins = append(sessionPlugins, snapshot.NewPlugin(snapMgr))
+	}
+
+	buildInfo := SessionBuildInfo{
+		SessionID:     p.sessionID,
+		Cwd:           p.cwd,
+		WorkspaceMode: wsMode,
+		Provider:      p.provider,
+		Model:         p.model,
+		ForkedFrom:    cloneForkOriginPtr(p.forkedFrom),
+	}
+	for _, factory := range m.snapshotFactories() {
+		list, ferr := factory(ctx, buildInfo)
+		if ferr != nil {
+			disposeMcp()
+			return nil, nil, &ManagerError{Code: ManagerErrInvalid, Message: ferr.Error()}
+		}
+		for _, pl := range list {
+			if pl != nil {
+				sessionPlugins = append(sessionPlugins, pl)
+			}
+		}
+	}
+
+	if strings.TrimSpace(m.options.HooksConfigFile) != "" {
+		hooksCfg, herr := core.LoadExternalHooksConfig(m.options.HooksConfigFile)
+		if herr != nil {
+			if m.options.OnPackError != nil {
+				m.options.OnPackError("hooks", herr)
+			}
+		} else if m.options.ExternalHookAdapter != nil {
+			for _, rule := range hooksCfg.Hooks {
+				if !rule.IsEnabled() {
+					continue
+				}
+				pl, berr := m.options.ExternalHookAdapter.BuildPlugin(rule)
+				if berr != nil {
+					if m.options.OnPackError != nil {
+						m.options.OnPackError("hook:"+rule.ID, berr)
+					}
+					continue
+				}
+				if pl != nil {
+					sessionPlugins = append(sessionPlugins, pl)
+				}
+			}
+		}
+	}
+
 	sess, err := core.NewSession(core.SessionOptions{
+		SessionID:     p.sessionID,
 		Providers:     m.options.Registry,
 		Provider:      p.provider,
 		Model:         p.model,
 		Tools:         m.options.Tools,
 		Packs:         packs,
+		Plugins:       sessionPlugins,
+		Orchestrator:  &managerOrchestratorBridge{m: m},
 		Cwd:           p.cwd,
 		WorkspaceMode: wsMode,
 		AutoApprove:   m.options.AutoApprove,
@@ -989,9 +1116,9 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 	})
 	if err != nil {
 		disposeMcp()
-		return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
+		return nil, nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
 	}
-	return sess, nil
+	return sess, snapMgr, nil
 }
 
 func (m *SessionManager) shouldSave() bool {
@@ -1004,21 +1131,35 @@ func (m *SessionManager) shouldSave() bool {
 	return true
 }
 
-func (m *SessionManager) start(sess *core.Session, cwd string, mode types.WorkspaceMode) (*ManagedSession, error) {
+func (m *SessionManager) start(
+	sessionID string,
+	sess *core.Session,
+	snapMgr *snapshot.Manager,
+	cwd string,
+	mode types.WorkspaceMode,
+	forkedFrom *types.ForkOrigin,
+) (*ManagedSession, error) {
 	var rec *store.Recording
-	id := store.NewSessionID()
+	id := sessionID
+	if id == "" {
+		id = store.NewSessionID()
+	}
 	if m.shouldSave() {
 		rec = m.options.Store.Record(sess.ProviderID(), sess.Model(), cwd, store.RecordingOptions{
+			ID:            id,
 			OnError:       m.options.OnSaveError,
 			WorkspaceMode: mode,
+			ForkedFrom:    forkedFrom,
 		})
 		id = rec.ID
 	}
 	ms := &ManagedSession{
-		ID:        id,
-		Session:   sess,
-		CreatedAt: time.Now().UnixMilli(),
-		Recording: rec,
+		ID:         id,
+		Session:    sess,
+		CreatedAt:  time.Now().UnixMilli(),
+		Recording:  rec,
+		ForkedFrom: cloneForkOriginPtr(forkedFrom),
+		Snapshots:  snapMgr,
 	}
 	return m.add(ms)
 }
@@ -1079,13 +1220,15 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 	// Not the caller's context: others may be waiting for this same opening.
 	buildCtx, stopBuild := m.untilClosing(context.Background())
 	defer stopBuild()
-	sess, err := m.build(buildCtx, buildSessionParams{
+	sess, snapMgr, err := m.build(buildCtx, buildSessionParams{
+		sessionID:     id,
 		cwd:           cwd,
 		workspaceMode: wsMode,
 		provider:      provID,
 		model:         modelID,
 		history:       loaded.Messages,
 		tree:          loaded.Tree,
+		forkedFrom:    loaded.Meta.ForkedFrom,
 	})
 	if err != nil {
 		return nil, err
@@ -1102,10 +1245,12 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 		}
 	}
 	return m.add(&ManagedSession{
-		ID:        id,
-		Session:   sess,
-		CreatedAt: loaded.Meta.CreatedAt,
-		Recording: rec,
+		ID:         id,
+		Session:    sess,
+		CreatedAt:  loaded.Meta.CreatedAt,
+		Recording:  rec,
+		ForkedFrom: cloneForkOriginPtr(loaded.Meta.ForkedFrom),
+		Snapshots:  snapMgr,
 	})
 }
 
@@ -1327,4 +1472,709 @@ func TrackSecrets(manager *SessionManager, sm *vault.SecretManager) func() {
 			}
 		}
 	})
+}
+
+// ---- Orchestration plugins, Fork, Checkpoints, and Rollback ------------------------------------
+
+func cloneForkOriginPtr(in *types.ForkOrigin) *types.ForkOrigin {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func cloneStrPtr(in *string) *string {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func isBuiltinCommandName(name string) bool {
+	switch name {
+	case "send",
+		"steer",
+		"insert",
+		"follow_up",
+		"cancel_queued",
+		"cancel_task",
+		"approve",
+		"abort",
+		"retry",
+		"switch",
+		"compact",
+		"clear",
+		"branch":
+		return true
+	default:
+		return false
+	}
+}
+
+type sessionManagerHost struct {
+	m      *SessionManager
+	record *installedManagerPlugin
+}
+
+func (h *sessionManagerHost) RegisterSessionPluginFactory(factory SessionPluginFactory) func() {
+	if factory == nil {
+		return func() {}
+	}
+	off := h.m.registerSessionPluginFactory(factory)
+	h.record.mu.Lock()
+	h.record.cleanups = append(h.record.cleanups, off)
+	h.record.mu.Unlock()
+	return off
+}
+
+func (h *sessionManagerHost) RegisterCommand(name string, handler CommandHandler) func() {
+	off := h.m.registerCommand(name, handler)
+	h.record.mu.Lock()
+	h.record.cleanups = append(h.record.cleanups, off)
+	h.record.mu.Unlock()
+	return off
+}
+
+func (h *sessionManagerHost) Sessions() []*ManagedSession   { return h.m.Sessions() }
+func (h *sessionManagerHost) Get(id string) *ManagedSession { return h.m.Get(id) }
+func (h *sessionManagerHost) Each(visit func(sess *core.Session, id string) func()) func() {
+	return h.m.Each(visit)
+}
+func (h *sessionManagerHost) Create(ctx context.Context, opts CreateSessionOptions) (*ManagedSession, error) {
+	return h.m.Create(ctx, opts)
+}
+func (h *sessionManagerHost) Fork(ctx context.Context, sourceID string, opts ForkSessionOptions) (*ManagedSession, error) {
+	return h.m.Fork(ctx, sourceID, opts)
+}
+func (h *sessionManagerHost) PreviewRollback(ctx context.Context, sessionID string, opts RollbackSessionOptions) (core.RollbackPreview, error) {
+	return h.m.PreviewRollback(ctx, sessionID, opts)
+}
+func (h *sessionManagerHost) Rollback(ctx context.Context, sessionID string, opts RollbackSessionOptions) (core.RollbackResult, error) {
+	return h.m.Rollback(ctx, sessionID, opts)
+}
+
+func (m *SessionManager) registerSessionPluginFactory(factory SessionPluginFactory) func() {
+	m.mu.Lock()
+	m.nextPluginExtID++
+	id := m.nextPluginExtID
+	m.sessionFactories[id] = factory
+	m.factoryOrder = append(m.factoryOrder, id)
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.sessionFactories, id)
+		m.factoryOrder = slices.DeleteFunc(m.factoryOrder, func(fid int) bool { return fid == id })
+		m.mu.Unlock()
+	}
+}
+
+func (m *SessionManager) snapshotFactories() []SessionPluginFactory {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]SessionPluginFactory, 0, len(m.factoryOrder))
+	for _, id := range m.factoryOrder {
+		if fn := m.sessionFactories[id]; fn != nil {
+			out = append(out, fn)
+		}
+	}
+	return out
+}
+
+func (m *SessionManager) registerCommand(name string, handler CommandHandler) func() {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || handler == nil || isBuiltinCommandName(trimmed) {
+		return func() {}
+	}
+	m.mu.Lock()
+	if _, exists := m.commands[trimmed]; exists {
+		m.mu.Unlock()
+		return func() {}
+	}
+	m.commands[trimmed] = handler
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.commands, trimmed)
+		m.mu.Unlock()
+	}
+}
+
+func (m *SessionManager) dispatchCommand(ctx context.Context, name string, cctx CommandContext) (map[string]any, bool, error) {
+	m.mu.Lock()
+	handler := m.commands[name]
+	m.mu.Unlock()
+	if handler == nil {
+		return nil, false, nil
+	}
+	res, err := handler(ctx, cctx)
+	return res, true, err
+}
+
+// InstallPlugin installs an orchestration-level ManagerPlugin onto this SessionManager.
+func (m *SessionManager) InstallPlugin(ctx context.Context, p ManagerPlugin) error {
+	if p == nil || strings.TrimSpace(p.ID()) == "" {
+		return &ManagerError{Code: ManagerErrInvalid, Message: "Plugin id must not be empty."}
+	}
+	id := p.ID()
+
+	m.mu.Lock()
+	if m.disposed || m.closing.Err() != nil {
+		m.mu.Unlock()
+		return shuttingDown()
+	}
+	if _, exists := m.plugins[id]; exists {
+		m.mu.Unlock()
+		return &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Manager plugin %q is already installed.", id)}
+	}
+	rec := &installedManagerPlugin{plugin: p}
+	m.plugins[id] = rec
+	m.pluginOrder = append(m.pluginOrder, id)
+	m.mu.Unlock()
+
+	host := &sessionManagerHost{m: m, record: rec}
+	if err := p.Install(ctx, host); err != nil {
+		cleanupManagerPluginRecord(rec)
+		m.mu.Lock()
+		delete(m.plugins, id)
+		m.pluginOrder = slices.DeleteFunc(m.pluginOrder, func(pid string) bool { return pid == id })
+		m.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// RemovePlugin uninstalls a ManagerPlugin by ID and cleans up its registered factories and commands.
+func (m *SessionManager) RemovePlugin(ctx context.Context, id string) (bool, error) {
+	m.mu.Lock()
+	rec, ok := m.plugins[id]
+	if !ok || rec.uninstalling {
+		m.mu.Unlock()
+		return false, nil
+	}
+	rec.uninstalling = true
+	delete(m.plugins, id)
+	m.pluginOrder = slices.DeleteFunc(m.pluginOrder, func(pid string) bool { return pid == id })
+	m.mu.Unlock()
+
+	err := rec.plugin.Uninstall(ctx)
+	cleanupManagerPluginRecord(rec)
+	return true, err
+}
+
+func cleanupManagerPluginRecord(rec *installedManagerPlugin) {
+	rec.mu.Lock()
+	cleanups := rec.cleanups
+	rec.cleanups = nil
+	rec.mu.Unlock()
+	for _, fn := range slices.Backward(cleanups) {
+		if fn != nil {
+			fn()
+		}
+	}
+}
+
+func nodeMapFromTree(tree *types.SessionTreeState) map[string]*types.HistoryNode {
+	if tree == nil {
+		return map[string]*types.HistoryNode{}
+	}
+	out := make(map[string]*types.HistoryNode, len(tree.Nodes))
+	for i := range tree.Nodes {
+		n := tree.Nodes[i]
+		out[n.ID] = &n
+	}
+	return out
+}
+
+func (m *SessionManager) resolveForkWorkspace(baseCwd string, baseMode types.WorkspaceMode, optCwd string, optMode types.WorkspaceMode) (string, types.WorkspaceMode, error) {
+	trimmedOptCwd := strings.TrimSpace(optCwd)
+	if optMode != "" {
+		parsed, ok := types.ParseWorkspaceMode(string(optMode))
+		if !ok {
+			return "", "", &ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode (expected none, general, or coding)."}
+		}
+		if parsed == types.WorkspaceModeNone {
+			if trimmedOptCwd != "" {
+				return "", "", &ManagerError{Code: ManagerErrInvalid, Message: "No workspace folder may be set when workspace mode is none."}
+			}
+			return "", types.WorkspaceModeNone, nil
+		}
+		target := optCwd
+		if trimmedOptCwd == "" {
+			target = baseCwd
+		}
+		cwd, err := CheckWorkspace(target)
+		if err != nil {
+			return "", "", err
+		}
+		return cwd, parsed, nil
+	}
+	if trimmedOptCwd != "" {
+		cwd, err := CheckWorkspace(optCwd)
+		if err != nil {
+			return "", "", err
+		}
+		mode := baseMode
+		if mode == "" || mode == types.WorkspaceModeNone {
+			mode = types.WorkspaceModeCoding
+		}
+		return cwd, mode, nil
+	}
+	if baseMode == "" {
+		if strings.TrimSpace(baseCwd) == "" {
+			return "", types.WorkspaceModeNone, nil
+		}
+		baseMode = types.WorkspaceModeCoding
+	}
+	if baseMode == types.WorkspaceModeNone {
+		return "", types.WorkspaceModeNone, nil
+	}
+	cwd, err := CheckWorkspace(baseCwd)
+	if err != nil {
+		return "", "", err
+	}
+	return cwd, baseMode, nil
+}
+
+// Fork clones the active linear prefix of sourceID up to opts.TargetNodeID (or current head)
+// into a brand-new independent ManagedSession with provenance recorded in ForkedFrom.
+func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSessionOptions) (*ManagedSession, error) {
+	if strings.TrimSpace(sourceID) == "" {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Source session id is required."}
+	}
+	done, err := m.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
+	sourceLive := m.Get(sourceID)
+
+	var (
+		treePrefix       types.SessionTreeState
+		resolvedTargetID *string
+		baseCwd          string
+		baseMode         types.WorkspaceMode
+		baseProv         string
+		baseModel        string
+	)
+
+	if sourceLive != nil {
+		if err := sourceLive.Session.RunBeforeForkHooks(ctx, opts.TargetNodeID); err != nil {
+			return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
+		}
+		treePrefix, resolvedTargetID, err = sourceLive.Session.ExportForkPrefix(opts.TargetNodeID)
+		if err != nil {
+			return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
+		}
+		baseCwd = sourceLive.Session.Cwd()
+		baseMode = sourceLive.Session.WorkspaceMode()
+		baseProv = sourceLive.Session.ProviderID()
+		baseModel = sourceLive.Session.Model()
+	} else {
+		if m.options.Store == nil {
+			return nil, &ManagerError{Code: ManagerErrNotFound, Message: "No such session."}
+		}
+		loaded, lerr := m.options.Store.Load(sourceID)
+		if lerr != nil {
+			return nil, toManagerError(lerr)
+		}
+		nodeMap := nodeMapFromTree(loaded.Tree)
+		if opts.TargetNodeID != nil && *opts.TargetNodeID != "" {
+			if _, ok := nodeMap[*opts.TargetNodeID]; !ok {
+				return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Unknown checkpoint: %s", *opts.TargetNodeID)}
+			}
+			t := *opts.TargetNodeID
+			resolvedTargetID = &t
+		} else if loaded.Tree != nil && loaded.Tree.HeadID != nil {
+			h := *loaded.Tree.HeadID
+			resolvedTargetID = &h
+		}
+		if resolvedTargetID != nil {
+			branch, _ := types.ReconstructBranchHistory(nodeMap, resolvedTargetID)
+			treePrefix = core.CloneTreePrefix(branch)
+		}
+		baseCwd = loaded.Meta.Cwd
+		baseMode = loaded.Meta.WorkspaceMode
+		baseProv = loaded.Meta.Provider
+		baseModel = loaded.Meta.Model
+	}
+
+	cwd, wsMode, err := m.resolveForkWorkspace(baseCwd, baseMode, opts.Cwd, opts.WorkspaceMode)
+	if err != nil {
+		return nil, err
+	}
+
+	provID := opts.Provider
+	origProv := baseProv
+	if provID == "" {
+		if baseProv != "" && m.options.Registry != nil && m.options.Registry.Has(baseProv) {
+			provID = baseProv
+		} else {
+			provID = m.options.Provider
+		}
+	}
+	if m.options.Registry == nil || !m.options.Registry.Has(provID) {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Unknown provider %q.", provID)}
+	}
+	modelID := opts.Model
+	if modelID == "" && provID == origProv {
+		modelID = baseModel
+	}
+
+	origin := types.ForkOrigin{
+		SessionID: sourceID,
+		At:        time.Now().UnixMilli(),
+	}
+	if resolvedTargetID != nil {
+		origin.NodeID = *resolvedTargetID
+	}
+
+	prefixNodeMap := nodeMapFromTree(&treePrefix)
+	_, histMsgs := types.ReconstructBranchHistory(prefixNodeMap, treePrefix.HeadID)
+
+	newID := store.NewSessionID()
+	buildCtx, stopBuild := m.untilClosing(ctx)
+	defer stopBuild()
+	sess, snapMgr, err := m.build(buildCtx, buildSessionParams{
+		sessionID:     newID,
+		cwd:           cwd,
+		workspaceMode: wsMode,
+		provider:      provID,
+		model:         modelID,
+		history:       histMsgs,
+		tree:          &treePrefix,
+		forkedFrom:    &origin,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var rec *store.Recording
+	if m.shouldSave() {
+		rec, err = m.options.Store.CreateFork(sess.ProviderID(), sess.Model(), cwd, treePrefix, origin, store.RecordingOptions{
+			ID:            newID,
+			OnError:       m.options.OnSaveError,
+			WorkspaceMode: wsMode,
+			ForkedFrom:    &origin,
+		})
+		if err != nil {
+			_ = sess.Dispose(context.Background())
+			return nil, toManagerError(err)
+		}
+	}
+
+	ms, err := m.add(&ManagedSession{
+		ID:         newID,
+		Session:    sess,
+		CreatedAt:  origin.At,
+		Recording:  rec,
+		ForkedFrom: cloneForkOriginPtr(&origin),
+		Snapshots:  snapMgr,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if sourceLive != nil {
+		sourceLive.Session.RunAfterForkHooks(ctx, ms.ID, resolvedTargetID)
+	}
+	return ms, nil
+}
+
+// Checkpoints returns the session's conversation timeline enriched with workspace snapshot metadata.
+func (m *SessionManager) Checkpoints(sessionID string) (CheckpointsResponse, error) {
+	ms := m.Get(sessionID)
+	if ms == nil {
+		return CheckpointsResponse{}, &ManagerError{Code: ManagerErrNotFound, Message: "No such session."}
+	}
+	tree := ms.Session.TreeState()
+	cps := ms.Session.Checkpoints()
+	if cps == nil {
+		cps = []types.CheckpointInfo{}
+	}
+	if ms.Snapshots != nil && strings.TrimSpace(ms.Session.Cwd()) != "" {
+		nodeMap := nodeMapFromTree(&tree)
+		for i := range cps {
+			id := cps[i].ID
+			branch, _ := types.ReconstructBranchHistory(nodeMap, &id)
+			branchIDs := make([]string, len(branch))
+			for j, bn := range branch {
+				branchIDs[j] = bn.ID
+			}
+			mode := types.RollbackAfter
+			if cps[i].Role == "user" {
+				mode = types.RollbackBefore
+			}
+			if meta, ok := ms.Snapshots.LookupForRollback(branchIDs, id, mode); ok {
+				cps[i].HasSnapshot = true
+				cps[i].SnapshotBackend = meta.Backend
+				cps[i].SnapshotPartial = meta.Partial
+				if len(meta.Warnings) > 0 {
+					cps[i].SnapshotWarnings = slices.Clone(meta.Warnings)
+				}
+			}
+		}
+	}
+	return CheckpointsResponse{
+		HeadID:      tree.HeadID,
+		Checkpoints: cps,
+	}, nil
+}
+
+type rollbackPlan struct {
+	scope           types.RollbackScope
+	mode            types.RollbackMode
+	targetHeadID    *string
+	droppedMessages int
+	hasSnap         bool
+	snap            snapshot.SnapshotMeta
+}
+
+func (m *SessionManager) resolveRollbackPlan(ms *ManagedSession, opts RollbackSessionOptions) (rollbackPlan, error) {
+	tree := ms.Session.TreeState()
+	nodeMap := nodeMapFromTree(&tree)
+
+	var normTarget *string
+	var targetNode *types.HistoryNode
+	if opts.TargetID != nil && strings.TrimSpace(*opts.TargetID) != "" {
+		id := *opts.TargetID
+		n, ok := nodeMap[id]
+		if !ok {
+			return rollbackPlan{}, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Unknown checkpoint: %s", id)}
+		}
+		targetNode = n
+		normTarget = &id
+	}
+
+	mode := opts.Mode
+	if mode != "" {
+		parsed, ok := types.ParseRollbackMode(string(mode))
+		if !ok {
+			return rollbackPlan{}, &ManagerError{Code: ManagerErrInvalid, Message: "Invalid rollback mode (expected before or after)."}
+		}
+		mode = parsed
+	} else if targetNode != nil && targetNode.Message.Role == "user" {
+		mode = types.RollbackBefore
+	} else {
+		mode = types.RollbackAfter
+	}
+
+	scope := opts.Scope
+	if scope != "" {
+		parsed, ok := types.ParseRollbackScope(string(scope))
+		if !ok {
+			return rollbackPlan{}, &ManagerError{Code: ManagerErrInvalid, Message: "Invalid rollback scope (expected conversation, workspace, or both)."}
+		}
+		scope = parsed
+	} else if strings.TrimSpace(ms.Session.Cwd()) != "" && ms.Snapshots != nil {
+		scope = types.RollbackBoth
+	} else {
+		scope = types.RollbackConversation
+	}
+
+	var targetHeadID *string
+	if normTarget != nil {
+		if mode == types.RollbackBefore {
+			targetHeadID = cloneStrPtr(targetNode.ParentID)
+		} else {
+			targetHeadID = cloneStrPtr(normTarget)
+		}
+	}
+
+	curBranch, _ := types.ReconstructBranchHistory(nodeMap, tree.HeadID)
+	var nextBranch []*types.HistoryNode
+	if scope == types.RollbackWorkspace {
+		nextBranch = curBranch
+		targetHeadID = cloneStrPtr(tree.HeadID)
+	} else {
+		nextBranch, _ = types.ReconstructBranchHistory(nodeMap, targetHeadID)
+	}
+
+	keepSet := make(map[string]struct{}, len(nextBranch))
+	for _, n := range nextBranch {
+		keepSet[n.ID] = struct{}{}
+	}
+	dropped := 0
+	for _, n := range curBranch {
+		if _, kept := keepSet[n.ID]; !kept {
+			dropped++
+		}
+	}
+
+	var snapLookupBranch []*types.HistoryNode
+	targetIDStr := ""
+	if normTarget != nil {
+		targetIDStr = *normTarget
+		snapLookupBranch, _ = types.ReconstructBranchHistory(nodeMap, normTarget)
+	} else {
+		snapLookupBranch = curBranch
+	}
+	branchIDs := make([]string, len(snapLookupBranch))
+	for i, n := range snapLookupBranch {
+		branchIDs[i] = n.ID
+	}
+
+	var snapMeta snapshot.SnapshotMeta
+	hasSnap := false
+	if ms.Snapshots != nil && strings.TrimSpace(ms.Session.Cwd()) != "" {
+		snapMeta, hasSnap = ms.Snapshots.LookupForRollback(branchIDs, targetIDStr, mode)
+	}
+
+	return rollbackPlan{
+		scope:           scope,
+		mode:            mode,
+		targetHeadID:    targetHeadID,
+		droppedMessages: dropped,
+		hasSnap:         hasSnap,
+		snap:            snapMeta,
+	}, nil
+}
+
+func mergeUniqueWarnings(lists ...[]string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, list := range lists {
+		for _, w := range list {
+			if w == "" {
+				continue
+			}
+			if _, ok := seen[w]; ok {
+				continue
+			}
+			seen[w] = struct{}{}
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// PreviewRollback computes the conversation and workspace file impact of a rollback without modifying state.
+func (m *SessionManager) PreviewRollback(ctx context.Context, sessionID string, opts RollbackSessionOptions) (core.RollbackPreview, error) {
+	ms := m.Get(sessionID)
+	if ms == nil {
+		return core.RollbackPreview{}, &ManagerError{Code: ManagerErrNotFound, Message: "No such session."}
+	}
+	plan, err := m.resolveRollbackPlan(ms, opts)
+	if err != nil {
+		return core.RollbackPreview{}, err
+	}
+
+	files := []core.RollbackFileChange{}
+	var warnings []string
+	var backend *types.SnapshotBackendKind
+	workspaceAvailable := false
+	partial := false
+
+	if plan.hasSnap {
+		be := plan.snap.Backend
+		backend = &be
+		partial = plan.snap.Partial
+		warnings = mergeUniqueWarnings(plan.snap.Warnings)
+		entries, diffWarns, derr := ms.Snapshots.PreviewRestore(ctx, ms.Session.Cwd(), plan.snap)
+		if derr != nil {
+			warnings = mergeUniqueWarnings(warnings, []string{derr.Error()})
+		} else {
+			workspaceAvailable = true
+			if len(diffWarns) > 0 && be == types.SnapshotBackendFile {
+				partial = true
+			}
+			for _, e := range entries {
+				files = append(files, core.RollbackFileChange{
+					Path:   e.Path,
+					Action: string(e.Action),
+				})
+			}
+			warnings = mergeUniqueWarnings(warnings, diffWarns)
+		}
+	} else if plan.scope != types.RollbackConversation {
+		warnings = []string{"No workspace snapshot is available for this checkpoint."}
+	}
+
+	return core.RollbackPreview{
+		TargetHeadID:       plan.targetHeadID,
+		Scope:              plan.scope,
+		Mode:               plan.mode,
+		DroppedMessages:    plan.droppedMessages,
+		WorkspaceAvailable: workspaceAvailable,
+		Backend:            backend,
+		Partial:            partial,
+		Warnings:           warnings,
+		Files:              files,
+	}, nil
+}
+
+// Rollback atomically rewinds conversation history and/or workspace files to a checkpoint.
+func (m *SessionManager) Rollback(ctx context.Context, sessionID string, opts RollbackSessionOptions) (core.RollbackResult, error) {
+	ms := m.Get(sessionID)
+	if ms == nil {
+		return core.RollbackResult{}, &ManagerError{Code: ManagerErrNotFound, Message: "No such session."}
+	}
+	plan, err := m.resolveRollbackPlan(ms, opts)
+	if err != nil {
+		return core.RollbackResult{}, err
+	}
+
+	if plan.scope != types.RollbackConversation && !plan.hasSnap {
+		msg := "No workspace snapshot is available for this checkpoint."
+		if plan.scope == types.RollbackBoth {
+			msg = "No workspace snapshot is available for this checkpoint; use conversation-only rollback instead."
+		}
+		return core.RollbackResult{}, &ManagerError{Code: ManagerErrInvalid, Message: msg}
+	}
+
+	if herr := ms.Session.RunBeforeRollbackHooks(ctx, opts.TargetID, plan.mode, plan.scope); herr != nil {
+		return core.RollbackResult{}, &ManagerError{Code: ManagerErrInvalid, Message: herr.Error()}
+	}
+
+	restoredFiles := []core.RollbackFileChange{}
+	var warnings []string
+	var undoID string
+	var applyWorkspace func() (string, error)
+
+	if plan.scope != types.RollbackConversation {
+		applyWorkspace = func() (string, error) {
+			res, rerr := ms.Snapshots.Restore(ctx, ms.Session.Cwd(), plan.snap)
+			if rerr != nil {
+				return "", rerr
+			}
+			undoID = res.UndoSnapshotID
+			for _, f := range res.RestoredFiles {
+				restoredFiles = append(restoredFiles, core.RollbackFileChange{
+					Path:   f.Path,
+					Action: string(f.Action),
+				})
+			}
+			warnings = mergeUniqueWarnings(warnings, plan.snap.Warnings, res.Warnings)
+			if plan.scope == types.RollbackWorkspace {
+				return fmt.Sprintf("Restored %d workspace file(s) from snapshot.", len(restoredFiles)), nil
+			}
+			return fmt.Sprintf("Rolled back conversation and restored %d workspace file(s).", len(restoredFiles)), nil
+		}
+	}
+
+	if rerr := ms.Session.RollbackTimeline(ctx, plan.targetHeadID, plan.scope, applyWorkspace); rerr != nil {
+		if errors.Is(rerr, core.ErrTurnRunning) {
+			return core.RollbackResult{}, &ManagerError{Code: ManagerErrConflict, Message: rerr.Error()}
+		}
+		return core.RollbackResult{}, &ManagerError{Code: ManagerErrInvalid, Message: rerr.Error()}
+	}
+
+	finalHead := ms.Session.TreeState().HeadID
+	ms.Session.RunAfterRollbackHooks(ctx, finalHead, plan.mode, plan.scope, len(restoredFiles))
+	m.changed()
+
+	undoNote := ""
+	if undoID != "" {
+		undoNote = fmt.Sprintf("Saved pre-rollback safety snapshot %s.", undoID)
+	}
+	return core.RollbackResult{
+		HeadID:             finalHead,
+		Scope:              plan.scope,
+		Mode:               plan.mode,
+		RestoredFiles:      restoredFiles,
+		UndoSnapshotID:     undoID,
+		UndoCheckpointNote: undoNote,
+		Warnings:           warnings,
+	}, nil
 }

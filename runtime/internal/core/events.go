@@ -51,6 +51,9 @@ type KernelEvent struct {
 	// Common / text fields
 	Text    string
 	Message string
+	NodeID  string
+	Kind    string
+	Source  string
 
 	// assistant_end
 	StopReason types.StopReason
@@ -74,6 +77,7 @@ type KernelEvent struct {
 
 	// queue_changed
 	Steer    []types.QueuedInput
+	Insert   []types.QueuedInput
 	FollowUp []types.QueuedInput
 
 	// task_*
@@ -113,7 +117,18 @@ func (e KernelEvent) MarshalJSON() ([]byte, error) {
 func (e KernelEvent) toWireMap() map[string]any {
 	m := map[string]any{"type": e.Type}
 	switch e.Type {
-	case EventUser, EventTextDelta, EventReasoningDelta, EventNotice:
+	case EventUser:
+		m["text"] = e.Text
+		if e.NodeID != "" {
+			m["nodeId"] = e.NodeID
+		}
+		if e.Kind != "" {
+			m["kind"] = e.Kind
+		}
+		if e.Source != "" {
+			m["source"] = e.Source
+		}
+	case EventTextDelta, EventReasoningDelta, EventNotice:
 		m["text"] = e.Text
 	case EventError:
 		m["message"] = e.Message
@@ -123,6 +138,9 @@ func (e KernelEvent) toWireMap() map[string]any {
 		m["usage"] = e.Usage
 		m["provider"] = e.Provider
 		m["model"] = e.Model
+		if e.NodeID != "" {
+			m["nodeId"] = e.NodeID
+		}
 	case EventToolCall:
 		in := e.Input
 		if len(in) == 0 {
@@ -175,11 +193,16 @@ func (e KernelEvent) toWireMap() map[string]any {
 		if steer == nil {
 			steer = []types.QueuedInput{}
 		}
+		insert := e.Insert
+		if insert == nil {
+			insert = []types.QueuedInput{}
+		}
 		follow := e.FollowUp
 		if follow == nil {
 			follow = []types.QueuedInput{}
 		}
 		m["steer"] = steer
+		m["insert"] = insert
 		m["followUp"] = follow
 	case EventTaskStart, EventTaskEnd:
 		m["task"] = e.Task
@@ -234,9 +257,10 @@ func (l LoggedEvent) MarshalJSON() ([]byte, error) {
 	return marshalEventNoEscape(m)
 }
 
-// QueuesSnapshot represents steer and followUp queues in Snapshot.
+// QueuesSnapshot represents steer, insert, and followUp queues in Snapshot.
 type QueuesSnapshot struct {
 	Steer    []types.QueuedInput `json:"steer"`
+	Insert   []types.QueuedInput `json:"insert,omitempty"`
 	FollowUp []types.QueuedInput `json:"followUp"`
 }
 
