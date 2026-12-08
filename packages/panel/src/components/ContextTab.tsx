@@ -5,9 +5,9 @@ import { formatBytes } from "../lib/workspace.ts";
 import { liveModels, loadLiveModels } from "../state/models.ts";
 import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
-import { openPane } from "../state/ui.ts";
+import { openPane, setWorkspaceDialogOpen } from "../state/ui.ts";
 import { changes, dataOf, openFile } from "../state/workspace.ts";
-import { Button } from "../ui/index.ts";
+import { Badge, Button } from "../ui/index.ts";
 
 /** What the model is working with: the workspace, the instructions it was given, and how much it has used. */
 export function ContextTab() {
@@ -27,8 +27,23 @@ export function ContextTab() {
     <div class="context">
       <section>
         <h3>Workspace</h3>
-        <p class="path" title={chat.cwd}>
-          {chat.cwd || "—"}
+        <div class="pane-row">
+          <Badge tone={chat.workspaceMode === "none" ? "neutral" : "working"}>
+            {chat.workspaceMode === "none" ? "No workspace" : chat.workspaceMode === "general" ? "General" : "Coding"}
+          </Badge>
+          <Show when={chat.workspaceMode !== "coding"}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={chat.status === "running"}
+              onClick={() => setWorkspaceDialogOpen(true)}
+            >
+              {chat.workspaceMode === "none" ? "+ Add workspace" : "Enable Coding mode"}
+            </Button>
+          </Show>
+        </div>
+        <p class="path" title={chat.cwd || undefined}>
+          {chat.cwd || "No local folder attached."}
         </p>
         <Show when={git()?.git && git()?.branch}>
           <p class="muted">on {git()?.branch}</p>

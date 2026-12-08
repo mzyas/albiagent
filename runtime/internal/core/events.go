@@ -9,7 +9,7 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
-// KernelEventType enumerates all 18 kernel event types emitted by Session.
+// KernelEventType enumerates all 19 kernel event types emitted by Session.
 type KernelEventType string
 
 const (
@@ -28,6 +28,7 @@ const (
 	EventTaskEnd          KernelEventType = "task_end"
 	EventHistoryReset     KernelEventType = "history_reset"
 	EventProviderChanged  KernelEventType = "provider_changed"
+	EventWorkspaceChanged KernelEventType = "workspace_changed"
 	EventStatus           KernelEventType = "status"
 	EventNotice           KernelEventType = "notice"
 	EventError            KernelEventType = "error"
@@ -86,6 +87,12 @@ type KernelEvent struct {
 	// status
 	State    string
 	CanRetry *bool
+
+	// workspace_changed
+	Cwd           string
+	WorkspaceMode types.WorkspaceMode
+	Instructions  []types.InstructionInfo
+	Skills        []types.SkillInfo
 }
 
 func marshalEventNoEscape(v any) ([]byte, error) {
@@ -190,6 +197,19 @@ func (e KernelEvent) toWireMap() map[string]any {
 	case EventProviderChanged:
 		m["provider"] = e.Provider
 		m["model"] = e.Model
+	case EventWorkspaceChanged:
+		inst := e.Instructions
+		if inst == nil {
+			inst = []types.InstructionInfo{}
+		}
+		sk := e.Skills
+		if sk == nil {
+			sk = []types.SkillInfo{}
+		}
+		m["cwd"] = e.Cwd
+		m["workspaceMode"] = e.WorkspaceMode
+		m["instructions"] = inst
+		m["skills"] = sk
 	case EventStatus:
 		m["state"] = e.State
 		if e.CanRetry != nil {
@@ -241,18 +261,19 @@ func (b *liveBuffer) draft() *LiveDraft {
 
 // Snapshot is the state payload pushed on SSE attach and history resets.
 type Snapshot struct {
-	Log          []LoggedEvent               `json:"log"`
-	Live         *LiveDraft                  `json:"live"`
-	LiveTools    []types.LiveToolState       `json:"liveTools,omitempty"`
-	Queues       *QueuesSnapshot             `json:"queues,omitempty"`
-	Tasks        []types.BackgroundTaskState `json:"tasks,omitempty"`
-	Status       string                      `json:"status"`
-	Provider     string                      `json:"provider"`
-	Model        string                      `json:"model"`
-	Providers    []string                    `json:"providers"`
-	Pending      []KernelEvent               `json:"pending"`
-	Cwd          string                      `json:"cwd"`
-	Instructions []types.InstructionInfo     `json:"instructions"`
-	Skills       []types.SkillInfo           `json:"skills,omitempty"`
-	CanRetry     bool                        `json:"canRetry"`
+	Log           []LoggedEvent               `json:"log"`
+	Live          *LiveDraft                  `json:"live"`
+	LiveTools     []types.LiveToolState       `json:"liveTools,omitempty"`
+	Queues        *QueuesSnapshot             `json:"queues,omitempty"`
+	Tasks         []types.BackgroundTaskState `json:"tasks,omitempty"`
+	Status        string                      `json:"status"`
+	Provider      string                      `json:"provider"`
+	Model         string                      `json:"model"`
+	Providers     []string                    `json:"providers"`
+	Pending       []KernelEvent               `json:"pending"`
+	Cwd           string                      `json:"cwd"`
+	WorkspaceMode types.WorkspaceMode         `json:"workspaceMode,omitempty"`
+	Instructions  []types.InstructionInfo     `json:"instructions"`
+	Skills        []types.SkillInfo           `json:"skills,omitempty"`
+	CanRetry      bool                        `json:"canRetry"`
 }

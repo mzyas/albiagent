@@ -23,7 +23,7 @@ Go + 系统 WebView 的桌面壳：进程内跑 Go 内核（和 `--web` 同一�
 - **`script-src` 不用动**：Wails 把 `/wails/runtime.js` 和 `/wails/ipc.js`（`window.go` 和所有绑定由它们创建）作为 `<script src>` 插在 `<head>` 的最前面，早于面板的 CSP `<meta>`，而 `<meta>` 策略只约束它后面的内容。如果升级 Wails 后这些脚本落到了 `<meta>` 之后，页面会悄悄变成没有绑定的普通网页，这时 `script-src` 才需要加 `'self'`。
 - **要端口的地方先等内核**：Windows 上 Wails 在单独的 goroutine 里调 `OnStartup`，同时 WebView 已经在加载页面。所以 `panelMiddleware` 和 `GetBootstrap` 都先 `waitReady`，等 `startKernel` 返回（成功或失败）或 `shutdown` 取消；`ctx`、生命周期状态和内核句柄统一由 `a.mu` 保护。改成不等，页面会在没有端口时被提供，或拿到空的 bootstrap。
 - **窗口与链接隔离**：`main.go` 通过 `DragAndDrop.DisableWebViewDrop` 禁用外部拖放导航；外部链接只放行带非空 host 的 `http`/`https` 与非空 `mailto`，由面板守卫（同时拦截 `click` 与中键 `auxclick`、屏蔽同源及不安全协议）与 Go `OpenExternal` 各检查一次。
-- **和 CLI、TUI 共用数据**：vault、`providers.json` 和 `sessions/` 用 `fsutil` 的默认目录。启动时用最近一个还能用的会话的工作区，没有就用主目录。
+- **和 CLI、TUI 共用数据**：vault、`providers.json` 和 `sessions/` 用 `fsutil` 的默认目录。启动时用最近一个还能用的会话的工作区；若该会话处于无工作区模式或没有可用会话，则以 `none` 模式（不挂载目录）启动，不回落到主目录。
 - **`frontend/` 里只提交 `.gitkeep`**：`index.html` 是构建时从 `packages/panel/dist` 拷来的，Wails 生成的 `wailsjs/` 和 `build/bin/` 都被忽略。
 
 ## 测试

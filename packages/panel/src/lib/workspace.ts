@@ -36,9 +36,20 @@ export const STATUS_LABEL: Record<ChangeStatus, string> = {
   conflicted: "Conflict",
 };
 
+export type FilePreviewKind = "markdown" | "html" | "text";
+
+/** Classifies a file path for preview rendering in FilesTab. */
+export function previewKind(path: string): FilePreviewKind {
+  const lower = path.trim().toLowerCase();
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "markdown";
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html";
+  return "text";
+}
+
 /** Why the Changes tab has no list, or null when it does. */
 export function noChangesReason(c: Changes): string | null {
   if (c.git) return null;
+  if (c.reason === "no-workspace") return "Attach a workspace folder to view files and changes.";
   return c.reason === "no-git"
     ? "Git is not installed, so changes can't be listed."
     : "This workspace is not a git repository, so changes can't be listed.";

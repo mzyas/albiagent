@@ -25,7 +25,7 @@
 
 1. **Vault 字节级兼容**：保持 `VAULT_VERSION = 1`、`SCRYPT_PARAMS = (32768, 8, 1)`、`HKDF_INFO = "albiagent-vault-v1"`、`DPAPI_ENTROPY = "albiagent-vault-v1"`、`SERVICE = "com.albiagent.vault"` 与 AAD 固定字段顺序；Windows 下使用原生 `crypt32.dll` DPAPI，不再 spawn PowerShell。
 2. **非敏感配置分离**：`providers.json` 不允许出现 `apiKey` / `authToken`，保留文件插入顺序，`ProviderHeaders` 保留显式 `null` 抑制语义。
-3. **会话与 Artifact 兼容**：`<id>.jsonl` v1/v2 只追加格式、Windows 保留设备名过滤、崩溃残行自动补换行；`native.payload` 以 `json.RawMessage` 惰性透传。
+3. **会话与 Artifact 兼容**：`<id>.jsonl` v1/v2 只追加格式、Windows 保留设备名过滤、崩溃残行自动补换行；`native.payload` 以 `json.RawMessage` 惰性透传。`WorkspaceRecord`（`type: "workspace"`）与 `workspaceMode` 字段以兼容方式追加在 v2 格式上，不改变 `FormatVersion`。
 4. **JSON 编码不转义 HTML**：序列化 JSONL、`providers.json` 与 `vault.enc.json` 时关闭 HTML 转义（`SetEscapeHTML(false)`），和已有文件的写法一致。
 5. **不读环境变量取 LLM 凭据**：LLM 凭据只来自 vault。
 
@@ -36,6 +36,7 @@
 
 - **工具不能越出工作区**：涉及路径的工具用 `tools.ResolveInside`，它跟着沿途的链接查到最终位置（`tools.ResolveLinks`）。别换成 `filepath.EvalSymlinks`：它不认 Windows 目录联接，目标不存在时直接报错。只按写法判断的 `ResolveInsideByName` 仅限不打开链接目标的场合。
 - **文件工具不整个读大文件**：`read_file` / `edit_file` 用 `tools.readFileHead` 限量读，打开前先拒绝非普通文件（打开 FIFO 会一直等）。
+- **工作区模式与单向升级**：`WorkspaceMode`（`none` / `general` / `coding`）定义在 `internal/types`：`none` 仅保留非工作区内置工具，`general` 挂载 `CreateWorkspacePack`（5 个沙盒路径工具）并加载目录 `AGENTS.md` 与 `Skills`，`coding` 再叠加 `CreateExecPack`（`run_command`）。空闲时 `Session.ConfigureWorkspace` 与 `POST /sessions/:id/workspace`（及 TUI `/workspace`）只允许单向挂载或升级（`none -> general|coding`、`general -> coding`）并发 `EventWorkspaceChanged`；`store` 在 `cwd` 为空时不调 `filepath.Abs("")` 避免回落到进程目录。CLI 支持 `--workspace-mode` / `--no-workspace`；`POST /workspace/open` 仅对工作区内通过 `tools.ResolveInside` 与符号链接目标双检的普通 HTML 文件放行，其余 `POST /workspace/*` 路由维持 404。
 - **流里的下标不可信**：适配器按服务端给的下标扩切片之前先过 `provider.checkStreamIndex`，负数会 panic（整个进程退出），过大的会撑爆内存。
 - **面板不能落在浏览器拒绝的端口上**：端口 0 经 `internal/server` 的 `listenLoopback` 监听，它跳过这些端口；按号指定的端口照用。端口列表是 Fetch 标准的 bad ports；`isBlockedPort` 二分查找它，所以要保持升序（测试检查）。
 - **工作区的 Skills 根不经过链接**：`.albiagent`、`.agents` 和它们下面的 `skills` 有一级是链接，整个根就忽略（`core` 的 `isRootDir`）。

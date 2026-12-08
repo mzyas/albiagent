@@ -184,6 +184,62 @@ func (r *ToolRegistry) Unmount(ctx context.Context, packID string) (bool, error)
 	return true, nil
 }
 
+// ReplacePack atomically mounts pack or replaces an existing pack with the same ID,
+// disposing the previous pack (if any) outside the lock.
+func (r *ToolRegistry) ReplacePack(ctx context.Context, pack *CapabilityPack) error {
+	if pack == nil || pack.ID == "" {
+		return fmt.Errorf("Capability pack id must not be empty.")
+	}
+	seen := make(map[string]struct{}, len(pack.Tools))
+	for _, t := range pack.Tools {
+		if t == nil || t.Name == "" {
+			return fmt.Errorf("Capability pack %q contains a tool with an empty name.", pack.ID)
+		}
+		if _, dup := seen[t.Name]; dup {
+			return fmt.Errorf("Capability pack %q defines duplicate tool %q.", pack.ID, t.Name)
+		}
+		seen[t.Name] = struct{}{}
+	}
+
+	r.mu.Lock()
+	for _, t := range pack.Tools {
+		if existing, ok := r.index[t.Name]; ok && existing.owner != pack.ID {
+			r.mu.Unlock()
+			return fmt.Errorf("Tool %q from pack %q conflicts with %s.", t.Name, pack.ID, ownerLabel(existing.owner))
+		}
+	}
+	oldPack, hadOld := r.packs[pack.ID]
+	if hadOld {
+		for _, t := range oldPack.Tools {
+			if entry, exists := r.index[t.Name]; exists && entry.owner == pack.ID {
+				delete(r.index, t.Name)
+				r.indexOrder = slices.DeleteFunc(r.indexOrder, func(s string) bool { return s == t.Name })
+			}
+		}
+	} else {
+		r.packOrder = append(r.packOrder, pack.ID)
+	}
+	r.packs[pack.ID] = pack
+	for _, t := range pack.Tools {
+		r.index[t.Name] = toolEntry{tool: t, owner: pack.ID}
+		r.indexOrder = append(r.indexOrder, t.Name)
+	}
+	r.mu.Unlock()
+
+	if hadOld && oldPack.Dispose != nil {
+		return oldPack.Dispose(ctx)
+	}
+	return nil
+}
+
+// HasPack reports whether a capability pack with id is currently mounted.
+func (r *ToolRegistry) HasPack(id string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.packs[id]
+	return ok
+}
+
 func (r *ToolRegistry) Get(name string) (*Tool, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

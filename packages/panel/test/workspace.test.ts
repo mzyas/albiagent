@@ -3,7 +3,7 @@ import test from "node:test";
 import { COMMANDS, matchCommands, parseCommand, resolveModelArgs } from "../src/lib/commands.ts";
 import { activeTrigger, applyCompletion, formatMention } from "../src/lib/composer.ts";
 import { parseDiff } from "../src/lib/diff.ts";
-import { folderName, formatBytes, noChangesReason, splitPath } from "../src/lib/workspace.ts";
+import { folderName, formatBytes, noChangesReason, previewKind, splitPath } from "../src/lib/workspace.ts";
 
 // ---- diff ---------------------------------------------------------------------------------------
 
@@ -211,4 +211,19 @@ test("noChangesReason explains why there is no list", () => {
     /not a git repository/,
   );
   assert.match(noChangesReason({ git: false, reason: "no-git", files: [], truncated: false }) ?? "", /not installed/);
+  assert.match(
+    noChangesReason({ git: false, reason: "no-workspace", files: [], truncated: false }) ?? "",
+    /workspace/i,
+  );
+});
+
+test("previewKind classifies Markdown, HTML, and text files", () => {
+  assert.equal(previewKind("report.md"), "markdown");
+  assert.equal(previewKind("README.markdown"), "markdown");
+  assert.equal(previewKind("NOTES.MD"), "markdown");
+  assert.equal(previewKind("demo.html"), "html");
+  assert.equal(previewKind("index.htm"), "html");
+  assert.equal(previewKind("PAGE.HTML"), "html");
+  assert.equal(previewKind("main.ts"), "text");
+  assert.equal(previewKind("Makefile"), "text");
 });

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -13,7 +14,8 @@ import (
 
 // RecordingOptions configures asynchronous session persistence.
 type RecordingOptions struct {
-	OnError func(error)
+	OnError       func(error)
+	WorkspaceMode types.WorkspaceMode
 }
 
 type recordingTask struct {
@@ -23,15 +25,16 @@ type recordingTask struct {
 }
 
 type metaDiskFile struct {
-	V            int    `json:"v"`
-	ID           string `json:"id"`
-	CreatedAt    int64  `json:"createdAt"`
-	UpdatedAt    int64  `json:"updatedAt"`
-	Cwd          string `json:"cwd"`
-	Title        string `json:"title"`
-	Provider     string `json:"provider"`
-	Model        string `json:"model"`
-	MessageCount int    `json:"messageCount"`
+	V             int                 `json:"v"`
+	ID            string              `json:"id"`
+	CreatedAt     int64               `json:"createdAt"`
+	UpdatedAt     int64               `json:"updatedAt"`
+	Cwd           string              `json:"cwd"`
+	WorkspaceMode types.WorkspaceMode `json:"workspaceMode,omitempty"`
+	Title         string              `json:"title"`
+	Provider      string              `json:"provider"`
+	Model         string              `json:"model"`
+	MessageCount  int                 `json:"messageCount"`
 }
 
 // Recording persists a live session asynchronously via a dedicated ordered writer goroutine.
@@ -90,6 +93,50 @@ func (r *Recording) UpdateProvider(provider, model string) {
 	if shouldQueue {
 		r.queueMeta()
 	}
+}
+
+// UpdateWorkspace records a workspace attachment or upgrade in memory and (once written) in JSONL + metadata.
+func (r *Recording) UpdateWorkspace(cwd string, mode types.WorkspaceMode) {
+	normCwd := ""
+	if cwd != "" {
+		absCwd, err := filepath.Abs(cwd)
+		if err != nil {
+			absCwd = filepath.Clean(cwd)
+		}
+		normCwd = absCwd
+	}
+	resolvedMode, err := types.ResolveWorkspaceMode(mode, normCwd)
+	if err != nil {
+		return
+	}
+	at := time.Now().UnixMilli()
+
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return
+	}
+	r.meta.Cwd = normCwd
+	r.meta.WorkspaceMode = resolvedMode
+	r.meta.UpdatedAt = at
+	written := r.headerWritten
+	r.mu.Unlock()
+
+	if !written {
+		return
+	}
+	line, err := EncodeRecord(WorkspaceRecord{
+		Type:          "workspace",
+		At:            at,
+		Cwd:           normCwd,
+		WorkspaceMode: resolvedMode,
+	})
+	if err != nil {
+		r.reportErr(err)
+		return
+	}
+	r.ch <- recordingTask{kind: "record", line: line}
+	r.queueMeta()
 }
 
 // RecordEvent appends a history event to the recording queue.
@@ -276,11 +323,12 @@ func (r *Recording) ensureHeader() error {
 		return err
 	}
 	headerLine, err := EncodeRecord(HeaderRecord{
-		Type:      "session",
-		V:         FormatVersion,
-		ID:        meta.ID,
-		CreatedAt: meta.CreatedAt,
-		Cwd:       meta.Cwd,
+		Type:          "session",
+		V:             FormatVersion,
+		ID:            meta.ID,
+		CreatedAt:     meta.CreatedAt,
+		Cwd:           meta.Cwd,
+		WorkspaceMode: meta.WorkspaceMode,
 	})
 	if err != nil {
 		return err
@@ -351,15 +399,16 @@ func (r *Recording) ensureLineStart() error {
 
 func (r *Recording) writeMeta(meta SessionMeta) error {
 	disk := metaDiskFile{
-		V:            FormatVersion,
-		ID:           meta.ID,
-		CreatedAt:    meta.CreatedAt,
-		UpdatedAt:    meta.UpdatedAt,
-		Cwd:          meta.Cwd,
-		Title:        meta.Title,
-		Provider:     meta.Provider,
-		Model:        meta.Model,
-		MessageCount: meta.MessageCount,
+		V:             FormatVersion,
+		ID:            meta.ID,
+		CreatedAt:     meta.CreatedAt,
+		UpdatedAt:     meta.UpdatedAt,
+		Cwd:           meta.Cwd,
+		WorkspaceMode: meta.WorkspaceMode,
+		Title:         meta.Title,
+		Provider:      meta.Provider,
+		Model:         meta.Model,
+		MessageCount:  meta.MessageCount,
 	}
 	encoded, err := fsutil.MarshalJSONIndentNoEscape(disk, "", "  ")
 	if err != nil {

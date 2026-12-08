@@ -4,6 +4,7 @@ import { createSignal } from "solid-js";
 import { api, forSession } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import type { ChangedFile, Changes, FileDiff, FileList, FilePreview, ServerEvent } from "../protocol.ts";
+import { chat } from "./store.ts";
 
 export type Remote<T> =
   | { state: "idle" }
@@ -46,6 +47,14 @@ const changesRequests = latest();
 const diffRequests = latest();
 
 export async function refreshChanges(): Promise<void> {
+  if (!chat.cwd) {
+    changesRequests.next();
+    diffRequests.next();
+    setSelectedChange(null);
+    setDiff(idle);
+    setChanges({ state: "ready", data: { git: false, reason: "no-workspace", files: [], truncated: false } });
+    return;
+  }
   const id = changesRequests.next();
   const before = changes();
   setChanges({ state: "loading", data: before.state === "idle" ? undefined : before.data });
@@ -84,10 +93,34 @@ export function selectChange(file: ChangedFile | null): void {
 }
 
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+let previewRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 /** Refreshes soon, once, however many changes ask for it. */
 export function scheduleRefresh(): void {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => void refreshChanges(), 300);
+  refreshTimer = setTimeout(() => {
+    void refreshChanges();
+    void refreshFileList();
+  }, 300);
+}
+
+function schedulePreviewRefresh(): void {
+  if (!chat.cwd || !previewPath()) return;
+  clearTimeout(previewRefreshTimer);
+  previewRefreshTimer = setTimeout(() => void refreshOpenPreview(), 300);
+}
+
+async function refreshOpenPreview(): Promise<void> {
+  const path = previewPath();
+  if (!path || !chat.cwd) return;
+  const id = previewRequests.next();
+  try {
+    const data = await api<FilePreview>(forSession(`/workspace/file?${q({ path })}`));
+    if (previewRequests.current(id) && previewPath() === path) {
+      setPreview({ state: "ready", data });
+    }
+  } catch {
+    // Silent background refresh keeps whatever was already displayed on transient errors.
+  }
 }
 
 /** Calls whose result may have changed files: remembered from their `tool_call` until their result. */
@@ -100,14 +133,24 @@ export function noteEvent(ev: ServerEvent): void {
       mayChange.clear();
       void refreshChanges();
       return;
+    case "workspace_changed":
+      resetWorkspace();
+      void refreshChanges();
+      return;
     case "tool_call":
       if (ev.risk !== "read") mayChange.add(ev.id);
       return;
     case "tool_result":
-      if (mayChange.delete(ev.id)) scheduleRefresh();
+      if (mayChange.delete(ev.id)) {
+        scheduleRefresh();
+        schedulePreviewRefresh();
+      }
       return;
     case "status":
-      if (ev.state === "idle") scheduleRefresh();
+      if (ev.state === "idle") {
+        scheduleRefresh();
+        schedulePreviewRefresh();
+      }
       return;
   }
 }
@@ -132,6 +175,11 @@ export function fetchFiles(query: string, limit: number): Promise<FileList> {
 export function searchFiles(query: string, delay = 150): void {
   setFileQuery(query);
   clearTimeout(listTimer);
+  if (!chat.cwd) {
+    listRequests.next();
+    setFileList({ state: "ready", data: { files: [], total: 0 } });
+    return;
+  }
   listTimer = setTimeout(async () => {
     const id = listRequests.next();
     const before = fileList();
@@ -143,6 +191,30 @@ export function searchFiles(query: string, delay = 150): void {
       if (listRequests.current(id)) setFileList({ state: "error", error: errorMessage(err) });
     }
   }, delay);
+}
+
+async function refreshFileList(): Promise<void> {
+  if (!chat.cwd || fileList().state === "idle") return;
+  const query = fileQuery();
+  const id = listRequests.next();
+  try {
+    const data = await fetchFiles(query, 100);
+    if (listRequests.current(id) && fileQuery() === query) {
+      setFileList({ state: "ready", data });
+    }
+  } catch {
+    // Silent background refresh preserves the existing list on transient errors.
+  }
+}
+
+/** Opens a workspace HTML file in the system browser via POST /workspace/open. */
+export async function openFileInBrowser(path: string): Promise<string | null> {
+  try {
+    await api(forSession("/workspace/open"), { path }, "POST");
+    return null;
+  } catch (err) {
+    return errorMessage(err);
+  }
 }
 
 export async function openFile(path: string | null): Promise<void> {
@@ -168,6 +240,7 @@ export function resetWorkspace(): void {
   listRequests.next();
   previewRequests.next();
   clearTimeout(refreshTimer);
+  clearTimeout(previewRefreshTimer);
   clearTimeout(listTimer);
   mayChange.clear();
   setChanges(idle);

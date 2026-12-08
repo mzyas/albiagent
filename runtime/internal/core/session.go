@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -37,6 +38,7 @@ type SessionOptions struct {
 	Tools              []*Tool
 	Packs              []*CapabilityPack
 	Cwd                string
+	WorkspaceMode      types.WorkspaceMode
 	System             string
 	Instructions       []InstructionFile
 	AutoApprove        []Risk
@@ -111,16 +113,18 @@ type Session struct {
 	disposed          bool
 	maxSteps          int
 	baseSystem        string
+	customSystem      bool
 	rawInstructions   []InstructionFile
 	instructions      []types.InstructionInfo
 	rawSkills         []SkillEntry
 	skills            []types.SkillInfo
 
-	registry    types.ProviderLookup
-	provider    types.Provider
-	model       string
-	modelPinned bool
-	cwd         string
+	registry      types.ProviderLookup
+	provider      types.Provider
+	model         string
+	modelPinned   bool
+	cwd           string
+	workspaceMode types.WorkspaceMode
 }
 
 // NewSession constructs and initializes a Session, optionally restoring history/tree without emitting HistoryEvents.
@@ -130,6 +134,14 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	}
 	if opts.Providers == nil {
 		return nil, errors.New("Providers registry is required.")
+	}
+	wsMode, err := types.ResolveWorkspaceMode(opts.WorkspaceMode, opts.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	cwd := opts.Cwd
+	if wsMode == types.WorkspaceModeNone {
+		cwd = ""
 	}
 	prov, err := opts.Providers.Get(opts.Provider)
 	if err != nil {
@@ -193,18 +205,12 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	}
 
 	baseSystem := opts.System
+	customSystem := baseSystem != ""
 	if baseSystem == "" {
-		if opts.Cwd != "" {
-			baseSystem = fmt.Sprintf(
-				"You are Albiagent, a careful coding agent working in %s (platform: %s). Use the provided tools to inspect and change files. Be concise.",
-				opts.Cwd, runtime.GOOS,
-			)
-		} else {
-			baseSystem = fmt.Sprintf(
-				"You are Albiagent, a careful general-purpose agent (platform: %s). Use the provided tools when helpful. Be concise.",
-				runtime.GOOS,
-			)
-		}
+		baseSystem = fmt.Sprintf(
+			"You are Albiagent, a careful general-purpose agent (platform: %s). Use the provided tools when helpful. Be concise.",
+			runtime.GOOS,
+		)
 	}
 
 	s := &Session{
@@ -230,6 +236,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		subagentDepth:     opts.SubagentDepth,
 		maxSubagentDepth:  maxSubagentDepth,
 		baseSystem:        baseSystem,
+		customSystem:      customSystem,
 		rawInstructions:   rawInst,
 		instructions:      instInfos,
 		rawSkills:         rawSkills,
@@ -238,7 +245,8 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		provider:          prov,
 		model:             model,
 		modelPinned:       modelPinned,
-		cwd:               opts.Cwd,
+		cwd:               cwd,
+		workspaceMode:     wsMode,
 	}
 
 	s.taskManager = NewTaskManager(TaskManagerOptions{
@@ -368,7 +376,15 @@ func (s *Session) Model() string {
 }
 
 func (s *Session) Cwd() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.cwd
+}
+
+func (s *Session) WorkspaceMode() types.WorkspaceMode {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workspaceMode
 }
 
 func (s *Session) Status() string {
@@ -573,20 +589,21 @@ func (s *Session) snapshotLocked() Snapshot {
 	}
 
 	return Snapshot{
-		Log:          logCopy,
-		Live:         liveCopy,
-		LiveTools:    liveTools,
-		Queues:       &q,
-		Tasks:        s.taskManager.List(),
-		Status:       status,
-		Provider:     s.provider.ID(),
-		Model:        s.model,
-		Providers:    s.registry.IDs(),
-		Pending:      pending,
-		Cwd:          s.cwd,
-		Instructions: append([]types.InstructionInfo(nil), s.instructions...),
-		Skills:       append([]types.SkillInfo(nil), s.skills...),
-		CanRetry:     s.canRetryLocked(),
+		Log:           logCopy,
+		Live:          liveCopy,
+		LiveTools:     liveTools,
+		Queues:        &q,
+		Tasks:         s.taskManager.List(),
+		Status:        status,
+		Provider:      s.provider.ID(),
+		Model:         s.model,
+		Providers:     s.registry.IDs(),
+		Pending:       pending,
+		Cwd:           s.cwd,
+		WorkspaceMode: s.workspaceMode,
+		Instructions:  append([]types.InstructionInfo(nil), s.instructions...),
+		Skills:        append([]types.SkillInfo(nil), s.skills...),
+		CanRetry:      s.canRetryLocked(),
 	}
 }
 
@@ -780,6 +797,8 @@ func (s *Session) WaitForIdle(ctx context.Context) error {
 }
 
 func (s *Session) Skills() []types.SkillInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return append([]types.SkillInfo(nil), s.skills...)
 }
 
@@ -813,6 +832,7 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 	childDepth := s.subagentDepth + 1
 	maxSteps := s.maxSteps
 	cwd := s.cwd
+	wsMode := s.workspaceMode
 	policy := s.policy
 	artifacts := s.artifacts
 	secrets := s.secrets
@@ -906,6 +926,7 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 				Model:            model,
 				Tools:            childTools,
 				Cwd:              cwd,
+				WorkspaceMode:    wsMode,
 				System:           childSystem,
 				Instructions:     rawInstructions,
 				Skills:           childSkills,
@@ -1435,6 +1456,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 		s.mu.Lock()
 		prov := s.provider
 		model := s.model
+		cwd := s.cwd
 		lastTok := s.lastContextTokens
 		messages := append([]types.Message(nil), s.history...)
 		s.mu.Unlock()
@@ -1447,7 +1469,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 				Provider:          prov.ID(),
 				Model:             model,
 				Step:              step,
-				Cwd:               s.cwd,
+				Cwd:               cwd,
 				LastContextTokens: lastTok,
 			})
 			if err != nil {
@@ -1472,7 +1494,7 @@ func (s *Session) runSteps(ctx context.Context) error {
 				System:   system,
 				Messages: messages,
 				Tools:    tools,
-				Cwd:      s.cwd,
+				Cwd:      cwd,
 			})
 			if err != nil {
 				return err
@@ -1730,6 +1752,7 @@ func (s *Session) runBeforeToolHooks(
 	initialInput map[string]any,
 	caps []ToolCapability,
 ) (map[string]any, string, bool) {
+	cwd := s.Cwd()
 	effective := initialInput
 	for _, h := range s.hooks {
 		if h.BeforeToolCall == nil {
@@ -1741,7 +1764,7 @@ func (s *Session) runBeforeToolHooks(
 			Input:        effective,
 			Risk:         tool.Risk,
 			Capabilities: caps,
-			Cwd:          s.cwd,
+			Cwd:          cwd,
 		})
 		if err != nil {
 			return nil, "Blocked by beforeToolCall hook: " + err.Error(), false
@@ -1779,7 +1802,7 @@ func (s *Session) authorizeToolCall(
 		Input:        input,
 		Risk:         tool.Risk,
 		Capabilities: caps,
-		Cwd:          s.cwd,
+		Cwd:          s.Cwd(),
 	})
 	if err != nil {
 		return false, "Approval policy error: " + err.Error()
@@ -1974,7 +1997,7 @@ func (s *Session) executeToolCall(
 	}
 
 	rawOut, runErr := tool.Run(ctx, input, ToolContext{
-		Cwd:       s.cwd,
+		Cwd:       s.Cwd(),
 		OnUpdate:  onUpdate,
 		Resources: mergedRes,
 		Secrets:   scopedSecrets,
@@ -2039,6 +2062,7 @@ func (s *Session) runAfterToolHooks(
 	stopTurn := false
 	notice := ""
 
+	cwd := s.Cwd()
 	for _, h := range s.hooks {
 		if h.AfterToolCall == nil {
 			continue
@@ -2051,7 +2075,7 @@ func (s *Session) runAfterToolHooks(
 			Capabilities: caps,
 			Output:       out,
 			IsError:      isErr,
-			Cwd:          s.cwd,
+			Cwd:          cwd,
 		})
 		if err != nil {
 			return types.ToolOutput{Text: "afterToolCall hook failed: " + err.Error()}, true, stopTurn, notice
@@ -2335,9 +2359,163 @@ func (s *Session) commitUserText(text string) {
 }
 
 func (s *Session) buildSystemPrompt() string {
+	s.mu.Lock()
+	cwd := s.cwd
+	wsMode := s.workspaceMode
+	rawInst := append([]InstructionFile(nil), s.rawInstructions...)
+	s.mu.Unlock()
+
 	parts := []string{s.baseSystem}
+	if !s.customSystem {
+		if wsMode == types.WorkspaceModeNone {
+			parts = append(parts, "No workspace folder is attached to this session. Answer directly when no local files are needed; if the task requires reading or writing local files, or saving intermediate or final artifacts (such as Markdown, HTML, data, or code), ask the user to attach a workspace folder first.")
+		} else if !s.toolRegistry.HasPack("workspace") && !s.toolRegistry.HasPack("coding") {
+			parts = append(parts, fmt.Sprintf("Workspace: %s (platform: %s). Use the provided workspace tools to inspect and change files inside this directory.", cwd, runtime.GOOS))
+		}
+	}
 	parts = append(parts, s.toolRegistry.Prompts()...)
-	return WithInstructions(strings.Join(parts, "\n\n"), s.rawInstructions)
+	return WithInstructions(strings.Join(parts, "\n\n"), rawInst)
+}
+
+// WorkspaceUpdate describes an atomic workspace attachment or one-way upgrade on an idle Session.
+type WorkspaceUpdate struct {
+	Cwd           string
+	Mode          types.WorkspaceMode
+	Packs         []*CapabilityPack
+	Instructions  []InstructionFile
+	Skills        []SkillEntry
+	ReplaceSkills bool
+}
+
+// ConfigureWorkspace attaches a workspace to a `none` session or upgrades `general` -> `coding`
+// while idle, updating tools, instructions, skills, and emitting EventWorkspaceChanged.
+func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) error {
+	if err := s.lockPastRewrite(ctx); err != nil {
+		return err
+	}
+	if err := s.idleErrLocked("change workspace"); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+
+	curCwd := s.cwd
+	curMode := s.workspaceMode
+	targetCwd := strings.TrimSpace(upd.Cwd)
+	if targetCwd == "" && curMode != types.WorkspaceModeNone && upd.Mode == types.WorkspaceModeCoding {
+		targetCwd = curCwd
+	}
+	targetMode, err := types.ResolveWorkspaceMode(upd.Mode, targetCwd)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+
+	if curMode == targetMode {
+		if curMode == types.WorkspaceModeNone || sameWorkspaceDir(curCwd, targetCwd) {
+			s.mu.Unlock()
+			return nil
+		}
+		s.mu.Unlock()
+		return errors.New("Cannot change workspace directory on an active session; start a new session instead.")
+	}
+
+	switch {
+	case curMode == types.WorkspaceModeNone && (targetMode == types.WorkspaceModeGeneral || targetMode == types.WorkspaceModeCoding):
+	case curMode == types.WorkspaceModeGeneral && targetMode == types.WorkspaceModeCoding:
+		if !sameWorkspaceDir(curCwd, targetCwd) {
+			s.mu.Unlock()
+			return errors.New("Cannot change workspace directory on an active session; start a new session instead.")
+		}
+		targetCwd = curCwd
+	default:
+		s.mu.Unlock()
+		return fmt.Errorf("Cannot change workspace mode from %s to %s.", curMode, targetMode)
+	}
+
+	var mountedIDs []string
+	rollback := func() {
+		for _, id := range slices.Backward(mountedIDs) {
+			_, _ = s.toolRegistry.Unmount(context.Background(), id)
+		}
+	}
+	for _, p := range upd.Packs {
+		if p == nil {
+			continue
+		}
+		if err := s.toolRegistry.Mount(p); err != nil {
+			rollback()
+			s.mu.Unlock()
+			return err
+		}
+		mountedIDs = append(mountedIDs, p.ID)
+	}
+
+	if upd.ReplaceSkills {
+		if len(upd.Skills) > 0 {
+			if err := s.toolRegistry.ReplacePack(ctx, CreateSkillsPack(upd.Skills)); err != nil {
+				rollback()
+				s.mu.Unlock()
+				return err
+			}
+		} else if s.toolRegistry.HasPack("skills") {
+			if _, err := s.toolRegistry.Unmount(ctx, "skills"); err != nil {
+				rollback()
+				s.mu.Unlock()
+				return err
+			}
+		}
+		rawSkills := make([]SkillEntry, len(upd.Skills))
+		copy(rawSkills, upd.Skills)
+		skills := make([]types.SkillInfo, len(rawSkills))
+		for i, sk := range rawSkills {
+			skills[i] = sk.SkillInfo
+		}
+		s.rawSkills = rawSkills
+		s.skills = skills
+	}
+
+	if curMode == types.WorkspaceModeNone {
+		s.cwd = targetCwd
+	}
+	s.workspaceMode = targetMode
+	if upd.Instructions != nil || curMode == types.WorkspaceModeNone {
+		instInfos := make([]types.InstructionInfo, len(upd.Instructions))
+		rawInst := make([]InstructionFile, len(upd.Instructions))
+		for i, f := range upd.Instructions {
+			rawInst[i] = f
+			instInfos[i] = f.Info()
+		}
+		s.rawInstructions = rawInst
+		s.instructions = instInfos
+	}
+
+	s.publishLocked(KernelEvent{
+		Type:          EventWorkspaceChanged,
+		Cwd:           s.cwd,
+		WorkspaceMode: s.workspaceMode,
+		Instructions:  append([]types.InstructionInfo(nil), s.instructions...),
+		Skills:        append([]types.SkillInfo(nil), s.skills...),
+	}, nil)
+	s.mu.Unlock()
+	s.deliver()
+	return nil
+}
+
+func sameWorkspaceDir(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	norm := func(p string) string {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			abs = filepath.Clean(p)
+		}
+		if runtime.GOOS == "windows" {
+			return strings.ToLower(abs)
+		}
+		return abs
+	}
+	return norm(a) == norm(b)
 }
 
 func (s *Session) failTool(id, name, message string) types.ContentPart {

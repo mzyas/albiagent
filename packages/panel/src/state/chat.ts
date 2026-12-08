@@ -8,6 +8,7 @@ import type {
   Risk,
   ServerEvent,
   SkillInfo,
+  WorkspaceMode,
 } from "../protocol.ts";
 
 export interface ToolCall {
@@ -37,6 +38,7 @@ export interface ChatState {
   providers: string[];
   /** The workspace root the agent works in. */
   cwd: string;
+  workspaceMode: WorkspaceMode;
   /** Instruction files (AGENTS.md) the kernel put in the system prompt. */
   instructions: InstructionInfo[];
   /** Domain skills loaded into this session (L0 metadata only). */
@@ -64,6 +66,7 @@ export function createChatState(): ChatState {
     model: "",
     providers: [],
     cwd: "",
+    workspaceMode: "none",
     instructions: [],
     skills: [],
     canRetry: false,
@@ -203,6 +206,7 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
       s.model = ev.model;
       s.providers = ev.providers;
       s.cwd = ev.cwd ?? "";
+      s.workspaceMode = ev.workspaceMode ?? (s.cwd ? "coding" : "none");
       s.instructions = ev.instructions ?? [];
       s.skills = ev.skills ?? [];
       s.canRetry = ev.canRetry === true;
@@ -258,6 +262,19 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
       s.model = ev.model;
       s.items.push({ kind: "notice", text: `Switched to ${ev.provider} · ${ev.model}` });
       return;
+    case "workspace_changed": {
+      const prevMode = s.workspaceMode;
+      s.cwd = ev.cwd ?? "";
+      s.workspaceMode = ev.workspaceMode;
+      s.instructions = ev.instructions ?? [];
+      s.skills = ev.skills ?? [];
+      const text =
+        prevMode === "general" && ev.workspaceMode === "coding"
+          ? `Enabled Coding mode in ${ev.cwd}`
+          : `Attached workspace: ${ev.cwd} (${ev.workspaceMode})`;
+      s.items.push({ kind: "notice", text });
+      return;
+    }
     case "status":
       s.status = ev.state;
       s.canRetry = ev.state === "idle" && ev.canRetry === true;

@@ -16,7 +16,7 @@ import (
 // -ldflags "-X main.version=<version>" (see .goreleaser.yaml).
 var version = "dev"
 
-const rootHelp = `albiagent — provider-neutral coding agent (Go runtime, Phase 5)
+const rootHelp = `albiagent — provider-neutral agent (Go runtime, Phase 5)
 
 Usage: albiagent [options]
        albiagent keys [status | set <provider> | clear <provider>]   (see albiagent keys --help)
@@ -29,10 +29,12 @@ live in providers.json beside it. Manage both under "API Keys" in the panel or w
 ` + "`albiagent keys`" + `. Environment variables are not read for credentials.
 Conversations are saved there too (never inside a workspace).
 
-  -p, --provider <id>   anthropic | openai | <custom> (default: anthropic, or the resumed session's)
-  -m, --model <id>      model id                      (default: provider default, or the resumed session's)
-      --cwd <dir>       workspace root                (default: current dir)
-      --tui             start the interactive terminal UI (requires a TTY)
+  -p, --provider <id>         anthropic | openai | <custom> (default: anthropic, or the resumed session's)
+  -m, --model <id>            model id                      (default: provider default, or the resumed session's)
+      --cwd <dir>             workspace root                (default: current dir)
+      --workspace-mode <mode> none | general | coding       (default: coding, or the resumed session's)
+      --no-workspace          start without a workspace     (same as --workspace-mode=none)
+      --tui                   start the interactive terminal UI (requires a TTY)
       --web             start the browser GUI panel server instead of the TUI
       --port <n>        panel port (with --web)       (default: random free port)
       --no-panel        with --prompt: changes nothing (a headless run starts no panel server)

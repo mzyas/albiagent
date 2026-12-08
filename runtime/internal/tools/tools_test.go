@@ -506,3 +506,40 @@ func TestUTF8StreamDecoderAndRunCommand(t *testing.T) {
 	}
 	_ = bytes.Buffer{}
 }
+
+func TestWorkspaceAndExecPacksSplit(t *testing.T) {
+	cwd := makeTempWorkspace(t, map[string]string{})
+	wsPack := CreateWorkspacePack(CodingOptions{Cwd: cwd})
+	if wsPack.ID != "workspace" {
+		t.Fatalf("unexpected workspace pack ID %q", wsPack.ID)
+	}
+	var wsNames []string
+	for _, tool := range wsPack.Tools {
+		wsNames = append(wsNames, tool.Name)
+	}
+	wantWS := []string{"read_file", "list_dir", "grep", "write_file", "edit_file"}
+	if !slices.Equal(wsNames, wantWS) {
+		t.Fatalf("workspace pack tools = %v, want %v", wsNames, wantWS)
+	}
+	if !strings.Contains(wsPack.Prompt, "Shell command execution is not enabled") {
+		t.Fatalf("expected non-exec prompt in workspace pack, got %q", wsPack.Prompt)
+	}
+
+	execPack := CreateExecPack(CodingOptions{Cwd: cwd})
+	if execPack.ID != "exec" || len(execPack.Tools) != 1 || execPack.Tools[0].Name != "run_command" {
+		t.Fatalf("unexpected exec pack: %+v", execPack)
+	}
+	if !strings.Contains(execPack.Prompt, "Coding mode is enabled") {
+		t.Fatalf("unexpected exec pack prompt: %q", execPack.Prompt)
+	}
+
+	all := CreateCodingTools(CodingOptions{Cwd: cwd})
+	var allNames []string
+	for _, tool := range all {
+		allNames = append(allNames, tool.Name)
+	}
+	wantAll := append(append([]string{}, wantWS...), "run_command")
+	if !slices.Equal(allNames, wantAll) {
+		t.Fatalf("CreateCodingTools = %v, want %v", allNames, wantAll)
+	}
+}

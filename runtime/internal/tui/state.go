@@ -109,6 +109,7 @@ type TuiChatState struct {
 	Model          string
 	Providers      []string
 	Cwd            string
+	WorkspaceMode  types.WorkspaceMode
 	Instructions   []types.InstructionInfo
 	Skills         []types.SkillInfo
 	CanRetry       bool
@@ -278,6 +279,14 @@ func ApplySnapshot(s *TuiChatState, snap core.Snapshot) {
 	s.Model = snap.Model
 	s.Providers = append([]string(nil), snap.Providers...)
 	s.Cwd = snap.Cwd
+	s.WorkspaceMode = snap.WorkspaceMode
+	if s.WorkspaceMode == "" {
+		if s.Cwd == "" {
+			s.WorkspaceMode = types.WorkspaceModeNone
+		} else {
+			s.WorkspaceMode = types.WorkspaceModeCoding
+		}
+	}
 	s.Instructions = append([]types.InstructionInfo(nil), snap.Instructions...)
 	s.Skills = append([]types.SkillInfo(nil), snap.Skills...)
 	s.CanRetry = snap.CanRetry
@@ -419,6 +428,20 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 		s.Items = append(s.Items, &ChatItem{
 			Kind: ItemNotice,
 			Text: fmt.Sprintf("Switched to %s · %s", ev.Provider, ev.Model),
+		})
+	case core.EventWorkspaceChanged:
+		prevMode := s.WorkspaceMode
+		s.Cwd = ev.Cwd
+		s.WorkspaceMode = ev.WorkspaceMode
+		s.Instructions = append([]types.InstructionInfo(nil), ev.Instructions...)
+		s.Skills = append([]types.SkillInfo(nil), ev.Skills...)
+		noticeText := fmt.Sprintf("Attached workspace: %s (%s)", ev.Cwd, ev.WorkspaceMode)
+		if prevMode == types.WorkspaceModeGeneral && ev.WorkspaceMode == types.WorkspaceModeCoding {
+			noticeText = fmt.Sprintf("Upgraded workspace to coding mode: %s", ev.Cwd)
+		}
+		s.Items = append(s.Items, &ChatItem{
+			Kind: ItemNotice,
+			Text: noticeText,
 		})
 	case core.EventStatus:
 		s.Status = ev.State

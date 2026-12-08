@@ -101,17 +101,9 @@ type CodingOptions struct {
 	MaxCommandBytes int
 }
 
-// CreateCodingTools builds the 6 workspace coding tools optionally bound to opts.Cwd.
-func CreateCodingTools(opts CodingOptions) []*core.Tool {
+// CreateWorkspaceTools builds the 5 ResolveInside-sandboxed workspace filesystem tools.
+func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 	boundCwd := opts.Cwd
-	cmdTimeout := opts.CommandTimeout
-	if cmdTimeout <= 0 {
-		cmdTimeout = DefaultCommandTimeout
-	}
-	maxCmdBytes := opts.MaxCommandBytes
-	if maxCmdBytes <= 0 {
-		maxCmdBytes = DefaultMaxCommandBytes
-	}
 
 	readFileTool := &core.Tool{
 		Name:         "read_file",
@@ -372,6 +364,21 @@ func CreateCodingTools(opts CodingOptions) []*core.Tool {
 		},
 	}
 
+	return []*core.Tool{readFileTool, listDirTool, grepTool, writeFileTool, editFileTool}
+}
+
+// CreateExecTools builds the workspace shell execution tool (`run_command`).
+func CreateExecTools(opts CodingOptions) []*core.Tool {
+	boundCwd := opts.Cwd
+	cmdTimeout := opts.CommandTimeout
+	if cmdTimeout <= 0 {
+		cmdTimeout = DefaultCommandTimeout
+	}
+	maxCmdBytes := opts.MaxCommandBytes
+	if maxCmdBytes <= 0 {
+		maxCmdBytes = DefaultMaxCommandBytes
+	}
+
 	runCommandTool := &core.Tool{
 		Name:         "run_command",
 		Description:  "Run a shell command in the workspace root (60s timeout). Returns stdout, stderr and the exit code.",
@@ -395,7 +402,14 @@ func CreateCodingTools(opts CodingOptions) []*core.Tool {
 		},
 	}
 
-	return []*core.Tool{readFileTool, listDirTool, grepTool, writeFileTool, editFileTool, runCommandTool}
+	return []*core.Tool{runCommandTool}
+}
+
+// CreateCodingTools builds the 6 workspace coding tools optionally bound to opts.Cwd.
+func CreateCodingTools(opts CodingOptions) []*core.Tool {
+	out := CreateWorkspaceTools(opts)
+	out = append(out, CreateExecTools(opts)...)
+	return out
 }
 
 func executeShellCommand(
@@ -606,6 +620,34 @@ func executeShellCommand(
 		}
 	}
 	return types.ToolOutput{Text: clipToolText(fmt.Sprintf("exit %s\n%s\n[stderr]\n%s", exitCodeStr, stdoutText, errDetail), MaxToolOutputChars)}, nil
+}
+
+// CreateWorkspacePack packages CreateWorkspaceTools (5 ResolveInside-sandboxed FS tools, no exec)
+// as a mountable CapabilityPack bound to opts.Cwd.
+func CreateWorkspacePack(opts CodingOptions) *core.CapabilityPack {
+	return &core.CapabilityPack{
+		ID:          "workspace",
+		Description: "Read, search, organize, and write files inside a workspace directory.",
+		Tools:       CreateWorkspaceTools(opts),
+		Prompt: fmt.Sprintf(
+			"Workspace: %s (platform: %s). Use the workspace tools to read, organize, and save intermediate drafts or final outputs (such as Markdown, HTML, JSON, CSV, or text files) inside this directory. Shell command execution is not enabled in this workspace.",
+			opts.Cwd, runtime.GOOS,
+		),
+		Resources: map[string]any{"cwd": opts.Cwd},
+	}
+}
+
+// CreateExecPack packages CreateExecTools (`run_command`) as a mountable CapabilityPack for coding mode.
+func CreateExecPack(opts CodingOptions) *core.CapabilityPack {
+	return &core.CapabilityPack{
+		ID:          "exec",
+		Description: "Run shell commands inside the coding workspace.",
+		Tools:       CreateExecTools(opts),
+		Prompt: fmt.Sprintf(
+			"Coding mode is enabled in %s: prefer targeted edits with edit_file after reading files, use run_command to verify builds and tests, and keep the workspace clean of stray scratch files.",
+			opts.Cwd,
+		),
+	}
 }
 
 // CreateCodingPack packages CreateCodingTools as a mountable CapabilityPack bound to opts.Cwd.

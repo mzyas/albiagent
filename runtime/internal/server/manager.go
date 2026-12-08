@@ -96,37 +96,40 @@ func ResumeChoice(
 
 // ManagerOptions configures NewSessionManager.
 type ManagerOptions struct {
-	Registry         *provider.Registry
-	Tools            []*core.Tool
-	AutoApprove      []core.Risk
-	Store            *store.SessionStore
-	Save             *bool // defaults to true when Store != nil
-	Provider         string
-	Cwd              string
-	Artifacts        types.ArtifactStore
-	AutoCompact      *core.AutoCompactOptions
-	Secrets          types.SecretResolver
-	DisableSubagents bool
-	SkillsDir        string
-	DisableSkills    bool
-	McpConfigFile    string
-	McpServers       []tools.McpServerConfig
-	OnPackError      func(packID string, err error)
-	OnSaveError      func(err error)
+	Registry             *provider.Registry
+	Tools                []*core.Tool
+	AutoApprove          []core.Risk
+	Store                *store.SessionStore
+	Save                 *bool // defaults to true when Store != nil
+	Provider             string
+	Cwd                  string
+	DefaultWorkspaceMode types.WorkspaceMode
+	Artifacts            types.ArtifactStore
+	AutoCompact          *core.AutoCompactOptions
+	Secrets              types.SecretResolver
+	DisableSubagents     bool
+	SkillsDir            string
+	DisableSkills        bool
+	McpConfigFile        string
+	McpServers           []tools.McpServerConfig
+	OnPackError          func(packID string, err error)
+	OnSaveError          func(err error)
 }
 
 // CreateSessionOptions overrides workspace, provider, or model when creating a session.
 type CreateSessionOptions struct {
-	Cwd      string
-	Provider string
-	Model    string
+	Cwd           string
+	WorkspaceMode types.WorkspaceMode
+	Provider      string
+	Model         string
 }
 
 // OpenOverrides allows CLI callers to override workspace, provider, or model on resume.
 type OpenOverrides struct {
-	Cwd      string
-	Provider string
-	Model    string
+	Cwd           string
+	WorkspaceMode types.WorkspaceMode
+	Provider      string
+	Model         string
 }
 
 // ManagedSession represents one live Session managed by SessionManager.
@@ -287,18 +290,71 @@ func (m *SessionManager) untilClosing(ctx context.Context) (context.Context, fun
 	}
 }
 
-// Create starts a new Session in the validated workspace directory.
+func (m *SessionManager) effectiveDefaultWorkspaceMode() types.WorkspaceMode {
+	if m.options.DefaultWorkspaceMode != "" {
+		return m.options.DefaultWorkspaceMode
+	}
+	if strings.TrimSpace(m.options.Cwd) == "" {
+		return types.WorkspaceModeNone
+	}
+	return types.WorkspaceModeCoding
+}
+
+func (m *SessionManager) resolveCreateWorkspace(mode types.WorkspaceMode, rawCwd string) (string, types.WorkspaceMode, error) {
+	trimmedCwd := strings.TrimSpace(rawCwd)
+	if mode != "" {
+		parsed, ok := types.ParseWorkspaceMode(string(mode))
+		if !ok {
+			return "", "", &ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode (expected none, general, or coding)."}
+		}
+		if parsed == types.WorkspaceModeNone {
+			if trimmedCwd != "" {
+				return "", "", &ManagerError{Code: ManagerErrInvalid, Message: "No workspace folder may be set when workspace mode is none."}
+			}
+			return "", types.WorkspaceModeNone, nil
+		}
+		target := rawCwd
+		if trimmedCwd == "" {
+			target = m.options.Cwd
+		}
+		cwd, err := CheckWorkspace(target)
+		if err != nil {
+			return "", "", err
+		}
+		return cwd, parsed, nil
+	}
+
+	if trimmedCwd != "" {
+		cwd, err := CheckWorkspace(rawCwd)
+		if err != nil {
+			return "", "", err
+		}
+		chosenMode := types.WorkspaceModeCoding
+		if m.options.DefaultWorkspaceMode == types.WorkspaceModeGeneral {
+			chosenMode = types.WorkspaceModeGeneral
+		}
+		return cwd, chosenMode, nil
+	}
+
+	defMode := m.effectiveDefaultWorkspaceMode()
+	if defMode == types.WorkspaceModeNone || strings.TrimSpace(m.options.Cwd) == "" {
+		return "", types.WorkspaceModeNone, nil
+	}
+	cwd, err := CheckWorkspace(m.options.Cwd)
+	if err != nil {
+		return "", "", err
+	}
+	return cwd, defMode, nil
+}
+
+// Create starts a new Session in the validated workspace directory (or without one in `none` mode).
 func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) (*ManagedSession, error) {
 	done, err := m.admit()
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	rawCwd := opts.Cwd
-	if rawCwd == "" {
-		rawCwd = m.options.Cwd
-	}
-	cwd, err := CheckWorkspace(rawCwd)
+	cwd, wsMode, err := m.resolveCreateWorkspace(opts.WorkspaceMode, opts.Cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -312,14 +368,101 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	buildCtx, stopBuild := m.untilClosing(ctx)
 	defer stopBuild()
 	sess, err := m.build(buildCtx, buildSessionParams{
-		cwd:      cwd,
-		provider: provID,
-		model:    opts.Model,
+		cwd:           cwd,
+		workspaceMode: wsMode,
+		provider:      provID,
+		model:         opts.Model,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return m.start(sess, cwd)
+	return m.start(sess, cwd, wsMode)
+}
+
+// UpdateWorkspace attaches a workspace to a `none` session or upgrades a `general` session to `coding`.
+func (m *SessionManager) UpdateWorkspace(ctx context.Context, id, rawCwd string, mode types.WorkspaceMode) (*ManagedSession, error) {
+	ms := m.Get(id)
+	if ms == nil {
+		return nil, &ManagerError{Code: ManagerErrNotFound, Message: "No such session."}
+	}
+	parsedMode, ok := types.ParseWorkspaceMode(string(mode))
+	if !ok || parsedMode == types.WorkspaceModeNone {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Workspace mode must be general or coding."}
+	}
+
+	curCwd := ms.Session.Cwd()
+	curMode := ms.Session.WorkspaceMode()
+
+	var upd core.WorkspaceUpdate
+	switch {
+	case curMode == types.WorkspaceModeNone:
+		cwd, err := CheckWorkspace(rawCwd)
+		if err != nil {
+			return nil, err
+		}
+		var packs []*core.CapabilityPack
+		if m.options.Tools == nil {
+			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Cwd: cwd}))
+			if parsedMode == types.WorkspaceModeCoding {
+				packs = append(packs, tools.CreateExecPack(tools.CodingOptions{Cwd: cwd}))
+			}
+		}
+		var skills []core.SkillEntry
+		if !m.options.DisableSkills {
+			skills = discoverSessionSkills(cwd, m.options.SkillsDir)
+		}
+		upd = core.WorkspaceUpdate{
+			Cwd:           cwd,
+			Mode:          parsedMode,
+			Packs:         packs,
+			Instructions:  core.LoadInstructions(cwd),
+			Skills:        skills,
+			ReplaceSkills: !m.options.DisableSkills,
+		}
+
+	case curMode == types.WorkspaceModeGeneral && parsedMode == types.WorkspaceModeCoding:
+		if strings.TrimSpace(rawCwd) != "" {
+			cwd, err := CheckWorkspace(rawCwd)
+			if err != nil {
+				return nil, err
+			}
+			if !store.SameDir(cwd, curCwd) {
+				return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Cannot change workspace directory on an active session; start a new session instead."}
+			}
+		}
+		var packs []*core.CapabilityPack
+		if m.options.Tools == nil {
+			packs = append(packs, tools.CreateExecPack(tools.CodingOptions{Cwd: curCwd}))
+		}
+		upd = core.WorkspaceUpdate{
+			Cwd:   curCwd,
+			Mode:  types.WorkspaceModeCoding,
+			Packs: packs,
+		}
+
+	case curMode == parsedMode:
+		if strings.TrimSpace(rawCwd) != "" {
+			cwd, err := CheckWorkspace(rawCwd)
+			if err != nil {
+				return nil, err
+			}
+			if !store.SameDir(cwd, curCwd) {
+				return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Cannot change workspace directory on an active session; start a new session instead."}
+			}
+		}
+		return ms, nil
+
+	default:
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Cannot change workspace mode from %s to %s.", curMode, parsedMode)}
+	}
+
+	if err := ms.Session.ConfigureWorkspace(ctx, upd); err != nil {
+		if errors.Is(err, core.ErrTurnRunning) {
+			return nil, &ManagerError{Code: ManagerErrUnsupported, Message: err.Error()}
+		}
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
+	}
+	return ms, nil
 }
 
 // Open brings a saved session into memory (single-flight by id) or returns the already-live session.
@@ -494,18 +637,27 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 
 	rows := make(map[string]SessionSummary, len(saved)+8)
 	for _, meta := range saved {
+		wsMode := meta.WorkspaceMode
+		if wsMode == "" {
+			if meta.Cwd == "" {
+				wsMode = types.WorkspaceModeNone
+			} else {
+				wsMode = types.WorkspaceModeCoding
+			}
+		}
 		rows[meta.ID] = SessionSummary{
-			ID:           meta.ID,
-			Title:        meta.Title,
-			Cwd:          meta.Cwd,
-			Provider:     meta.Provider,
-			Model:        meta.Model,
-			CreatedAt:    meta.CreatedAt,
-			UpdatedAt:    meta.UpdatedAt,
-			MessageCount: meta.MessageCount,
-			Live:         false,
-			Status:       "idle",
-			Pending:      0,
+			ID:            meta.ID,
+			Title:         meta.Title,
+			Cwd:           meta.Cwd,
+			WorkspaceMode: wsMode,
+			Provider:      meta.Provider,
+			Model:         meta.Model,
+			CreatedAt:     meta.CreatedAt,
+			UpdatedAt:     meta.UpdatedAt,
+			MessageCount:  meta.MessageCount,
+			Live:          false,
+			Status:        "idle",
+			Pending:       0,
 		}
 	}
 	for _, ms := range m.Sessions() {
@@ -525,11 +677,11 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 
 	var workspaces []string
 	for _, row := range sessions {
-		if !containsSameDir(workspaces, row.Cwd) {
+		if row.Cwd != "" && !containsSameDir(workspaces, row.Cwd) {
 			workspaces = append(workspaces, row.Cwd)
 		}
 	}
-	if !containsSameDir(workspaces, m.options.Cwd) {
+	if m.options.Cwd != "" && !containsSameDir(workspaces, m.options.Cwd) {
 		workspaces = append(workspaces, m.options.Cwd)
 	}
 	if workspaces == nil {
@@ -545,11 +697,12 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 	m.mu.Unlock()
 
 	return SessionsResponse{
-		Sessions:   sessions,
-		Workspaces: workspaces,
-		Primary:    primaryCopy,
-		CanCreate:  m.canCreate,
-		Cwd:        m.options.Cwd,
+		Sessions:             sessions,
+		Workspaces:           workspaces,
+		Primary:              primaryCopy,
+		CanCreate:            m.canCreate,
+		Cwd:                  m.options.Cwd,
+		DefaultWorkspaceMode: m.effectiveDefaultWorkspaceMode(),
 	}, nil
 }
 
@@ -598,17 +751,18 @@ func (m *SessionManager) Summarize(ms *ManagedSession) SessionSummary {
 	}
 
 	return SessionSummary{
-		ID:           ms.ID,
-		Title:        title,
-		Cwd:          ms.Session.Cwd(),
-		Provider:     ms.Session.ProviderID(),
-		Model:        ms.Session.Model(),
-		CreatedAt:    ms.CreatedAt,
-		UpdatedAt:    updatedAt,
-		MessageCount: msgCount,
-		Live:         true,
-		Status:       ms.Session.Status(),
-		Pending:      ms.Session.PendingApprovals(),
+		ID:            ms.ID,
+		Title:         title,
+		Cwd:           ms.Session.Cwd(),
+		WorkspaceMode: ms.Session.WorkspaceMode(),
+		Provider:      ms.Session.ProviderID(),
+		Model:         ms.Session.Model(),
+		CreatedAt:     ms.CreatedAt,
+		UpdatedAt:     updatedAt,
+		MessageCount:  msgCount,
+		Live:          true,
+		Status:        ms.Session.Status(),
+		Pending:       ms.Session.PendingApprovals(),
 	}
 }
 
@@ -703,11 +857,26 @@ func (m *SessionManager) Each(visit func(sess *core.Session, id string) func()) 
 }
 
 type buildSessionParams struct {
-	cwd      string
-	provider string
-	model    string
-	history  []types.Message
-	tree     *types.SessionTreeState
+	cwd           string
+	workspaceMode types.WorkspaceMode
+	provider      string
+	model         string
+	history       []types.Message
+	tree          *types.SessionTreeState
+}
+
+func discoverSessionSkills(cwd, skillsDir string) []core.SkillEntry {
+	if cwd != "" {
+		return core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(cwd, skillsDir))
+	}
+	if strings.TrimSpace(skillsDir) == "" {
+		return nil
+	}
+	uDir, err := filepath.Abs(skillsDir)
+	if err != nil {
+		uDir = filepath.Clean(skillsDir)
+	}
+	return core.DiscoverSkills([]core.SkillRoot{{Dir: uDir, Source: "user"}})
 }
 
 func hasToolWithName(list []*core.Tool, name string) bool {
@@ -729,7 +898,23 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 		}
 	}
 
+	wsMode, err := types.ResolveWorkspaceMode(p.workspaceMode, p.cwd)
+	if err != nil {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
+	}
+
 	var packs []*core.CapabilityPack
+	if m.options.Tools == nil {
+		switch wsMode {
+		case types.WorkspaceModeGeneral:
+			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Cwd: p.cwd}))
+		case types.WorkspaceModeCoding:
+			packs = append(packs,
+				tools.CreateWorkspacePack(tools.CodingOptions{Cwd: p.cwd}),
+				tools.CreateExecPack(tools.CodingOptions{Cwd: p.cwd}),
+			)
+		}
+	}
 	if m.options.Artifacts != nil && !hasToolWithName(m.options.Tools, "read_artifact") {
 		packs = append(packs, core.CreateArtifactPack(m.options.Artifacts))
 	}
@@ -739,7 +924,11 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 
 	var skills []core.SkillEntry
 	if !m.options.DisableSkills {
-		skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(p.cwd, m.options.SkillsDir))
+		skills = discoverSessionSkills(p.cwd, m.options.SkillsDir)
+	}
+	var instructions []core.InstructionFile
+	if p.cwd != "" {
+		instructions = core.LoadInstructions(p.cwd)
 	}
 
 	var mcpConfigs []tools.McpServerConfig
@@ -782,20 +971,21 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 	packs = append(packs, mcpPacks...)
 
 	sess, err := core.NewSession(core.SessionOptions{
-		Providers:    m.options.Registry,
-		Provider:     p.provider,
-		Model:        p.model,
-		Tools:        m.options.Tools,
-		Packs:        packs,
-		Cwd:          p.cwd,
-		AutoApprove:  m.options.AutoApprove,
-		Artifacts:    m.options.Artifacts,
-		AutoCompact:  m.options.AutoCompact,
-		Secrets:      m.options.Secrets,
-		Instructions: core.LoadInstructions(p.cwd),
-		Skills:       skills,
-		History:      p.history,
-		Tree:         p.tree,
+		Providers:     m.options.Registry,
+		Provider:      p.provider,
+		Model:         p.model,
+		Tools:         m.options.Tools,
+		Packs:         packs,
+		Cwd:           p.cwd,
+		WorkspaceMode: wsMode,
+		AutoApprove:   m.options.AutoApprove,
+		Artifacts:     m.options.Artifacts,
+		AutoCompact:   m.options.AutoCompact,
+		Secrets:       m.options.Secrets,
+		Instructions:  instructions,
+		Skills:        skills,
+		History:       p.history,
+		Tree:          p.tree,
 	})
 	if err != nil {
 		disposeMcp()
@@ -814,12 +1004,13 @@ func (m *SessionManager) shouldSave() bool {
 	return true
 }
 
-func (m *SessionManager) start(sess *core.Session, cwd string) (*ManagedSession, error) {
+func (m *SessionManager) start(sess *core.Session, cwd string, mode types.WorkspaceMode) (*ManagedSession, error) {
 	var rec *store.Recording
 	id := store.NewSessionID()
 	if m.shouldSave() {
 		rec = m.options.Store.Record(sess.ProviderID(), sess.Model(), cwd, store.RecordingOptions{
-			OnError: m.options.OnSaveError,
+			OnError:       m.options.OnSaveError,
+			WorkspaceMode: mode,
 		})
 		id = rec.ID
 	}
@@ -843,15 +1034,44 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 	}
 
 	cwd := loaded.Meta.Cwd
-	if overrides.Cwd != "" {
-		cwd, err = CheckWorkspace(overrides.Cwd)
-		if err != nil {
-			return nil, err
+	wsMode := loaded.Meta.WorkspaceMode
+	if wsMode == "" {
+		if cwd == "" {
+			wsMode = types.WorkspaceModeNone
+		} else {
+			wsMode = types.WorkspaceModeCoding
 		}
-	} else if !isDirExists(cwd) {
-		return nil, &ManagerError{
-			Code:    ManagerErrInvalid,
-			Message: fmt.Sprintf("This session's workspace (%s) no longer exists.", cwd),
+	}
+
+	if overrides.WorkspaceMode == types.WorkspaceModeNone {
+		if strings.TrimSpace(overrides.Cwd) != "" {
+			return nil, &ManagerError{Code: ManagerErrInvalid, Message: "No workspace folder may be set when workspace mode is none."}
+		}
+		cwd = ""
+		wsMode = types.WorkspaceModeNone
+	} else {
+		if overrides.WorkspaceMode != "" {
+			parsed, ok := types.ParseWorkspaceMode(string(overrides.WorkspaceMode))
+			if !ok {
+				return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode."}
+			}
+			wsMode = parsed
+		}
+		if overrides.Cwd != "" {
+			cwd, err = CheckWorkspace(overrides.Cwd)
+			if err != nil {
+				return nil, err
+			}
+			if wsMode == types.WorkspaceModeNone {
+				wsMode = types.WorkspaceModeCoding
+			}
+		} else if wsMode != types.WorkspaceModeNone {
+			if cwd == "" || !isDirExists(cwd) {
+				return nil, &ManagerError{
+					Code:    ManagerErrInvalid,
+					Message: fmt.Sprintf("This session's workspace (%s) no longer exists.", cwd),
+				}
+			}
 		}
 	}
 
@@ -860,11 +1080,12 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 	buildCtx, stopBuild := m.untilClosing(context.Background())
 	defer stopBuild()
 	sess, err := m.build(buildCtx, buildSessionParams{
-		cwd:      cwd,
-		provider: provID,
-		model:    modelID,
-		history:  loaded.Messages,
-		tree:     loaded.Tree,
+		cwd:           cwd,
+		workspaceMode: wsMode,
+		provider:      provID,
+		model:         modelID,
+		history:       loaded.Messages,
+		tree:          loaded.Tree,
 	})
 	if err != nil {
 		return nil, err
@@ -895,8 +1116,11 @@ func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 		if ev.Type == core.EventProviderChanged && ms.Recording != nil {
 			ms.Recording.UpdateProvider(ev.Provider, ev.Model)
 		}
+		if ev.Type == core.EventWorkspaceChanged && ms.Recording != nil {
+			ms.Recording.UpdateWorkspace(ev.Cwd, ev.WorkspaceMode)
+		}
 		switch ev.Type {
-		case core.EventStatus, core.EventApprovalRequest, core.EventApprovalResolved, core.EventProviderChanged:
+		case core.EventStatus, core.EventApprovalRequest, core.EventApprovalResolved, core.EventProviderChanged, core.EventWorkspaceChanged:
 			m.changed()
 		}
 	})

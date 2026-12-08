@@ -99,3 +99,12 @@ test("waitingCount counts sessions with a tool call waiting", () => {
   assert.equal(waitingCount([summary(), summary({ pending: 2 }), summary({ pending: 1 })]), 2);
   assert.equal(waitingCount([]), 0);
 });
+
+test("groupByWorkspace groups sessions without a workspace under No workspace", () => {
+  const groups = groupByWorkspace([summary({ cwd: "" }), summary({ cwd: "/srv/app" }), summary({ cwd: "" })]);
+  const noWs = groups.find((g) => g.cwd === "");
+  assert.ok(noWs);
+  assert.equal(noWs.name, "No workspace");
+  assert.equal(noWs.sessions.length, 2);
+  assert.equal(groups.length, 2);
+});

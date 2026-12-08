@@ -28,7 +28,7 @@ type ChangedFile struct {
 // Changes is the response payload of GET /workspace/changes.
 type Changes struct {
 	Git       bool          `json:"git"`
-	Reason    string        `json:"reason,omitempty"` // "no-git" | "no-repo"
+	Reason    string        `json:"reason,omitempty"` // "no-git" | "no-repo" | "no-workspace"
 	Branch    string        `json:"branch,omitempty"`
 	Detached  *bool         `json:"detached,omitempty"`
 	Files     []ChangedFile `json:"files"`
@@ -59,26 +59,28 @@ type FilePreview struct {
 
 // SessionSummary describes one live or disk-persisted session in GET /sessions.
 type SessionSummary struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	Cwd          string `json:"cwd"`
-	Provider     string `json:"provider"`
-	Model        string `json:"model"`
-	CreatedAt    int64  `json:"createdAt"`
-	UpdatedAt    int64  `json:"updatedAt"`
-	MessageCount int    `json:"messageCount"`
-	Live         bool   `json:"live"`
-	Status       string `json:"status"` // "idle" | "running"
-	Pending      int    `json:"pending"`
+	ID            string              `json:"id"`
+	Title         string              `json:"title"`
+	Cwd           string              `json:"cwd"`
+	WorkspaceMode types.WorkspaceMode `json:"workspaceMode"`
+	Provider      string              `json:"provider"`
+	Model         string              `json:"model"`
+	CreatedAt     int64               `json:"createdAt"`
+	UpdatedAt     int64               `json:"updatedAt"`
+	MessageCount  int                 `json:"messageCount"`
+	Live          bool                `json:"live"`
+	Status        string              `json:"status"` // "idle" | "running"
+	Pending       int                 `json:"pending"`
 }
 
 // SessionsResponse is the response payload of GET /sessions.
 type SessionsResponse struct {
-	Sessions   []SessionSummary `json:"sessions"`
-	Workspaces []string         `json:"workspaces"`
-	Primary    *string          `json:"primary"`
-	CanCreate  bool             `json:"canCreate"`
-	Cwd        string           `json:"cwd"`
+	Sessions             []SessionSummary    `json:"sessions"`
+	Workspaces           []string            `json:"workspaces"`
+	Primary              *string             `json:"primary"`
+	CanCreate            bool                `json:"canCreate"`
+	Cwd                  string              `json:"cwd"`
+	DefaultWorkspaceMode types.WorkspaceMode `json:"defaultWorkspaceMode,omitempty"`
 }
 
 // CheckpointsResponse is the response payload of GET /checkpoints.

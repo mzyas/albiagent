@@ -80,6 +80,8 @@ export interface SkillInfo {
   bytes: number;
 }
 
+export type WorkspaceMode = "none" | "general" | "coding";
+
 /** Events are what the page consumes: one per thing that happens in a session. */
 export type KernelEvent =
   | { type: "user"; text: string }
@@ -106,6 +108,13 @@ export type KernelEvent =
   | { type: "task_end"; task: BackgroundTaskState }
   | { type: "history_reset"; reason: "compacted" | "cleared" | "branched"; snapshot: Snapshot }
   | { type: "provider_changed"; provider: string; model: string }
+  | {
+      type: "workspace_changed";
+      cwd: string;
+      workspaceMode: WorkspaceMode;
+      instructions: InstructionInfo[];
+      skills?: SkillInfo[];
+    }
   /** `canRetry` is set when the session goes idle. */
   | { type: "status"; state: "idle" | "running"; canRetry?: boolean }
   | { type: "notice"; text: string }
@@ -126,6 +135,7 @@ export interface Snapshot {
   pending: Extract<KernelEvent, { type: "approval_request" }>[];
   /** The workspace root the tools work in, or empty when running domain-agnostically. */
   cwd: string;
+  workspaceMode?: WorkspaceMode;
   /** Instruction files in the system prompt (names and sizes only). */
   instructions: InstructionInfo[];
   /** Loaded domain skills (catalog names and descriptions only). */
@@ -309,7 +319,7 @@ export interface ChangedFile {
 export interface Changes {
   /** False when the workspace is not inside a git repository (or git is not installed). */
   git: boolean;
-  reason?: "no-git" | "no-repo";
+  reason?: "no-git" | "no-repo" | "no-workspace";
   branch?: string;
   detached?: boolean;
   files: ChangedFile[];
@@ -359,6 +369,7 @@ export interface SessionSummary {
   title: string;
   /** The workspace the session works in. */
   cwd: string;
+  workspaceMode?: WorkspaceMode;
   provider: string;
   model: string;
   createdAt: number;
@@ -384,13 +395,21 @@ export interface SessionsResponse {
   canCreate: boolean;
   /** The workspace a new session starts in unless told otherwise. */
   cwd: string;
+  defaultWorkspaceMode?: WorkspaceMode;
 }
 
 /** `POST /sessions`: every field is optional. */
 export interface CreateSessionBody {
   cwd?: string;
+  workspaceMode?: WorkspaceMode;
   provider?: string;
   model?: string;
+}
+
+/** `POST /sessions/:id/workspace` */
+export interface UpdateWorkspaceBody {
+  cwd?: string;
+  workspaceMode: WorkspaceMode;
 }
 
 /** Every session route answers `{ error, code }` with a 4xx status when it can't do what was asked. */

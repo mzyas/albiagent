@@ -18,7 +18,6 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/provider"
 	"github.com/mzyas/albiagent/runtime/internal/server"
 	"github.com/mzyas/albiagent/runtime/internal/store"
-	"github.com/mzyas/albiagent/runtime/internal/tools"
 	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
@@ -74,13 +73,21 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		return fail(err.Error(), 2)
 	}
 
-	rawCwd := args.cwd
-	if rawCwd == "" {
-		rawCwd = wio.WorkingDir
-	}
-	cwd, err := interactiveWorkspace(rawCwd)
+	explicitMode, err := resolveCLIWorkspaceMode(args)
 	if err != nil {
-		return fail(err.Error(), 1)
+		return fail(err.Error(), 2)
+	}
+
+	cwd := ""
+	if explicitMode != types.WorkspaceModeNone {
+		rawCwd := args.cwd
+		if rawCwd == "" {
+			rawCwd = wio.WorkingDir
+		}
+		cwd, err = interactiveWorkspace(rawCwd)
+		if err != nil {
+			return fail(err.Error(), 1)
+		}
 	}
 
 	configDir := args.configDir
@@ -119,8 +126,25 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		if resumed.Skipped > 0 {
 			note(fmt.Sprintf("%d unreadable line(s) in the saved session were skipped", resumed.Skipped))
 		}
-		if !store.SameDir(resumed.Meta.Cwd, cwd) {
-			note(fmt.Sprintf("that session ran in %s; tools now work in %s (change it with --cwd)", resumed.Meta.Cwd, cwd))
+		if explicitMode == "" && args.cwd == "" && resumed.Meta.WorkspaceMode == types.WorkspaceModeNone {
+			cwd = ""
+		} else if !store.SameDir(resumed.Meta.Cwd, cwd) {
+			if resumed.Meta.Cwd == "" {
+				note(fmt.Sprintf("that session had no workspace; tools now work in %s", cwd))
+			} else {
+				note(fmt.Sprintf("that session ran in %s; tools now work in %s (change it with --cwd)", resumed.Meta.Cwd, cwd))
+			}
+		}
+	}
+
+	wsMode := explicitMode
+	if wsMode == "" {
+		if resumed != nil && resumed.Meta.WorkspaceMode != "" {
+			wsMode = resumed.Meta.WorkspaceMode
+		} else if cwd == "" {
+			wsMode = types.WorkspaceModeNone
+		} else {
+			wsMode = types.WorkspaceModeCoding
 		}
 	}
 
@@ -158,17 +182,17 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 	var reportedSaveErr atomic.Bool
 	saveEnabled := !args.noSave
 	manager := server.NewSessionManager(server.ManagerOptions{
-		Registry:      reg,
-		Tools:         tools.BuiltinTools(),
-		AutoApprove:   autoApprove,
-		Store:         ss,
-		Save:          &saveEnabled,
-		Provider:      providerID,
-		Cwd:           cwd,
-		Artifacts:     store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
-		SkillsDir:     fsutil.DefaultSkillsDir(configDir),
-		McpConfigFile: fsutil.DefaultMcpConfigFile(configDir),
-		Secrets:       vaultSecrets,
+		Registry:             reg,
+		AutoApprove:          autoApprove,
+		Store:                ss,
+		Save:                 &saveEnabled,
+		Provider:             providerID,
+		Cwd:                  cwd,
+		DefaultWorkspaceMode: wsMode,
+		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
+		SkillsDir:            fsutil.DefaultSkillsDir(configDir),
+		McpConfigFile:        fsutil.DefaultMcpConfigFile(configDir),
+		Secrets:              vaultSecrets,
 		OnPackError: func(id string, perr error) {
 			note(fmt.Sprintf("could not load %s (%s)", id, perr.Error()))
 		},
@@ -182,15 +206,17 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 	var managed *server.ManagedSession
 	if resumed != nil {
 		managed, err = manager.Open(ctx, resumed.Meta.ID, server.OpenOverrides{
-			Cwd:      cwd,
-			Provider: providerID,
-			Model:    modelID,
+			Cwd:           cwd,
+			WorkspaceMode: wsMode,
+			Provider:      providerID,
+			Model:         modelID,
 		})
 	} else {
 		managed, err = manager.Create(ctx, server.CreateSessionOptions{
-			Cwd:      cwd,
-			Provider: providerID,
-			Model:    modelID,
+			Cwd:           cwd,
+			WorkspaceMode: wsMode,
+			Provider:      providerID,
+			Model:         modelID,
 		})
 	}
 	if err != nil {
@@ -213,6 +239,9 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 	unwatchLog := manager.Each(func(s *core.Session, _ string) func() {
 		where := func() string {
 			if len(manager.Sessions()) > 1 {
+				if s.Cwd() == "" {
+					return " [no workspace]"
+				}
 				return fmt.Sprintf(" [%s]", filepath.Base(s.Cwd()))
 			}
 			return ""

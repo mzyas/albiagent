@@ -226,3 +226,54 @@ func TestMainHelpAndVersion(t *testing.T) {
 		t.Fatalf("unexpected --version: code=%d out=%s", code, out.String())
 	}
 }
+
+func TestCLIWorkspaceModeFlags(t *testing.T) {
+	t.Run("valid modes", func(t *testing.T) {
+		cases := []struct {
+			argv     []string
+			wantMode types.WorkspaceMode
+		}{
+			{[]string{}, ""},
+			{[]string{"--no-workspace"}, types.WorkspaceModeNone},
+			{[]string{"--workspace-mode=general"}, types.WorkspaceModeGeneral},
+			{[]string{"--workspace-mode", "coding"}, types.WorkspaceModeCoding},
+			{[]string{"--no-workspace", "--workspace-mode=none"}, types.WorkspaceModeNone},
+		}
+		for _, tc := range cases {
+			parsed, err := parseRootArgs(tc.argv)
+			if err != nil {
+				t.Fatalf("parseRootArgs(%v) failed: %v", tc.argv, err)
+			}
+			got, err := resolveCLIWorkspaceMode(parsed)
+			if err != nil {
+				t.Fatalf("resolveCLIWorkspaceMode(%v) failed: %v", tc.argv, err)
+			}
+			if got != tc.wantMode {
+				t.Fatalf("argv=%v mode=%q, want %q", tc.argv, got, tc.wantMode)
+			}
+		}
+	})
+
+	t.Run("invalid and conflicting flags", func(t *testing.T) {
+		badArgs := [][]string{
+			{"--workspace-mode=bogus"},
+			{"--no-workspace", "--workspace-mode=coding"},
+			{"--no-workspace", "--workspace-mode", "general"},
+			{"--no-workspace", "--cwd", t.TempDir()},
+			{"--workspace-mode=none", "--cwd", t.TempDir()},
+		}
+		for _, argv := range badArgs {
+			parsed, err := parseRootArgs(argv)
+			if err != nil {
+				continue
+			}
+			if _, err := resolveCLIWorkspaceMode(parsed); err == nil {
+				t.Fatalf("expected error for argv=%v", argv)
+			}
+		}
+
+		if _, err := parseRootArgs([]string{"--workspace-mode"}); err == nil {
+			t.Fatal("expected error for missing --workspace-mode value")
+		}
+	})
+}

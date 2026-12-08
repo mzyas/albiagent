@@ -398,3 +398,73 @@ test("task_start, task_update, task_end, and snapshot.tasks track background tas
   assert.equal(s.tasks[0]?.id, "bg2");
   assert.deepEqual(s.skills, [{ name: "audit", description: "Audit code", source: "workspace", bytes: 42 }]);
 });
+
+test("snapshot and workspace_changed track workspaceMode, cwd, instructions, and skills", () => {
+  const s = feed([
+    {
+      type: "snapshot",
+      log: [],
+      live: null,
+      pending: [],
+      cwd: "",
+      instructions: [],
+      skills: [],
+      status: "idle",
+      provider: "p",
+      model: "m",
+      providers: ["p"],
+    },
+  ] as never);
+  assert.equal(s.cwd, "");
+  assert.equal(s.workspaceMode, "none");
+
+  feed(
+    [
+      {
+        type: "workspace_changed",
+        cwd: "/work/notes",
+        workspaceMode: "general",
+        instructions: [{ path: "/work/notes/AGENTS.md", scope: "directory", bytes: 128 }],
+        skills: [{ name: "notes-helper", description: "Summarize notes", source: "workspace", bytes: 64 }],
+      },
+    ] as never,
+    s,
+  );
+  assert.equal(s.cwd, "/work/notes");
+  assert.equal(s.workspaceMode, "general");
+  assert.equal(s.instructions.length, 1);
+  assert.equal(s.instructions[0]?.path, "/work/notes/AGENTS.md");
+  assert.equal(s.skills.length, 1);
+  assert.equal(s.skills[0]?.name, "notes-helper");
+
+  feed(
+    [
+      {
+        type: "workspace_changed",
+        cwd: "/work/notes",
+        workspaceMode: "coding",
+        instructions: [{ path: "/work/notes/AGENTS.md", scope: "directory", bytes: 128 }],
+        skills: [{ name: "notes-helper", description: "Summarize notes", source: "workspace", bytes: 64 }],
+      },
+    ] as never,
+    s,
+  );
+  assert.equal(s.workspaceMode, "coding");
+  assert.ok(s.items.some((item) => item.kind === "notice"));
+
+  const explicit = feed([
+    {
+      type: "snapshot",
+      log: [],
+      live: null,
+      pending: [],
+      cwd: "/work/app",
+      workspaceMode: "general",
+      status: "idle",
+      provider: "p",
+      model: "m",
+      providers: ["p"],
+    },
+  ] as never);
+  assert.equal(explicit.workspaceMode, "general");
+});

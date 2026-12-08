@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 func marshalNoEscape(v any) ([]byte, error) {
@@ -476,4 +477,53 @@ type ProviderLookup interface {
 	Get(id string) (Provider, error)
 	Has(id string) bool
 	IDs() []string
+}
+
+// WorkspaceMode classifies a session's workspace capability tier.
+type WorkspaceMode string
+
+const (
+	WorkspaceModeNone    WorkspaceMode = "none"
+	WorkspaceModeGeneral WorkspaceMode = "general"
+	WorkspaceModeCoding  WorkspaceMode = "coding"
+)
+
+// ParseWorkspaceMode parses an explicit workspace mode string ("none", "general", or "coding").
+func ParseWorkspaceMode(raw string) (WorkspaceMode, bool) {
+	switch WorkspaceMode(strings.ToLower(strings.TrimSpace(raw))) {
+	case WorkspaceModeNone:
+		return WorkspaceModeNone, true
+	case WorkspaceModeGeneral:
+		return WorkspaceModeGeneral, true
+	case WorkspaceModeCoding:
+		return WorkspaceModeCoding, true
+	default:
+		return "", false
+	}
+}
+
+// ResolveWorkspaceMode validates and normalizes (mode, cwd), inferring "none" for empty cwd
+// and "coding" for non-empty cwd when mode is omitted.
+func ResolveWorkspaceMode(mode WorkspaceMode, cwd string) (WorkspaceMode, error) {
+	trimmedCwd := strings.TrimSpace(cwd)
+	if mode == "" {
+		if trimmedCwd == "" {
+			return WorkspaceModeNone, nil
+		}
+		return WorkspaceModeCoding, nil
+	}
+	parsed, ok := ParseWorkspaceMode(string(mode))
+	if !ok {
+		return "", fmt.Errorf("invalid workspace mode %q (expected none, general, or coding)", mode)
+	}
+	if parsed == WorkspaceModeNone {
+		if trimmedCwd != "" {
+			return "", fmt.Errorf("no workspace folder may be set when workspace mode is none")
+		}
+		return WorkspaceModeNone, nil
+	}
+	if trimmedCwd == "" {
+		return "", fmt.Errorf("a workspace folder is required for workspace mode %q", parsed)
+	}
+	return parsed, nil
 }

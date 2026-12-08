@@ -29,14 +29,15 @@ var (
 
 // SessionMeta holds cached summary metadata about a saved session.
 type SessionMeta struct {
-	ID           string `json:"id"`
-	CreatedAt    int64  `json:"createdAt"`
-	UpdatedAt    int64  `json:"updatedAt"`
-	Cwd          string `json:"cwd"`
-	Title        string `json:"title"`
-	Provider     string `json:"provider"`
-	Model        string `json:"model"`
-	MessageCount int    `json:"messageCount"`
+	ID            string              `json:"id"`
+	CreatedAt     int64               `json:"createdAt"`
+	UpdatedAt     int64               `json:"updatedAt"`
+	Cwd           string              `json:"cwd"`
+	WorkspaceMode types.WorkspaceMode `json:"workspaceMode,omitempty"`
+	Title         string              `json:"title"`
+	Provider      string              `json:"provider"`
+	Model         string              `json:"model"`
+	MessageCount  int                 `json:"messageCount"`
 }
 
 // IsValidID validates a session or artifact identifier for safe cross-platform file names.
@@ -65,11 +66,20 @@ func NewSessionID(now ...time.Time) string {
 
 // HeaderRecord is line 1 of a <id>.jsonl file.
 type HeaderRecord struct {
-	Type      string `json:"type"`
-	V         int    `json:"v"`
-	ID        string `json:"id"`
-	CreatedAt int64  `json:"createdAt"`
-	Cwd       string `json:"cwd"`
+	Type          string              `json:"type"`
+	V             int                 `json:"v"`
+	ID            string              `json:"id"`
+	CreatedAt     int64               `json:"createdAt"`
+	Cwd           string              `json:"cwd"`
+	WorkspaceMode types.WorkspaceMode `json:"workspaceMode,omitempty"`
+}
+
+// WorkspaceRecord appends a dynamic workspace attachment or upgrade to <id>.jsonl.
+type WorkspaceRecord struct {
+	Type          string              `json:"type"`
+	At            int64               `json:"at"`
+	Cwd           string              `json:"cwd"`
+	WorkspaceMode types.WorkspaceMode `json:"workspaceMode"`
 }
 
 // MessageRecord appends one message node to <id>.jsonl.
@@ -147,12 +157,24 @@ func ParseHeader(line, expectedID string) (HeaderRecord, error) {
 	if !okID || id != expectedID || !okCreated || !okCwd {
 		return HeaderRecord{}, NewError(ErrCorrupt, "The session file does not match its name.")
 	}
+	wsMode := types.WorkspaceModeCoding
+	if cwd == "" {
+		wsMode = types.WorkspaceModeNone
+	}
+	if rawMode, ok := obj["workspaceMode"].(string); ok {
+		if parsed, valid := types.ParseWorkspaceMode(rawMode); valid {
+			if (parsed == types.WorkspaceModeNone) == (cwd == "") {
+				wsMode = parsed
+			}
+		}
+	}
 	return HeaderRecord{
-		Type:      "session",
-		V:         v,
-		ID:        id,
-		CreatedAt: createdAt,
-		Cwd:       cwd,
+		Type:          "session",
+		V:             v,
+		ID:            id,
+		CreatedAt:     createdAt,
+		Cwd:           cwd,
+		WorkspaceMode: wsMode,
 	}, nil
 }
 
@@ -294,6 +316,26 @@ func ParseRecord(line string) (any, bool) {
 			TargetID: targetID,
 		}, true
 
+	case "workspace":
+		cwd, okCwd := obj["cwd"].(string)
+		rawMode, okMode := obj["workspaceMode"].(string)
+		if !okCwd || !okMode {
+			return nil, false
+		}
+		mode, valid := types.ParseWorkspaceMode(rawMode)
+		if !valid {
+			return nil, false
+		}
+		if _, err := types.ResolveWorkspaceMode(mode, cwd); err != nil {
+			return nil, false
+		}
+		return WorkspaceRecord{
+			Type:          "workspace",
+			At:            at,
+			Cwd:           cwd,
+			WorkspaceMode: mode,
+		}, true
+
 	default:
 		return nil, false
 	}
@@ -316,15 +358,27 @@ func ParseMeta(data []byte, id string) (SessionMeta, bool) {
 	if !okID || gotID != id || !okCreated || !okUpdated || !okCwd || !okTitle || !okProv || !okModel || !okCount {
 		return SessionMeta{}, false
 	}
+	wsMode := types.WorkspaceModeCoding
+	if cwd == "" {
+		wsMode = types.WorkspaceModeNone
+	}
+	if rawMode, ok := obj["workspaceMode"].(string); ok {
+		if parsed, valid := types.ParseWorkspaceMode(rawMode); valid {
+			if (parsed == types.WorkspaceModeNone) == (cwd == "") {
+				wsMode = parsed
+			}
+		}
+	}
 	return SessionMeta{
-		ID:           id,
-		CreatedAt:    createdAt,
-		UpdatedAt:    updatedAt,
-		Cwd:          cwd,
-		Title:        title,
-		Provider:     provider,
-		Model:        model,
-		MessageCount: msgCount,
+		ID:            id,
+		CreatedAt:     createdAt,
+		UpdatedAt:     updatedAt,
+		Cwd:           cwd,
+		WorkspaceMode: wsMode,
+		Title:         title,
+		Provider:      provider,
+		Model:         model,
+		MessageCount:  msgCount,
 	}, true
 }
 
@@ -355,8 +409,11 @@ func TitleFromMessage(msg types.Message) string {
 	return squeezed
 }
 
-// SameDir compares two workspace paths (case-insensitively on Windows).
+// SameDir compares two workspace paths (case-insensitively on Windows). Empty paths match only empty paths.
 func SameDir(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
 	norm := func(p string) string {
 		abs, err := filepath.Abs(p)
 		if err != nil {

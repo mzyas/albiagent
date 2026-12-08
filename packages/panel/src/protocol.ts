@@ -29,7 +29,9 @@ import type {
   SessionsResponse,
   SkillInfo,
   Snapshot,
+  UpdateWorkspaceBody,
   WorkspaceFailure,
+  WorkspaceMode,
 } from "./wire.ts";
 
 export type {
@@ -59,7 +61,9 @@ export type {
   SessionSummary,
   SessionsResponse,
   SkillInfo,
+  UpdateWorkspaceBody,
   WorkspaceFailure,
+  WorkspaceMode,
 };
 
 export type ApprovalRequest = Extract<KernelEvent, { type: "approval_request" }>;
