@@ -1,6 +1,7 @@
 import { createEffect, createSignal, on } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
+import { attention } from "../lib/vault.ts";
 import type { ProviderPreset, ProviderPresetsResponse, SecretsResponse, SecretsStatus } from "../protocol.ts";
 
 /** Latest `GET /secrets` answer; null until it has been fetched (or when the request failed). */
@@ -10,6 +11,12 @@ export const [secrets, setSecrets] = createSignal<SecretsResponse | null>(null);
 export function vault(): SecretsStatus | null {
   const s = secrets();
   return s?.enabled ? s : null;
+}
+
+/** Whether the active provider/vault needs user attention, and a one-line reason. */
+export function vaultAttention(providerId: string): { needed: boolean; reason: string } {
+  const s = vault();
+  return s ? attention(s, providerId) : { needed: false, reason: "" };
 }
 
 export async function loadSecrets(): Promise<void> {

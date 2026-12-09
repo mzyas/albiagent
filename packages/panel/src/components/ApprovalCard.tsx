@@ -58,6 +58,9 @@ export function ApprovalCard() {
                 <span class="more">+{chat.pending.length - 1} more waiting</span>
               </Show>
             </header>
+            <Show when={r.reason}>
+              <p class="approval-reason">{r.reason}</p>
+            </Show>
             <Show when={body()} fallback={<pre class="approval-code">{toJson(r.input)}</pre>}>
               {(b) => (
                 <>
@@ -70,7 +73,13 @@ export function ApprovalCard() {
               <Button variant="primary" shortcut="Enter" ref={allow} onClick={() => answerApproval(r.id, true)}>
                 Allow
               </Button>
-              <Button shortcut="Esc" onClick={() => answerApproval(r.id, false)}>
+              <Button
+                title="Remember this approval for the rest of the current session"
+                onClick={() => answerApproval(r.id, true, "session")}
+              >
+                Allow for session
+              </Button>
+              <Button variant="ghost" shortcut="Esc" onClick={() => answerApproval(r.id, false)}>
                 Deny
               </Button>
             </div>

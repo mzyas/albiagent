@@ -9,10 +9,12 @@
     list-style: none;
     margin: 0;
     padding: var(--al-space-1);
-    background: var(--al-bg-surface);
-    border: 1px solid var(--al-border-subtle);
+    background: var(--al-bg-composer);
+    border: 1px solid var(--al-border-panel);
     border-radius: var(--al-radius-lg);
     box-shadow: var(--al-shadow-popover);
+    -webkit-backdrop-filter: blur(var(--al-surface-blur));
+    backdrop-filter: blur(var(--al-surface-blur));
   }
 
   .above {

@@ -42,10 +42,6 @@ export function attention(s: SecretsStatus, currentProvider: string): { needed: 
   return { needed, reason };
 }
 
-export function providerLabel(id: string, view: ProviderSecretView | undefined): string {
-  return view && view.name.toLowerCase() !== id ? `${id} (${view.name})` : id;
-}
-
 export function providerBadge(view: ProviderSecretView): { text: string; ok: boolean } {
   // Something other than the key keeps it from working, e.g. a base URL that fails the checks.
   if (view.problem) return { text: "unusable", ok: false };

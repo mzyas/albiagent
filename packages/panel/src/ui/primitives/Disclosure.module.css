@@ -28,9 +28,9 @@
 
   /* Variants */
   .card {
-    border: 1px solid var(--al-border-subtle);
-    border-radius: var(--al-radius-md);
-    background: var(--al-bg-surface);
+    border: 0;
+    border-radius: 12px;
+    background: var(--al-bg-tool);
     font-size: var(--al-text-base);
   }
 

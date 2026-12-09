@@ -8,7 +8,56 @@ export function isNarrow(): boolean {
   return w > 0 && w <= 900;
 }
 
-export const [keysOpen, setKeysOpen] = createSignal(false);
+export type SettingsTab = "providers" | "appearance" | "vault" | "shortcuts";
+export type ThemePreference = "system" | "zen" | "smoked" | "acrylic" | "candy";
+
+const THEME_PREF = "albiagent.theme";
+
+function readThemePref(): ThemePreference {
+  try {
+    const raw = localStorage.getItem(THEME_PREF);
+    if (raw === "light") return "zen";
+    if (raw === "dark") return "smoked";
+    if (raw === "system" || raw === "zen" || raw === "smoked" || raw === "acrylic" || raw === "candy") return raw;
+    return "system";
+  } catch {
+    return "system";
+  }
+}
+
+export function applyTheme(pref: ThemePreference): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.theme = pref;
+}
+
+const [themePrefSignal, setThemePrefSignal] = createSignal<ThemePreference>(readThemePref());
+export const themePreference = themePrefSignal;
+
+export function setThemePreference(pref: ThemePreference): void {
+  setThemePrefSignal(pref);
+  applyTheme(pref);
+  try {
+    localStorage.setItem(THEME_PREF, pref);
+  } catch {
+    // Storage can be blocked; theme resets to system default on reload.
+  }
+}
+
+export const ADD_PROVIDER_TARGET = "__add__";
+
+export const [settingsOpen, setSettingsOpen] = createSignal(false);
+export const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("providers");
+export const [settingsProviderTarget, setSettingsProviderTarget] = createSignal<string | null>(null);
+
+export function openSettings(tab: SettingsTab = "providers", providerTarget: string | null = null): void {
+  setSettingsTab(tab);
+  setSettingsProviderTarget(providerTarget);
+  setSettingsOpen(true);
+}
+
+export function closeSettings(): void {
+  setSettingsOpen(false);
+}
 
 /** Whether the conversation follows new output. The composer sets it when the user sends. */
 export const [stickToBottom, setStickToBottom] = createSignal(true);

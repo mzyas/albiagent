@@ -127,6 +127,13 @@ type BranchRecord struct {
 	TargetID *string `json:"targetId"`
 }
 
+// TitleRecord appends an explicit user-assigned session title to <id>.jsonl.
+type TitleRecord struct {
+	Type  string `json:"type"`
+	At    int64  `json:"at"`
+	Title string `json:"title"`
+}
+
 // EncodeRecord serializes a record as a single LF-terminated JSON line without HTML escaping.
 func EncodeRecord(record any) ([]byte, error) {
 	raw, err := fsutil.MarshalJSONNoEscape(record)
@@ -347,6 +354,21 @@ func ParseRecord(line string) (any, bool) {
 			WorkspaceMode: mode,
 		}, true
 
+	case "title":
+		rawTitle, okTitle := obj["title"].(string)
+		if !okTitle {
+			return nil, false
+		}
+		norm := NormalizeTitle(rawTitle)
+		if norm == "" {
+			return nil, false
+		}
+		return TitleRecord{
+			Type:  "title",
+			At:    at,
+			Title: norm,
+		}, true
+
 	default:
 		return nil, false
 	}
@@ -423,6 +445,16 @@ func parseForkOrigin(raw any) (*types.ForkOrigin, bool) {
 	return out, true
 }
 
+// NormalizeTitle trims and collapses whitespace into a single line bounded to titleMaxRunes.
+func NormalizeTitle(raw string) string {
+	squeezed := strings.TrimSpace(wsRunRe.ReplaceAllString(raw, " "))
+	runes := []rune(squeezed)
+	if len(runes) > titleMaxRunes {
+		return string(runes[:titleMaxRunes-1]) + "…"
+	}
+	return squeezed
+}
+
 // TitleFromMessage derives a short single-line title from the first non-empty line of a user message.
 func TitleFromMessage(msg types.Message) string {
 	if msg.Role != "user" || msg.Kind == "compaction" || msg.Kind == "notice" {
@@ -442,12 +474,7 @@ func TitleFromMessage(msg types.Message) string {
 			break
 		}
 	}
-	squeezed := strings.TrimSpace(wsRunRe.ReplaceAllString(firstLine, " "))
-	runes := []rune(squeezed)
-	if len(runes) > titleMaxRunes {
-		return string(runes[:titleMaxRunes-1]) + "…"
-	}
-	return squeezed
+	return NormalizeTitle(firstLine)
 }
 
 // SameDir compares two workspace paths (case-insensitively on Windows). Empty paths match only empty paths.

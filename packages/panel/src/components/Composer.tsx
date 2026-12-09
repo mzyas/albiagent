@@ -197,7 +197,8 @@ export function Composer() {
     }),
   );
 
-  const stopping = () => chat.status === "running" && text().trim() === "";
+  const hasText = () => text().trim() !== "";
+  const isRunning = () => chat.status === "running";
   const usage = () => chat.usage;
 
   function onKeyDown(e: KeyboardEvent) {
@@ -221,7 +222,7 @@ export function Composer() {
     const composing = e.isComposing || e.keyCode === 229;
     if (e.key !== "Enter" || e.shiftKey || composing) return;
     e.preventDefault();
-    if (!stopping()) {
+    if (hasText()) {
       const kind = e.ctrlKey || e.metaKey ? "insert" : e.altKey ? "follow_up" : "steer";
       submit(kind);
     }
@@ -267,8 +268,7 @@ export function Composer() {
           class="composer"
           onSubmit={(e) => {
             e.preventDefault();
-            if (stopping()) abortTurn();
-            else submit("steer");
+            if (hasText()) submit("steer");
           }}
         >
           <textarea
@@ -280,7 +280,7 @@ export function Composer() {
             aria-autocomplete="list"
             aria-activedescendant={menuOpen() ? `composer-opt-${selected()}` : undefined}
             placeholder={
-              chat.status === "running"
+              isRunning()
                 ? "Albiagent is working — Enter steer · Ctrl+Enter insert · Alt+Enter queue"
                 : "Message Albiagent…"
             }
@@ -296,26 +296,47 @@ export function Composer() {
             onKeyDown={onKeyDown}
           />
           <Show
-            when={!stopping() && chat.status === "running"}
+            when={isRunning()}
             fallback={
-              <Button
-                type="submit"
-                variant={stopping() ? "stop" : "primary"}
-                disabled={!stopping() && (text().trim() === "" || !chat.connected)}
-              >
-                {stopping() ? "Stop" : "Send"}
+              <Button type="submit" variant="primary" disabled={!hasText() || !chat.connected}>
+                Send
               </Button>
             }
           >
-            <div class="composer-actions">
-              <Button type="button" variant="ghost" disabled={!chat.connected} onClick={() => submit("follow_up")}>
-                Queue
-              </Button>
-              <Button type="button" variant="default" disabled={!chat.connected} onClick={() => submit("insert")}>
-                Insert
-              </Button>
-              <Button type="submit" variant="primary" disabled={!chat.connected}>
-                Steer
+            <div class="composer-controls">
+              <div class="composer-actions">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={!hasText() || !chat.connected}
+                  title="Queue follow-up message after this turn finishes (Alt+Enter)"
+                  onClick={() => submit("follow_up")}
+                >
+                  Queue
+                </Button>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={!hasText() || !chat.connected}
+                  title="Insert guidance at next step without skipping remaining tools (Ctrl/Cmd+Enter)"
+                  onClick={() => submit("insert")}
+                >
+                  Insert
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={!hasText() || !chat.connected}
+                  title="Steer immediately at the next tool boundary (Enter)"
+                >
+                  Steer
+                </Button>
+              </div>
+              <Button type="button" variant="stop" title="Stop the current turn" onClick={abortTurn}>
+                Stop
               </Button>
             </div>
           </Show>
@@ -323,7 +344,7 @@ export function Composer() {
       </div>
       <p class="footnote">
         <span>
-          {chat.status === "running"
+          {isRunning()
             ? "Enter steer · Ctrl+Enter insert · Alt+Enter queue · Shift+Enter newline"
             : "Enter to send · Shift+Enter for a new line · @ for files · / for commands"}
         </span>

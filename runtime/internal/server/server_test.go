@@ -632,6 +632,13 @@ func TestSessionsCommandsCheckpointsTasksAndBindFailure(t *testing.T) {
 		return len(evs) > 0 && evs[0]["type"] == "snapshot"
 	})
 
+	if code, _, b := httpJSON(t, "http://"+srv2.Addr, http.MethodPost, "/sessions/"+sid+"/rename", srv2.Token, map[string]any{"title": "   "}); code != 400 || !strings.Contains(b, "invalid") {
+		t.Fatalf("empty rename title must return 400 invalid, got %d %s", code, b)
+	}
+	if code, _, b := httpJSON(t, "http://"+srv2.Addr, http.MethodPost, "/sessions/"+sid+"/rename", srv2.Token, map[string]any{"title": "Renamed Live Session"}); code != 200 || !strings.Contains(b, "Renamed Live Session") {
+		t.Fatalf("live POST /sessions/:id/rename failed: %d %s", code, b)
+	}
+
 	if dc, _, _ := httpReq(t, "http://"+srv2.Addr, http.MethodDelete, "/sessions/"+sid, srv2.Token, "", nil); dc != 200 {
 		t.Fatalf("DELETE /sessions/:id failed: %d", dc)
 	}
@@ -641,7 +648,7 @@ func TestSessionsCommandsCheckpointsTasksAndBindFailure(t *testing.T) {
 		t.Fatalf("SSE stream must close when session is deleted")
 	}
 
-	// Single-session server rejects create/open/delete with 409 unsupported
+	// Single-session server rejects create/open/delete with 409 unsupported, but allows rename.
 	singleSess, err := core.NewSession(core.SessionOptions{
 		Providers: makeServerScriptedRegistry(provider.NewScriptedProvider(nil)),
 		Provider:  "scripted",
@@ -658,5 +665,59 @@ func TestSessionsCommandsCheckpointsTasksAndBindFailure(t *testing.T) {
 	defer func() { _ = singleSrv.Close(ctx) }()
 	if c, _, _ := httpJSON(t, "http://"+singleSrv.Addr, http.MethodPost, "/sessions", singleSrv.Token, map[string]any{}); c != 409 {
 		t.Fatalf("single session server POST /sessions must return 409, got %d", c)
+	}
+	if c, _, b := httpJSON(t, "http://"+singleSrv.Addr, http.MethodPost, "/sessions/"+singleSess.SessionID()+"/rename", singleSrv.Token, map[string]any{"title": "Single Session Title"}); c != 200 || !strings.Contains(b, "Single Session Title") {
+		t.Fatalf("single session server rename failed: %d %s", c, b)
+	}
+}
+
+func TestServerRenameSavedDiskSession(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	sessDir := filepath.Join(root, "sessions")
+	_ = os.MkdirAll(ws, 0o700)
+
+	ss := store.NewSessionStore(sessDir)
+	rec := ss.Record("mock", "m1", ws, store.RecordingOptions{})
+	rec.RecordEvent(types.HistoryEvent{
+		Type: types.HistoryEventMessage,
+		Node: &types.HistoryNode{
+			ID:      "u1",
+			At:      1000,
+			Message: types.Message{ID: "u1", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "original disk title"}}},
+		},
+	})
+	rec.Stop()
+
+	mgr := NewSessionManager(ManagerOptions{
+		Registry: makeServerScriptedRegistry(provider.NewScriptedProvider(nil, "mock")),
+		Store:    ss,
+		Provider: "mock",
+		Cwd:      ws,
+	})
+	defer func() { _ = mgr.Dispose(ctx) }()
+	srv, err := StartPanelServer(mgr, PanelServerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close(ctx) }()
+	base := "http://" + srv.Addr
+
+	// Rename closed disk session -> 200 and updated title reflected in GET /sessions
+	code, _, body := httpJSON(t, base, http.MethodPost, "/sessions/"+rec.ID+"/rename", srv.Token, map[string]any{
+		"title": "Updated Disk Title",
+	})
+	if code != 200 || !strings.Contains(body, "Updated Disk Title") {
+		t.Fatalf("disk rename failed: %d %s", code, body)
+	}
+	_, _, listBody := httpReq(t, base, http.MethodGet, "/sessions", srv.Token, "", nil)
+	if !strings.Contains(listBody, "Updated Disk Title") {
+		t.Fatalf("expected updated disk title in /sessions: %s", listBody)
+	}
+
+	// Unknown id -> 404 not_found
+	if nc, _, nb := httpJSON(t, base, http.MethodPost, "/sessions/no-such-id/rename", srv.Token, map[string]any{"title": "X"}); nc != 404 || !strings.Contains(nb, "not_found") {
+		t.Fatalf("expected 404 not_found, got %d %s", nc, nb)
 	}
 }

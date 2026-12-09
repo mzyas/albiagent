@@ -445,3 +445,96 @@ func TestCreateForkAndInsertMessageColdReplay(t *testing.T) {
 		t.Fatalf("expected 2 messages including kind=insert, got %+v", loaded.Messages)
 	}
 }
+
+func TestRenameTitlePersistenceAcrossLiveAndDiskSessions(t *testing.T) {
+	root := t.TempDir()
+	sessDir := filepath.Join(root, "sessions")
+	ss := NewSessionStore(sessDir)
+
+	// 1. Live session with messages: UpdateTitle preserves UpdatedAt and survives later messages + cache loss.
+	rec := ss.Record("anthropic", "claude-opus-5-5", root, RecordingOptions{})
+	rec.RecordEvent(types.HistoryEvent{
+		Type: types.HistoryEventMessage,
+		Node: &types.HistoryNode{
+			ID:      "m1",
+			At:      1000,
+			Message: types.Message{ID: "m1", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "initial question"}}},
+		},
+	})
+	rec.Flush()
+	initialAt := rec.Info().UpdatedAt
+
+	gotTitle := rec.UpdateTitle("   Refactored   Architecture\nPlan   ")
+	if gotTitle != "Refactored Architecture Plan" {
+		t.Fatalf("unexpected normalized title: %q", gotTitle)
+	}
+	rec.Flush()
+	if rec.Info().UpdatedAt != initialAt {
+		t.Fatalf("expected UpdateTitle to preserve UpdatedAt=%d, got %d", initialAt, rec.Info().UpdatedAt)
+	}
+	rec.RecordEvent(types.HistoryEvent{
+		Type: types.HistoryEventMessage,
+		Node: &types.HistoryNode{
+			ID:      "m2",
+			At:      2000,
+			Message: types.Message{ID: "m2", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "follow up question"}}},
+		},
+	})
+	rec.Stop()
+
+	if err := os.Remove(filepath.Join(sessDir, rec.ID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := ss.Load(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Meta.Title != "Refactored Architecture Plan" {
+		t.Fatalf("expected custom title preserved on JSONL replay, got %q", reloaded.Meta.Title)
+	}
+
+	// 2. Brand-new lazy empty session renamed before any message still materializes header + title.
+	emptyRec := ss.Record("openai", "gpt-5", root, RecordingOptions{})
+	emptyRec.UpdateTitle("Empty scratchpad")
+	emptyRec.Stop()
+	loadedEmpty, err := ss.Load(emptyRec.ID)
+	if err != nil {
+		t.Fatalf("expected empty renamed session to load cleanly: %v", err)
+	}
+	if loadedEmpty.Meta.Title != "Empty scratchpad" {
+		t.Fatalf("expected Empty scratchpad, got %q", loadedEmpty.Meta.Title)
+	}
+
+	// 3. On-disk SessionStore.Rename updates JSONL + JSON meta cache while preserving UpdatedAt.
+	meta, err := ss.Rename(rec.ID, strings.Repeat("x", 90))
+	if err != nil {
+		t.Fatalf("SessionStore.Rename failed: %v", err)
+	}
+	wantTrunc := strings.Repeat("x", titleMaxRunes-1) + "…"
+	if meta.Title != wantTrunc || meta.UpdatedAt != 2000 {
+		t.Fatalf("unexpected renamed meta: %+v", meta)
+	}
+	listed, err := ss.List(ListFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundInList := false
+	for _, item := range listed {
+		if item.ID == rec.ID {
+			foundInList = true
+			if item.Title != wantTrunc {
+				t.Fatalf("expected List title %q, got %q", wantTrunc, item.Title)
+			}
+		}
+	}
+	if !foundInList {
+		t.Fatalf("renamed session %s missing from List", rec.ID)
+	}
+
+	if _, err := ss.Rename(rec.ID, "   \n  "); !IsCode(err, ErrInvalid) {
+		t.Fatalf("expected ErrInvalid on empty title, got %v", err)
+	}
+	if _, err := ss.Rename("does-not-exist", "Valid title"); !IsCode(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on unknown session, got %v", err)
+	}
+}

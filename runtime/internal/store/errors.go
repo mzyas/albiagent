@@ -8,6 +8,7 @@ import "errors"
 type ErrorCode string
 
 const (
+	ErrInvalid     ErrorCode = "invalid"
 	ErrInvalidID   ErrorCode = "invalid_id"
 	ErrNotFound    ErrorCode = "not_found"
 	ErrCorrupt     ErrorCode = "corrupt"

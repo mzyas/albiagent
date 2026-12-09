@@ -1,6 +1,6 @@
 import { toKebabCase } from "./css.ts";
 import { type Palette, palette } from "./palette.ts";
-import { darkTheme, lightTheme, type SemanticTheme } from "./themes.ts";
+import { acrylicTheme, candyTheme, darkTheme, lightTheme, type SemanticTheme } from "./themes.ts";
 
 type Primitive = string | number | boolean;
 
@@ -23,4 +23,4 @@ export function cssVar(path: TokenPath): `var(--al-${string})` {
 }
 
 export type { Palette, SemanticTheme };
-export { darkTheme, lightTheme, palette };
+export { acrylicTheme, candyTheme, darkTheme, lightTheme, palette };

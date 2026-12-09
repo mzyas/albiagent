@@ -1,18 +1,20 @@
-import { createEffect, createMemo, createSignal, For, on } from "solid-js";
-import { liveModelsStamp, modelListNote, modelSuggestions, providerLabel } from "../lib/vault.ts";
+import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
+import { formatTokens } from "../lib/format.ts";
+import { liveModelsStamp, modelListNote, modelSuggestions } from "../lib/vault.ts";
 import { switchModel } from "../state/actions.ts";
 import { liveModels, loadLiveModels } from "../state/models.ts";
 import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
-import { setSwitcherOpen, switcherOpen } from "../state/ui.ts";
-import { Button, Field, Popover, Select, TextInput } from "../ui/index.ts";
+import { ADD_PROVIDER_TARGET, openSettings, setSwitcherOpen, switcherOpen } from "../state/ui.ts";
+import { Button, Popover, TextInput } from "../ui/index.ts";
+import { ProviderTabs } from "./ProviderTabs.tsx";
 
-/** The provider · model chip in the top bar, with a small popover to switch between turns. */
+/** The provider · model chip in the top bar, with horizontal provider tabs and a clickable model list. */
 export function ModelSwitcher() {
   const open = switcherOpen;
   const setOpen = setSwitcherOpen;
   const [picked, setPicked] = createSignal("");
-  const [model, setModel] = createSignal("");
+  const [query, setQuery] = createSignal("");
 
   const options = () => {
     const s = vault();
@@ -20,22 +22,51 @@ export function ModelSwitcher() {
   };
   const selected = () => (options().includes(picked()) ? picked() : chat.provider);
   const view = () => vault()?.providers[selected()];
-  const suggestions = createMemo(() => modelSuggestions(view(), liveModels(selected())?.models));
-  const note = createMemo(() => modelListNote(view(), liveModels(selected())));
+  const live = () => liveModels(selected());
+  const suggestions = createMemo(() => modelSuggestions(view(), live()?.models));
+  const contextWindows = createMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of live()?.models ?? []) {
+      if (m.contextWindow !== undefined) map.set(m.id, m.contextWindow);
+    }
+    for (const m of view()?.models ?? []) {
+      if (m.contextWindow !== undefined) map.set(m.id, m.contextWindow);
+    }
+    return map;
+  });
+  const filteredModels = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    const list = suggestions();
+    return q ? list.filter((m) => m.toLowerCase().includes(q)) : list;
+  });
+  const note = createMemo(() => modelListNote(view(), live()));
   const stamp = createMemo(() => liveModelsStamp(view()));
+  const running = () => chat.status === "running";
+
+  function pickModel(modelId: string) {
+    if (running()) return;
+    switchModel(selected(), modelId);
+    setOpen(false);
+  }
 
   // Opening the popover, picking another provider in it, or changing its key asks what it offers now.
   createEffect(() => {
     if (open()) loadLiveModels(selected(), stamp());
   });
 
-  // A switch (ours or another client's) resets the form to what is now active.
+  createEffect(
+    on(open, (isOpen) => {
+      if (isOpen) setQuery("");
+    }),
+  );
+
+  // A switch (ours or another client's) resets the active provider tab and filter.
   createEffect(
     on(
       () => chat.provider,
       (p) => {
         setPicked(p);
-        setModel("");
+        setQuery("");
       },
     ),
   );
@@ -48,6 +79,7 @@ export function ModelSwitcher() {
         align="end"
         side="bottom"
         label="Switch model"
+        class="switcher-panel"
         trigger={(triggerProps) => (
           <Button {...triggerProps} class="chip" disabled={!chat.ready}>
             <span class="chip-provider">{chat.provider || "…"}</span>
@@ -55,42 +87,87 @@ export function ModelSwitcher() {
           </Button>
         )}
       >
+        <ProviderTabs
+          ids={options()}
+          selected={selected()}
+          providers={vault()?.providers}
+          ariaLabel="Providers"
+          onSelect={(id) => {
+            setPicked(id);
+            setQuery("");
+          }}
+          addAction={
+            vault()
+              ? {
+                  label: "+",
+                  title: "Add provider in Settings",
+                  ariaLabel: "Add provider",
+                  onClick: () => {
+                    setOpen(false);
+                    openSettings("providers", ADD_PROVIDER_TARGET);
+                  },
+                }
+              : undefined
+          }
+        />
+
         <form
           class="stack"
-          aria-label="Switch model"
+          aria-label="Filter or enter custom model"
           onSubmit={(e) => {
             e.preventDefault();
-            switchModel(selected(), model().trim());
-            setOpen(false);
+            pickModel(query().trim());
           }}
         >
-          <Field id="sw-provider" label="Provider">
-            <Select id="sw-provider" value={selected()} onChange={(e) => setPicked(e.currentTarget.value)}>
-              <For each={options()}>
-                {(id) => (
-                  <option value={id} selected={id === selected()}>
-                    {providerLabel(id, vault()?.providers[id])}
-                  </option>
-                )}
-              </For>
-            </Select>
-          </Field>
-          <Field id="sw-model" label="Model" hint={note().hint} error={note().error}>
-            <TextInput
-              id="sw-model"
-              list="sw-models"
-              placeholder="provider default"
-              value={model()}
-              onInput={(e) => setModel(e.currentTarget.value)}
-            />
-          </Field>
-          <datalist id="sw-models">
-            <For each={suggestions()}>{(m) => <option value={m} />}</For>
-          </datalist>
-          <Button type="submit" variant="primary" disabled={chat.status === "running"}>
-            {chat.status === "running" ? "Wait for the turn to end" : "Switch"}
-          </Button>
+          <TextInput
+            id="sw-model"
+            aria-label="Model ID or filter"
+            placeholder="Filter or type model ID, then Enter…"
+            value={query()}
+            onInput={(e) => setQuery(e.currentTarget.value)}
+          />
         </form>
+
+        <Show when={running()}>
+          <p class="warn">Wait for the current turn to finish before switching.</p>
+        </Show>
+
+        <ul class="switcher-models" aria-label="Models">
+          <For each={filteredModels()}>
+            {(modelId) => {
+              const isCurrent = () => selected() === chat.provider && modelId === chat.model;
+              const cw = () => contextWindows().get(modelId);
+              return (
+                <li>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    class="switcher-model-btn"
+                    data-active={isCurrent() ? "true" : undefined}
+                    disabled={running()}
+                    onClick={() => pickModel(modelId)}
+                  >
+                    <span>{modelId}</span>
+                    <span class="switcher-model-meta">
+                      <Show when={cw()}>{(n) => <span>{formatTokens(n())}</span>}</Show>
+                      <Show when={isCurrent()}>
+                        <span aria-hidden="true">✓</span>
+                      </Show>
+                    </span>
+                  </Button>
+                </li>
+              );
+            }}
+          </For>
+          <Show when={filteredModels().length === 0}>
+            <li class="muted switcher-empty">
+              {query().trim() ? `Press Enter to use "${query().trim()}"` : "No listed models"}
+            </li>
+          </Show>
+        </ul>
+
+        <Show when={note().error}>{(err) => <p class="form-error">{err()}</p>}</Show>
+        <Show when={!note().error && note().hint}>{(hint) => <p class="muted">{hint()}</p>}</Show>
       </Popover>
     </div>
   );

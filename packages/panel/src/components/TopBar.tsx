@@ -1,16 +1,7 @@
 import { Match, Show, Switch } from "solid-js";
-import { attention } from "../lib/vault.ts";
 import { folderName } from "../lib/workspace.ts";
-import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
-import {
-  paneOpen,
-  setKeysOpen,
-  setPaneOpen,
-  setSidebarOpen,
-  setWorkspaceDialogOpen,
-  sidebarOpen,
-} from "../state/ui.ts";
+import { paneOpen, setPaneOpen, setSidebarOpen, setWorkspaceDialogOpen, sidebarOpen } from "../state/ui.ts";
 import { changes, dataOf } from "../state/workspace.ts";
 import { Badge, Button } from "../ui/index.ts";
 import { Logo } from "./Logo.tsx";
@@ -26,10 +17,6 @@ export function TopBar() {
     if (s === "running") return "working";
     if (s === "disconnected") return "danger";
     return "neutral";
-  };
-  const alert = () => {
-    const s = vault();
-    return s ? attention(s, chat.provider) : { needed: false, reason: "" };
   };
   return (
     <header class="topbar">
@@ -48,9 +35,11 @@ export function TopBar() {
         <Logo />
         <span>Albiagent</span>
       </div>
-      <Badge variant="pill" tone={statusTone()} data-state={state()} role="status">
-        {state()}
-      </Badge>
+      <Show when={state() !== "idle"}>
+        <Badge variant="pill" tone={statusTone()} data-state={state()} role="status">
+          {state()}
+        </Badge>
+      </Show>
       <Show when={chat.ready}>
         <Switch>
           <Match when={chat.workspaceMode === "none"}>
@@ -86,21 +75,6 @@ export function TopBar() {
       </Show>
       <span class="spacer" />
       <ModelSwitcher />
-      <Show when={vault()}>
-        <Button
-          class="keys-btn"
-          onClick={() => setKeysOpen(true)}
-          title={alert().reason}
-          aria-label={alert().needed ? "API Keys (needs attention)" : "API Keys"}
-        >
-          API Keys
-          <Show when={alert().needed}>
-            <Badge variant="solid" tone="attention" aria-hidden="true">
-              !
-            </Badge>
-          </Show>
-        </Button>
-      </Show>
       <Button
         class="pane-toggle"
         aria-pressed={paneOpen()}

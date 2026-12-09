@@ -9,6 +9,7 @@ import type {
   CreateSessionBody,
   ForkSessionBody,
   ForkSessionResponse,
+  RenameSessionResponse,
   SessionSummary,
   SessionsResponse,
   UpdateWorkspaceBody,
@@ -176,4 +177,18 @@ export async function removeSession(id: string): Promise<void> {
   }
   if (id === activeId()) activate(null);
   await loadSessions();
+}
+
+/** Renames `id` without changing its chronological order. Resolves to the error message if rejected. */
+export async function renameSession(id: string, title: string): Promise<string | null> {
+  setSessionError("");
+  try {
+    await api<RenameSessionResponse>(`/sessions/${encodeURIComponent(id)}/rename`, { title });
+    void loadSessions();
+    return null;
+  } catch (err) {
+    const message = errorMessage(err);
+    setSessionError(message);
+    return message;
+  }
 }
