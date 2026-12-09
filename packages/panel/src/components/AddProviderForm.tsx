@@ -8,14 +8,14 @@ import {
 } from "../lib/vault.ts";
 import type { ProviderPreset, SecretsStatus } from "../protocol.ts";
 import { addProvider, createSecretSignal, presets } from "../state/secrets.ts";
-import { Button, Disclosure, Field, Select } from "../ui/index.ts";
+import { Button, Field, Select } from "../ui/index.ts";
 import { CustomProviderForm } from "./CustomProviderForm.tsx";
 
 /** The picker's last entry: a provider that fits no preset, set up by hand. */
 const CUSTOM = "custom";
 
 /** A preset needs a key and nothing else; the endpoint and model are filled in and can be changed. */
-function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; onSaved: () => void }) {
+function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; onSaved: (savedId: string) => void }) {
   // The picker mounts this again for another preset, so these start from the preset they were made for.
   const [id, setId] = createSignal(props.preset.id);
   const [baseURL, setBaseURL] = createSignal(props.preset.baseURL);
@@ -29,9 +29,10 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     const payload = buildPresetProviderPayload(props.preset, { id: id(), baseURL: baseURL(), defaultModel: model() });
+    const savedId = payload.id ?? props.preset.id;
     // The key row is hidden for a preset that needs none, so the box is empty then.
-    const saved = await addProvider(payload, payload.id ?? props.preset.id, key());
-    if (saved) props.onSaved();
+    const saved = await addProvider(payload, savedId, key());
+    if (saved) props.onSaved(savedId);
   }
 
   return (
@@ -85,8 +86,7 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
  * One place to add a provider: pick a vendor from the presets, or "Custom API" for anything else. Both end the
  * same way, as an ordinary entry in providers.json.
  */
-export function AddProviderForm(props: { status: SecretsStatus }) {
-  const [open, setOpen] = createSignal(false);
+export function AddProviderForm(props: { status: SecretsStatus; onSaved?: (savedId: string) => void }) {
   const [picked, setPicked] = createSignal("");
 
   const available = () => availablePresets(presets(), props.status);
@@ -94,32 +94,27 @@ export function AddProviderForm(props: { status: SecretsStatus }) {
   const choice = () =>
     picked() === CUSTOM || available().some((p) => p.id === picked()) ? picked() : (available()[0]?.id ?? CUSTOM);
   const preset = () => available().find((p) => p.id === choice());
+  const notifySaved = (savedId: string) => props.onSaved?.(savedId);
 
   return (
-    <Disclosure variant="plain" class="prov" open={open()} onOpenChange={setOpen} unmountOnClose summary="Add provider">
-      <div class="stack">
-        <Field id="ap-vendor" label="Provider">
-          <Select id="ap-vendor" value={choice()} onChange={(e) => setPicked(e.currentTarget.value)}>
-            <For each={available()}>
-              {(p) => (
-                <option value={p.id} selected={p.id === choice()}>
-                  {p.name}
-                </option>
-              )}
-            </For>
-            <option value={CUSTOM} selected={choice() === CUSTOM}>
-              Custom API (compatible mode)…
-            </option>
-          </Select>
-        </Field>
-        <Show
-          when={preset()}
-          keyed
-          fallback={<CustomProviderForm status={props.status} onSaved={() => setOpen(false)} />}
-        >
-          {(p) => <PresetFields preset={p} status={props.status} onSaved={() => setOpen(false)} />}
-        </Show>
-      </div>
-    </Disclosure>
+    <div class="stack">
+      <Field id="ap-vendor" label="Provider">
+        <Select id="ap-vendor" value={choice()} onChange={(e) => setPicked(e.currentTarget.value)}>
+          <For each={available()}>
+            {(p) => (
+              <option value={p.id} selected={p.id === choice()}>
+                {p.name}
+              </option>
+            )}
+          </For>
+          <option value={CUSTOM} selected={choice() === CUSTOM}>
+            Custom API (compatible mode)…
+          </option>
+        </Select>
+      </Field>
+      <Show when={preset()} keyed fallback={<CustomProviderForm status={props.status} onSaved={notifySaved} />}>
+        {(p) => <PresetFields preset={p} status={props.status} onSaved={notifySaved} />}
+      </Show>
+    </div>
   );
 }

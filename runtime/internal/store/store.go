@@ -272,6 +272,8 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 	lastAt := header.CreatedAt
 	cwd := header.Cwd
 	wsMode := header.WorkspaceMode
+	explicitTitle := ""
+	hasExplicitTitle := false
 
 	addNode := func(n *types.HistoryNode) {
 		if _, exists := nodes[n.ID]; !exists {
@@ -377,6 +379,10 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 			lastAt = rec.At
 			cwd = rec.Cwd
 			wsMode = rec.WorkspaceMode
+
+		case TitleRecord:
+			explicitTitle = rec.Title
+			hasExplicitTitle = true
 		}
 	}
 
@@ -412,7 +418,9 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 	}
 
 	title := ""
-	if hasCached && cached.Title != "" {
+	if hasExplicitTitle {
+		title = explicitTitle
+	} else if hasCached && cached.Title != "" {
 		title = cached.Title
 	} else {
 		for _, m := range activeMessages {
@@ -561,6 +569,46 @@ func (s *SessionStore) Latest(cwd string) (*SessionMeta, error) {
 	}
 	top := list[0]
 	return &top, nil
+}
+
+// Rename persists a user-supplied title onto a saved session without altering UpdatedAt ordering.
+func (s *SessionStore) Rename(id, rawTitle string) (SessionMeta, error) {
+	jsonlPath, err := s.file(id, "jsonl")
+	if err != nil {
+		return SessionMeta{}, err
+	}
+	metaPath, err := s.file(id, "json")
+	if err != nil {
+		return SessionMeta{}, err
+	}
+	title := NormalizeTitle(rawTitle)
+	if title == "" {
+		return SessionMeta{}, NewError(ErrInvalid, "Session title cannot be empty.")
+	}
+	loaded, err := s.Load(id)
+	if err != nil {
+		return SessionMeta{}, err
+	}
+	if err := ensureFileEndsWithNewline(jsonlPath); err != nil {
+		return SessionMeta{}, err
+	}
+	line, err := EncodeRecord(TitleRecord{
+		Type:  "title",
+		At:    time.Now().UnixMilli(),
+		Title: title,
+	})
+	if err != nil {
+		return SessionMeta{}, err
+	}
+	if err := appendBytes(jsonlPath, line); err != nil {
+		return SessionMeta{}, err
+	}
+	meta := loaded.Meta
+	meta.Title = title
+	if err := writeMetaDisk(metaPath, meta); err != nil {
+		return SessionMeta{}, err
+	}
+	return meta, nil
 }
 
 // Delete removes <id>.jsonl and its cached <id>.json.

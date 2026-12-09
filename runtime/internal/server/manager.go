@@ -164,6 +164,8 @@ type ManagedSession struct {
 	Recording  *store.Recording
 	ForkedFrom *types.ForkOrigin
 	Snapshots  *snapshot.Manager
+
+	customTitle string
 }
 
 const (
@@ -171,12 +173,12 @@ const (
 	changeDelay    = 40 * time.Millisecond
 )
 
-// openCall holds one saved session's id while it is being opened or deleted.
+// openCall holds one saved session's id while it is being opened or mutated exclusively.
 type openCall struct {
-	done     chan struct{}
-	deleting bool
-	managed  *ManagedSession // what opening produced
-	err      error
+	done      chan struct{}
+	exclusive bool
+	managed   *ManagedSession // what opening produced
+	err       error
 }
 
 type installedManagerPlugin struct {
@@ -318,6 +320,10 @@ func (m *SessionManager) admit() (done func(), err error) {
 	if err := m.requireCreate(); err != nil {
 		return nil, err
 	}
+	return m.admitAny()
+}
+
+func (m *SessionManager) admitAny() (done func(), err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closing.Err() != nil {
@@ -535,10 +541,10 @@ func (m *SessionManager) Open(ctx context.Context, id string, overrides OpenOver
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		if !inflight.deleting {
+		if !inflight.exclusive {
 			return inflight.managed, inflight.err
 		}
-		// A deletion has finished: look again at what it left.
+		// An exclusive operation (delete/rename) finished: look again at what it left.
 	}
 	if live, ok := m.live[id]; ok {
 		m.mu.Unlock()
@@ -566,6 +572,26 @@ func (m *SessionManager) release(id string, call *openCall) {
 	close(call.done)
 }
 
+// acquireExclusiveLocked waits for any in-flight open or exclusive operation on id,
+// then reserves an exclusive slot and returns with m.mu held.
+func (m *SessionManager) acquireExclusiveLocked(ctx context.Context, id string) (*openCall, error) {
+	for {
+		m.mu.Lock()
+		inflight, busy := m.opening[id]
+		if !busy {
+			call := m.holdLocked(id)
+			call.exclusive = true
+			return call, nil
+		}
+		m.mu.Unlock()
+		select {
+		case <-inflight.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // Delete aborts, stops recording, disposes, forgets, and deletes the saved session on disk.
 func (m *SessionManager) Delete(ctx context.Context, id string) error {
 	done, err := m.admit()
@@ -574,23 +600,12 @@ func (m *SessionManager) Delete(ctx context.Context, id string) error {
 	}
 	defer done()
 
-	// An opening under way would bring the session back after its files are gone, so let it finish
-	// first, and keep others out until the deletion is done.
-	for {
-		m.mu.Lock()
-		inflight, busy := m.opening[id]
-		if !busy {
-			break // still holding m.mu
-		}
-		m.mu.Unlock()
-		select {
-		case <-inflight.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	// An opening under way would bring the session back after its files are gone, so wait first
+	// and hold exclusive access until deletion finishes.
+	call, err := m.acquireExclusiveLocked(ctx, id)
+	if err != nil {
+		return err
 	}
-	call := m.holdLocked(id)
-	call.deleting = true
 	managed := m.live[id]
 	m.mu.Unlock()
 	defer m.release(id, call)
@@ -613,6 +628,53 @@ func (m *SessionManager) Delete(ctx context.Context, id string) error {
 	}
 	_ = snapshot.CleanupSession(m.options.SnapshotsDir, id)
 	return nil
+}
+
+// Rename assigns an explicit single-line title to a live or saved session without altering its timestamp ordering.
+func (m *SessionManager) Rename(ctx context.Context, id, rawTitle string) (SessionSummary, error) {
+	done, err := m.admitAny()
+	if err != nil {
+		return SessionSummary{}, err
+	}
+	defer done()
+
+	if strings.TrimSpace(id) == "" {
+		return SessionSummary{}, &ManagerError{Code: ManagerErrInvalid, Message: "Session id is required."}
+	}
+	title := store.NormalizeTitle(rawTitle)
+	if title == "" {
+		return SessionSummary{}, &ManagerError{Code: ManagerErrInvalid, Message: "Session title cannot be empty."}
+	}
+
+	call, err := m.acquireExclusiveLocked(ctx, id)
+	if err != nil {
+		return SessionSummary{}, err
+	}
+	managed := m.live[id]
+	m.mu.Unlock()
+	defer m.release(id, call)
+
+	if managed != nil {
+		if managed.Recording != nil {
+			managed.Recording.UpdateTitle(title)
+			managed.Recording.Flush()
+		} else {
+			m.mu.Lock()
+			managed.customTitle = title
+			m.mu.Unlock()
+		}
+		m.changed()
+		return m.Summarize(managed), nil
+	}
+	if m.options.Store != nil {
+		meta, rerr := m.options.Store.Rename(id, title)
+		if rerr != nil {
+			return SessionSummary{}, toManagerError(rerr)
+		}
+		m.changed()
+		return summaryFromMeta(meta), nil
+	}
+	return SessionSummary{}, &ManagerError{Code: ManagerErrNotFound, Message: "No session with that id."}
 }
 
 // Flush waits until all queued recording writes across live sessions have been written to disk.
@@ -696,29 +758,7 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 
 	rows := make(map[string]SessionSummary, len(saved)+8)
 	for _, meta := range saved {
-		wsMode := meta.WorkspaceMode
-		if wsMode == "" {
-			if meta.Cwd == "" {
-				wsMode = types.WorkspaceModeNone
-			} else {
-				wsMode = types.WorkspaceModeCoding
-			}
-		}
-		rows[meta.ID] = SessionSummary{
-			ID:            meta.ID,
-			Title:         meta.Title,
-			Cwd:           meta.Cwd,
-			WorkspaceMode: wsMode,
-			ForkedFrom:    meta.ForkedFrom,
-			Provider:      meta.Provider,
-			Model:         meta.Model,
-			CreatedAt:     meta.CreatedAt,
-			UpdatedAt:     meta.UpdatedAt,
-			MessageCount:  meta.MessageCount,
-			Live:          false,
-			Status:        "idle",
-			Pending:       0,
-		}
+		rows[meta.ID] = summaryFromMeta(meta)
 	}
 	for _, ms := range m.Sessions() {
 		rows[ms.ID] = m.Summarize(ms)
@@ -766,6 +806,32 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 	}, nil
 }
 
+func summaryFromMeta(meta store.SessionMeta) SessionSummary {
+	wsMode := meta.WorkspaceMode
+	if wsMode == "" {
+		if meta.Cwd == "" {
+			wsMode = types.WorkspaceModeNone
+		} else {
+			wsMode = types.WorkspaceModeCoding
+		}
+	}
+	return SessionSummary{
+		ID:            meta.ID,
+		Title:         meta.Title,
+		Cwd:           meta.Cwd,
+		WorkspaceMode: wsMode,
+		ForkedFrom:    meta.ForkedFrom,
+		Provider:      meta.Provider,
+		Model:         meta.Model,
+		CreatedAt:     meta.CreatedAt,
+		UpdatedAt:     meta.UpdatedAt,
+		MessageCount:  meta.MessageCount,
+		Live:          false,
+		Status:        "idle",
+		Pending:       0,
+	}
+}
+
 func containsSameDir(list []string, target string) bool {
 	for _, item := range list {
 		if store.SameDir(item, target) {
@@ -778,7 +844,7 @@ func containsSameDir(list []string, target string) bool {
 // Summarize builds a SessionSummary snapshot for a live ManagedSession.
 func (m *SessionManager) Summarize(ms *ManagedSession) SessionSummary {
 	hist := ms.Session.History()
-	title := ""
+	var title string
 	updatedAt := ms.CreatedAt
 	msgCount := len(hist)
 
@@ -787,6 +853,10 @@ func (m *SessionManager) Summarize(ms *ManagedSession) SessionSummary {
 		title = info.Title
 		updatedAt = info.UpdatedAt
 		msgCount = info.MessageCount
+	} else {
+		m.mu.Lock()
+		title = ms.customTitle
+		m.mu.Unlock()
 	}
 	if title == "" {
 		for _, msg := range hist {

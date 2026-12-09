@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Match, on, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js";
 import { truncate } from "../lib/format.ts";
 import { forkActiveSession, retryTurn } from "../state/actions.ts";
 import type { Item } from "../state/chat.ts";
@@ -18,6 +18,14 @@ function UserMessage(props: { item: Of<"user">; editable: boolean }) {
   const canRollback = () => Boolean(props.item.nodeId);
   return (
     <div class="msg-row user">
+      <div class="msg user" data-insert={props.item.insertKind === "insert" ? "true" : undefined}>
+        <Show when={props.item.insertKind === "insert"}>
+          <div class="insert-tag-row">
+            <Badge tone="working">inserted</Badge>
+          </div>
+        </Show>
+        {props.item.text}
+      </div>
       <Show when={props.editable || canFork() || canRollback()}>
         <div class="msg-actions">
           <Show when={props.editable}>
@@ -63,20 +71,18 @@ function UserMessage(props: { item: Of<"user">; editable: boolean }) {
           </Show>
         </div>
       </Show>
-      <div class="msg user" data-insert={props.item.insertKind === "insert" ? "true" : undefined}>
-        <Show when={props.item.insertKind === "insert"}>
-          <div class="insert-tag-row">
-            <Badge tone="working">inserted</Badge>
-          </div>
-        </Show>
-        {props.item.text}
-      </div>
     </div>
   );
 }
 
 function AssistantMessage(props: { item: Of<"assistant"> }) {
   const [reasoningOpen, setReasoningOpen] = createSignal(props.item.live);
+  const [copied, setCopied] = createSignal(false);
+  let copyTimer: number | undefined;
+  onCleanup(() => {
+    if (copyTimer !== undefined) clearTimeout(copyTimer);
+  });
+
   createEffect(
     on(
       () => props.item.live,
@@ -84,8 +90,21 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
       { defer: true },
     ),
   );
+  const canCopy = () => !props.item.live && Boolean(props.item.text);
   const canAct = () => !props.item.live && Boolean(props.item.nodeId);
   const canFork = () => canAct() && sessions()?.canCreate !== false && Boolean(activeId());
+
+  function copyText() {
+    if (!props.item.text) return;
+    navigator.clipboard
+      ?.writeText(props.item.text)
+      .then(() => {
+        setCopied(true);
+        if (copyTimer !== undefined) clearTimeout(copyTimer);
+        copyTimer = window.setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => {});
+  }
 
   return (
     <div class="msg-row assistant">
@@ -113,8 +132,13 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
           </span>
         </Show>
       </div>
-      <Show when={canAct()}>
+      <Show when={canCopy() || canAct()}>
         <div class="msg-actions">
+          <Show when={canCopy()}>
+            <Button variant="ghost" class="edit" title="Copy response text" onClick={copyText}>
+              {copied() ? "Copied" : "Copy"}
+            </Button>
+          </Show>
           <Show when={canFork()}>
             <Button
               variant="ghost"
@@ -127,22 +151,24 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
               Fork
             </Button>
           </Show>
-          <Button
-            variant="ghost"
-            class="edit"
-            disabled={chat.status === "running"}
-            title="Roll back conversation and workspace files to right after this reply."
-            onClick={() => {
-              if (!props.item.nodeId) return;
-              openRollbackDialog({
-                targetId: props.item.nodeId,
-                defaultMode: "after",
-                previewText: truncate(props.item.text, 80) || "Assistant reply",
-              });
-            }}
-          >
-            Rollback
-          </Button>
+          <Show when={canAct()}>
+            <Button
+              variant="ghost"
+              class="edit"
+              disabled={chat.status === "running"}
+              title="Roll back conversation and workspace files to right after this reply."
+              onClick={() => {
+                if (!props.item.nodeId) return;
+                openRollbackDialog({
+                  targetId: props.item.nodeId,
+                  defaultMode: "after",
+                  previewText: truncate(props.item.text, 80) || "Assistant reply",
+                });
+              }}
+            >
+              Rollback
+            </Button>
+          </Show>
         </div>
       </Show>
     </div>

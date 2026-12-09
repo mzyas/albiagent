@@ -19,4 +19,4 @@ export { Tabs } from "./primitives/Tabs.tsx";
 export type { VirtualListHandle, VirtualListProps } from "./primitives/VirtualList.tsx";
 export { VirtualList } from "./primitives/VirtualList.tsx";
 export type { Palette, SemanticTheme, TokenPath } from "./tokens/index.ts";
-export { cssVar, darkTheme, lightTheme, palette, tokenVarName } from "./tokens/index.ts";
+export { acrylicTheme, candyTheme, cssVar, darkTheme, lightTheme, palette, tokenVarName } from "./tokens/index.ts";

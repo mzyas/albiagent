@@ -4,6 +4,7 @@ import {
   chooseActive,
   formatAgo,
   groupByWorkspace,
+  orderWorkspaceSessions,
   sessionTitle,
   waitingCount,
   workspaceKey,
@@ -120,4 +121,41 @@ test("SessionSummary retains optional forkedFrom provenance across grouping", ()
   const groups = groupByWorkspace([parent, fork]);
   assert.equal(groups[0]?.sessions[0]?.id, "f1");
   assert.deepEqual(groups[0]?.sessions[0]?.forkedFrom, { sessionId: "p1", nodeId: "n_42", at: 200 });
+});
+
+test("orderWorkspaceSessions places forked children under their parent and caps visual depth at 1", () => {
+  const rootOld = summary({ id: "r_old", updatedAt: 100 });
+  const child1 = summary({ id: "c1", updatedAt: 200, forkedFrom: { sessionId: "r_old", at: 200 } });
+  const grandChild = summary({ id: "gc1", updatedAt: 300, forkedFrom: { sessionId: "c1", at: 300 } });
+  const rootNew = summary({ id: "r_new", updatedAt: 250 });
+  const orphan = summary({ id: "orp", updatedAt: 150, forkedFrom: { sessionId: "other-ws", at: 150 } });
+
+  const grouped = groupByWorkspace([rootOld, child1, grandChild, rootNew, orphan])[0]?.sessions ?? [];
+  const ordered = orderWorkspaceSessions(grouped);
+  assert.deepEqual(
+    ordered.map((n) => [n.session.id, n.depth]),
+    [
+      ["r_new", 0],
+      ["orp", 0],
+      ["r_old", 0],
+      ["gc1", 1],
+      ["c1", 1],
+    ],
+  );
+  assert.deepEqual(orderWorkspaceSessions([]), []);
+});
+
+test("orderWorkspaceSessions safely handles self-cycles and mutual fork cycles without dropping sessions", () => {
+  const selfRef = summary({ id: "self", updatedAt: 300, forkedFrom: { sessionId: "self", at: 300 } });
+  const cycA = summary({ id: "cycA", updatedAt: 200, forkedFrom: { sessionId: "cycB", at: 200 } });
+  const cycB = summary({ id: "cycB", updatedAt: 100, forkedFrom: { sessionId: "cycA", at: 100 } });
+  const ordered = orderWorkspaceSessions([selfRef, cycA, cycB]);
+  assert.deepEqual(
+    ordered.map((n) => [n.session.id, n.depth]),
+    [
+      ["self", 0],
+      ["cycA", 0],
+      ["cycB", 0],
+    ],
+  );
 });

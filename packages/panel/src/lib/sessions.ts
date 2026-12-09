@@ -74,3 +74,58 @@ export function chooseActive(list: SessionsResponse, current: string | null, pre
 export function waitingCount(sessions: readonly SessionSummary[]): number {
   return sessions.filter((s) => s.pending > 0).length;
 }
+
+export interface SidebarSessionNode {
+  readonly session: SessionSummary;
+  readonly depth: 0 | 1;
+}
+
+function resolveRootSessionId(start: SessionSummary, byId: ReadonlyMap<string, SessionSummary>): string {
+  const seen = new Set<string>([start.id]);
+  let cur = start;
+  while (cur.forkedFrom?.sessionId) {
+    const parent = byId.get(cur.forkedFrom.sessionId);
+    if (!parent) break;
+    if (seen.has(parent.id)) {
+      // Cycle guard: keep rows at top level instead of looping or dropping entries.
+      return start.id;
+    }
+    seen.add(parent.id);
+    cur = parent;
+  }
+  return cur.id;
+}
+
+/**
+ * Orders a workspace group's sessions (already sorted newest first) so forked children appear indented
+ * directly beneath their in-workspace root ancestor, capped at one visual indent level (`depth: 1`).
+ */
+export function orderWorkspaceSessions(sessions: readonly SessionSummary[]): SidebarSessionNode[] {
+  if (sessions.length === 0) return [];
+  const byId = new Map<string, SessionSummary>();
+  for (const s of sessions) byId.set(s.id, s);
+
+  const roots: SessionSummary[] = [];
+  const childrenByRoot = new Map<string, SessionSummary[]>();
+
+  for (const s of sessions) {
+    const rootId = resolveRootSessionId(s, byId);
+    if (rootId === s.id) {
+      roots.push(s);
+    } else {
+      const bucket = childrenByRoot.get(rootId);
+      if (bucket) bucket.push(s);
+      else childrenByRoot.set(rootId, [s]);
+    }
+  }
+
+  const ordered: SidebarSessionNode[] = [];
+  for (const root of roots) {
+    ordered.push({ session: root, depth: 0 });
+    const kids = childrenByRoot.get(root.id);
+    if (kids) {
+      for (const child of kids) ordered.push({ session: child, depth: 1 });
+    }
+  }
+  return ordered;
+}

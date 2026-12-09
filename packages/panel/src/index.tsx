@@ -6,10 +6,13 @@ import { classifyWailsLink, wailsApp } from "./desktop.ts";
 import { errorMessage } from "./lib/format.ts";
 import { connect } from "./state/connection.ts";
 import { activeId, loadSessions } from "./state/sessions.ts";
+import { applyTheme, themePreference } from "./state/ui.ts";
 import "./ui/styles/layers.css";
 import "virtual:albiagent-tokens.css";
 import "./ui/styles/reset.css";
 import "./styles/features.css";
+
+applyTheme(themePreference());
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");

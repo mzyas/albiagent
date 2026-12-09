@@ -98,6 +98,36 @@ func (r *Recording) UpdateProvider(provider, model string) {
 	}
 }
 
+// UpdateTitle records an explicit session title without altering UpdatedAt ordering.
+func (r *Recording) UpdateTitle(rawTitle string) string {
+	title := NormalizeTitle(rawTitle)
+	if title == "" {
+		return ""
+	}
+	at := time.Now().UnixMilli()
+
+	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		return ""
+	}
+	r.meta.Title = title
+	r.mu.Unlock()
+
+	line, err := EncodeRecord(TitleRecord{
+		Type:  "title",
+		At:    at,
+		Title: title,
+	})
+	if err != nil {
+		r.reportErr(err)
+		return title
+	}
+	r.ch <- recordingTask{kind: "record", line: line}
+	r.queueMeta()
+	return title
+}
+
 // UpdateWorkspace records a workspace attachment or upgrade in memory and (once written) in JSONL + metadata.
 func (r *Recording) UpdateWorkspace(cwd string, mode types.WorkspaceMode) {
 	normCwd := ""
@@ -362,7 +392,16 @@ func (r *Recording) ensureLineStart() error {
 	if checked {
 		return nil
 	}
-	path := r.file("jsonl")
+	if err := ensureFileEndsWithNewline(r.file("jsonl")); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.lineStartChecked = true
+	r.mu.Unlock()
+	return nil
+}
+
+func ensureFileEndsWithNewline(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -391,17 +430,16 @@ func (r *Recording) ensureLineStart() error {
 		return err
 	}
 	if needsNewline {
-		if err := appendBytes(path, []byte("\n")); err != nil {
-			return err
-		}
+		return appendBytes(path, []byte("\n"))
 	}
-	r.mu.Lock()
-	r.lineStartChecked = true
-	r.mu.Unlock()
 	return nil
 }
 
 func (r *Recording) writeMeta(meta SessionMeta) error {
+	return writeMetaDisk(r.file("json"), meta)
+}
+
+func writeMetaDisk(path string, meta SessionMeta) error {
 	disk := metaDiskFile{
 		V:             FormatVersion,
 		ID:            meta.ID,
@@ -419,7 +457,7 @@ func (r *Recording) writeMeta(meta SessionMeta) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(r.file("json"), encoded)
+	return fsutil.WriteFileAtomic(path, encoded)
 }
 
 func (r *Recording) file(ext string) string {

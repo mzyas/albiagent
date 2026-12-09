@@ -2,7 +2,7 @@ import { COMMANDS, type ParsedCommand, resolveModelArgs } from "../lib/commands.
 import { clearSession, compactSession, forkActiveSession, insertMessage, retryTurn, switchModel } from "./actions.ts";
 import { sessions } from "./sessions.ts";
 import { chat, pushLocalError, pushLocalNotice } from "./store.ts";
-import { openPane, setKeysOpen, setNewSessionOpen, setSwitcherOpen } from "./ui.ts";
+import { openPane, openSettings, setNewSessionOpen, setSwitcherOpen } from "./ui.ts";
 
 function helpText(): string {
   return [
@@ -54,8 +54,9 @@ export function runSlashCommand(cmd: ParsedCommand): void {
     case "context":
       openPane(cmd.name);
       return;
+    case "settings":
     case "keys":
-      setKeysOpen(true);
+      openSettings("providers");
       return;
     case "compact":
       if (chat.status === "running") pushLocalNotice("Cannot compact while a turn is running.");

@@ -29,8 +29,8 @@
   .handle {
     position: relative;
     flex: none;
-    width: 4px;
-    margin: 0 -2px;
+    width: max(4px, var(--al-surface-gap, 0px));
+    margin-inline: calc((var(--al-surface-gap, 0px) - max(4px, var(--al-surface-gap, 0px))) / 2);
     z-index: 2;
     cursor: col-resize;
     touch-action: none;
@@ -39,10 +39,12 @@
   .handle::after {
     content: "";
     position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 1px;
+    top: 12px;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
     width: 2px;
+    border-radius: 2px;
     background: transparent;
     transition: background-color var(--al-motion-fast);
   }

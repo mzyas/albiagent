@@ -758,6 +758,26 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 		return
 	}
 
+	if len(parts) == 3 && parts[2] == "rename" && r.Method == http.MethodPost {
+		body, berr := readJSONObject(r.Body)
+		if berr != nil {
+			replyJSON(w, http.StatusBadRequest, map[string]any{"error": berr.Error(), "code": ManagerErrInvalid})
+			return
+		}
+		rawTitle, terr := optionalString(body, "title")
+		if terr != nil {
+			replyErr(terr)
+			return
+		}
+		summary, rerr := s.manager.Rename(r.Context(), id, rawTitle)
+		if rerr != nil {
+			replyErr(rerr)
+			return
+		}
+		replyJSON(w, http.StatusOK, map[string]any{"session": summary})
+		return
+	}
+
 	if len(parts) == 2 && r.Method == http.MethodDelete {
 		if derr := s.manager.Delete(r.Context(), id); derr != nil {
 			replyErr(derr)

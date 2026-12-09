@@ -10,8 +10,8 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    padding: 6px var(--al-space-2);
-    border-bottom: 1px solid var(--al-border-subtle);
+    padding: var(--al-space-2) var(--al-space-2) var(--al-space-1);
+    border-bottom: 0;
   }
 
   .list {
@@ -39,8 +39,9 @@
   }
 
   .tab[aria-selected="true"] {
-    background: var(--al-bg-sunken);
+    background: var(--al-bg-active);
     color: var(--al-fg-primary);
+    font-weight: 500;
   }
 
   .trailing {

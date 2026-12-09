@@ -23,10 +23,19 @@
   .input,
   .select {
     width: 100%;
-    background: var(--al-bg-surface);
-    border: 1px solid var(--al-border-subtle);
+    background: var(--al-bg-sunken);
+    border: 1px solid transparent;
     border-radius: var(--al-radius-md);
     padding: 6px 10px;
+    transition:
+      border-color var(--al-motion-fast),
+      background-color var(--al-motion-fast);
+  }
+
+  .input:focus-visible,
+  .select:focus-visible {
+    outline: none;
+    border-color: var(--al-accent-working);
   }
 
   .invalid {

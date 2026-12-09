@@ -443,6 +443,16 @@ export interface ForkSessionResponse {
   forkedFrom: ForkOrigin;
 }
 
+/** `POST /sessions/:id/rename` */
+export interface RenameSessionBody {
+  title: string;
+}
+
+/** `POST /sessions/:id/rename` response */
+export interface RenameSessionResponse {
+  session: SessionSummary;
+}
+
 export type RollbackScope = "conversation" | "workspace" | "both";
 export type RollbackMode = "before" | "after";
 export type SnapshotBackendKind = "git" | "file";

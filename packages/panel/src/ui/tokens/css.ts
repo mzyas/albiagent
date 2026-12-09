@@ -1,5 +1,5 @@
 import { palette } from "./palette.ts";
-import { darkTheme, lightTheme } from "./themes.ts";
+import { acrylicTheme, candyTheme, darkTheme, lightTheme } from "./themes.ts";
 
 export type TokenEntry = readonly [name: string, value: string];
 
@@ -35,23 +35,39 @@ function renderDeclarations(entries: readonly TokenEntry[], indent: string): str
 
 export function generateTokensCss(): string {
   const baseEntries = flattenTokens(palette);
-  const lightEntries = flattenTokens(lightTheme);
-  const darkEntries = flattenTokens(darkTheme);
+  const zenEntries = flattenTokens(lightTheme);
+  const smokedEntries = flattenTokens(darkTheme);
+  const acrylicEntries = flattenTokens(acrylicTheme);
+  const candyEntries = flattenTokens(candyTheme);
 
   return [
     "@layer tokens {",
     "  :root {",
-    "    color-scheme: light dark;",
+    "    color-scheme: light;",
     renderDeclarations(baseEntries, "    "),
-    renderDeclarations(lightEntries, "    "),
+    renderDeclarations(zenEntries, "    "),
     "  }",
     "  @media (prefers-color-scheme: dark) {",
-    '    :root:not([data-theme="light"]) {',
-    renderDeclarations(darkEntries, "      "),
+    '    :root:not([data-theme]), :root[data-theme="system"] {',
+    "      color-scheme: dark;",
+    renderDeclarations(smokedEntries, "      "),
     "    }",
     "  }",
-    '  :root[data-theme="dark"] {',
-    renderDeclarations(darkEntries, "    "),
+    '  :root[data-theme="zen"], :root[data-theme="light"] {',
+    "    color-scheme: light;",
+    renderDeclarations(zenEntries, "    "),
+    "  }",
+    '  :root[data-theme="smoked"], :root[data-theme="dark"] {',
+    "    color-scheme: dark;",
+    renderDeclarations(smokedEntries, "    "),
+    "  }",
+    '  :root[data-theme="acrylic"] {',
+    "    color-scheme: light;",
+    renderDeclarations(acrylicEntries, "    "),
+    "  }",
+    '  :root[data-theme="candy"] {',
+    "    color-scheme: light;",
+    renderDeclarations(candyEntries, "    "),
     "  }",
     "}",
     "",
@@ -81,10 +97,18 @@ function toDtcgGroup(obj: Record<string, unknown>, rootKey?: string): DtcgGroup 
   return out;
 }
 
-export function exportDtcgTokens(): { base: DtcgGroup; light: DtcgGroup; dark: DtcgGroup } {
+export function exportDtcgTokens(): {
+  base: DtcgGroup;
+  light: DtcgGroup;
+  dark: DtcgGroup;
+  acrylic: DtcgGroup;
+  candy: DtcgGroup;
+} {
   return {
     base: toDtcgGroup(palette),
     light: toDtcgGroup(lightTheme),
     dark: toDtcgGroup(darkTheme),
+    acrylic: toDtcgGroup(acrylicTheme),
+    candy: toDtcgGroup(candyTheme),
   };
 }

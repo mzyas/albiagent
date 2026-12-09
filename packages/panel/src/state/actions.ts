@@ -21,8 +21,8 @@ export async function retryTurn(): Promise<void> {
   if (!(await run({ type: "retry" }))) setChat("status", "idle");
 }
 
-export function answerApproval(id: string, allow: boolean): void {
-  void run({ type: "approve", id, allow });
+export function answerApproval(id: string, allow: boolean, remember?: "once" | "session"): void {
+  void run({ type: "approve", id, allow, ...(remember ? { remember } : {}) });
 }
 
 export function abortTurn(): void {
@@ -45,11 +45,16 @@ export function followUpMessage(text: string): void {
   void run({ type: "follow_up", text });
 }
 
+export async function forkSessionById(sourceId: string, targetNodeId?: string): Promise<void> {
+  if (!sourceId) return;
+  const err = await forkSession(sourceId, targetNodeId ? { targetNodeId } : {});
+  if (err) pushLocalError(err);
+}
+
 export async function forkActiveSession(targetNodeId?: string): Promise<void> {
   const sid = activeId();
   if (!sid) return;
-  const err = await forkSession(sid, targetNodeId ? { targetNodeId } : {});
-  if (err) pushLocalError(err);
+  await forkSessionById(sid, targetNodeId);
 }
 
 export function branchSession(targetId: string | null): void {

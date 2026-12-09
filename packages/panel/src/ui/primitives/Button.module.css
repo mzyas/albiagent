@@ -6,19 +6,24 @@
     gap: 6px;
     min-height: 30px;
     cursor: pointer;
-    background: var(--al-bg-surface);
-    border: 1px solid var(--al-border-subtle);
+    background: var(--al-bg-sunken);
+    border: 1px solid transparent;
     border-radius: var(--al-radius-md);
     padding: 5px var(--al-space-3);
     line-height: var(--al-leading-tight);
+    transition:
+      background-color var(--al-motion-fast),
+      color var(--al-motion-fast),
+      filter var(--al-motion-fast);
   }
 
   .btn:hover:not(:disabled) {
-    border-color: var(--al-fg-muted);
+    background: var(--al-bg-active);
+    border-color: transparent;
   }
 
   .btn:disabled {
-    opacity: 0.5;
+    opacity: 0.48;
     cursor: default;
   }
 
@@ -33,14 +38,28 @@
   }
 
   .primary {
-    background: var(--al-accent-working);
-    border-color: var(--al-accent-working);
+    background: var(--al-surface-cta-bg);
+    border-color: transparent;
     color: var(--al-fg-on-accent);
+    box-shadow: var(--al-shadow-cta);
+    font-weight: 500;
+  }
+
+  .primary:hover:not(:disabled) {
+    background: var(--al-surface-cta-bg);
+    filter: brightness(1.07);
   }
 
   .stop {
-    border-color: var(--al-status-danger);
+    background: var(--al-bg-stop-bg);
+    border-color: transparent;
     color: var(--al-status-danger);
+    font-weight: 500;
+  }
+
+  .stop:hover:not(:disabled) {
+    background: var(--al-bg-stop-bg);
+    filter: brightness(0.96);
   }
 
   .danger {
@@ -52,10 +71,11 @@
     background: none;
     border-color: transparent;
     color: var(--al-fg-muted);
-    padding: 2px var(--al-space-2);
+    padding: 3px var(--al-space-2);
   }
 
   .ghost:hover:not(:disabled) {
+    background: var(--al-bg-sunken);
     color: var(--al-fg-primary);
     border-color: transparent;
   }
@@ -72,6 +92,7 @@
   }
 
   .link:hover:not(:disabled) {
+    background: none;
     border-color: transparent;
   }
 }

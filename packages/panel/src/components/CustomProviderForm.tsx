@@ -14,7 +14,7 @@ import { Button, Checkbox, Field, Select } from "../ui/index.ts";
  * The form for a provider that fits no preset: the wire API, endpoint and compat toggles by hand. It lives in
  * the "Add provider" picker, which closes (and so discards this form's state) when `onSaved` is called.
  */
-export function CustomProviderForm(props: { status: SecretsStatus; onSaved: () => void }) {
+export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (savedId: string) => void }) {
   const [id, setId] = createSignal("");
   const [name, setName] = createSignal("");
   const [wire, setWire] = createSignal<CustomProviderInput["api"]>("openai-completions");
@@ -75,8 +75,9 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: () =
       },
     });
     // A key typed before switching the authentication to "none" is not sent.
-    const saved = await addProvider(payload, String(payload.id), auth() === "none" ? "" : key());
-    if (saved) props.onSaved();
+    const savedId = String(payload.id);
+    const saved = await addProvider(payload, savedId, auth() === "none" ? "" : key());
+    if (saved) props.onSaved(savedId);
   }
 
   return (
