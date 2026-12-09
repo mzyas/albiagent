@@ -78,4 +78,10 @@ func TestDefaultDirs(t *testing.T) {
 	if DefaultArtifactsDir("/tmp/custom") != filepath.Join("/tmp/custom", "artifacts") {
 		t.Fatalf("unexpected artifacts dir")
 	}
+	if DefaultSnapshotsDir("/tmp/custom") != filepath.Join("/tmp/custom", "snapshots") {
+		t.Fatalf("unexpected snapshots dir")
+	}
+	if DefaultHooksConfigFile("/tmp/custom") != filepath.Join("/tmp/custom", "hooks.json") {
+		t.Fatalf("unexpected hooks config file")
+	}
 }

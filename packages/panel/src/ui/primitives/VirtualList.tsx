@@ -269,7 +269,9 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
                       onCleanup(() => rowObserver.unobserve(el));
                     }}
                   >
-                    <Show when={props.items[idx]}>{(item) => props.children(item(), () => idx)}</Show>
+                    <Show when={props.items[idx]} keyed>
+                      {(item) => props.children(item, () => idx)}
+                    </Show>
                   </div>
                 )}
               </For>

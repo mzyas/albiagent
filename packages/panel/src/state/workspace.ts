@@ -137,6 +137,10 @@ export function noteEvent(ev: ServerEvent): void {
       resetWorkspace();
       void refreshChanges();
       return;
+    case "history_reset":
+      scheduleRefresh();
+      schedulePreviewRefresh();
+      return;
     case "tool_call":
       if (ev.risk !== "read") mayChange.add(ev.id);
       return;

@@ -4,6 +4,7 @@ import { activeModelContextWindow, formatContextUsage, liveModelsStamp } from ".
 import { formatBytes } from "../lib/workspace.ts";
 import { liveModels, loadLiveModels } from "../state/models.ts";
 import { vault } from "../state/secrets.ts";
+import { activeSession, selectSession, sessions } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
 import { openPane, setWorkspaceDialogOpen } from "../state/ui.ts";
 import { changes, dataOf, openFile } from "../state/workspace.ts";
@@ -17,14 +18,33 @@ export function ContextTab() {
   );
 
   // A window nobody configured may still be known to the provider: ask, once there is a key to ask with.
-  const stamp = createMemo(() =>
-    activeModelContextWindow(vault(), chat.provider, chat.model)
-      ? ""
-      : liveModelsStamp(vault()?.providers[chat.provider]),
-  );
+  const stamp = createMemo(() => {
+    const win = activeModelContextWindow(vault(), chat.provider, chat.model);
+    return win ? "" : liveModelsStamp(vault()?.providers[chat.provider]);
+  });
   createEffect(() => loadLiveModels(chat.provider, stamp()));
+  const lineage = () => activeSession()?.forkedFrom;
+  const parentTitle = () => {
+    const origin = lineage();
+    if (!origin) return "";
+    const parent = sessions()?.sessions.find((s) => s.id === origin.sessionId);
+    return parent?.title || origin.sessionId;
+  };
   return (
     <div class="context">
+      <Show when={lineage()}>
+        {(origin) => (
+          <section>
+            <h3>Lineage</h3>
+            <p class="muted">
+              Forked from{" "}
+              <Button variant="link" onClick={() => void selectSession(origin().sessionId)}>
+                {parentTitle()}
+              </Button>
+            </p>
+          </section>
+        )}
+      </Show>
       <section>
         <h3>Workspace</h3>
         <div class="pane-row">

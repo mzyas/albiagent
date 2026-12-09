@@ -108,3 +108,16 @@ test("groupByWorkspace groups sessions without a workspace under No workspace", 
   assert.equal(noWs.sessions.length, 2);
   assert.equal(groups.length, 2);
 });
+
+test("SessionSummary retains optional forkedFrom provenance across grouping", () => {
+  const parent = summary({ id: "p1", cwd: "/work/app", updatedAt: 100 });
+  const fork = summary({
+    id: "f1",
+    cwd: "/work/app",
+    updatedAt: 200,
+    forkedFrom: { sessionId: "p1", nodeId: "n_42", at: 200 },
+  });
+  const groups = groupByWorkspace([parent, fork]);
+  assert.equal(groups[0]?.sessions[0]?.id, "f1");
+  assert.deepEqual(groups[0]?.sessions[0]?.forkedFrom, { sessionId: "p1", nodeId: "n_42", at: 200 });
+});

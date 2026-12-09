@@ -54,6 +54,16 @@ func DefaultMcpConfigFile(baseDir ...string) string {
 	return filepath.Join(resolveBase(baseDir), "mcp.json")
 }
 
+// DefaultSnapshotsDir returns the default directory for session workspace snapshots.
+func DefaultSnapshotsDir(baseDir ...string) string {
+	return filepath.Join(resolveBase(baseDir), "snapshots")
+}
+
+// DefaultHooksConfigFile returns the default path for declarative orchestration hooks.
+func DefaultHooksConfigFile(baseDir ...string) string {
+	return filepath.Join(resolveBase(baseDir), "hooks.json")
+}
+
 func resolveBase(baseDir []string) string {
 	if len(baseDir) > 0 && baseDir[0] != "" {
 		return baseDir[0]

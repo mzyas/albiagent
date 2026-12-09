@@ -190,8 +190,10 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		Cwd:                  cwd,
 		DefaultWorkspaceMode: wsMode,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
+		SnapshotsDir:         fsutil.DefaultSnapshotsDir(configDir),
 		SkillsDir:            fsutil.DefaultSkillsDir(configDir),
 		McpConfigFile:        fsutil.DefaultMcpConfigFile(configDir),
+		HooksConfigFile:      fsutil.DefaultHooksConfigFile(configDir),
 		Secrets:              vaultSecrets,
 		OnPackError: func(id string, perr error) {
 			note(fmt.Sprintf("could not load %s (%s)", id, perr.Error()))

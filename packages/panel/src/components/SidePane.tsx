@@ -7,6 +7,7 @@ import { Button, Tabs } from "../ui/index.ts";
 import { ChangesTab } from "./ChangesTab.tsx";
 import { ContextTab } from "./ContextTab.tsx";
 import { FilesTab } from "./FilesTab.tsx";
+import { TimelineTab } from "./TimelineTab.tsx";
 
 /** The right-hand pane: what changed, the workspace's files, and what the model is working with. */
 export function SidePane() {
@@ -29,20 +30,22 @@ export function SidePane() {
   );
 
   const tabItems = createMemo(() => {
+    const timeline = { id: "timeline" as PaneTab, label: "Timeline" };
     if (chat.workspaceMode === "none") {
-      return [{ id: "context" as PaneTab, label: "Context" }];
+      return [{ id: "context" as PaneTab, label: "Context" }, timeline];
     }
     if (chat.workspaceMode === "general") {
       const items: { id: PaneTab; label: string; badge?: number }[] = [{ id: "files", label: "Files" }];
       if (hasGit()) {
         items.push({ id: "changes", label: "Changes", badge: count() > 0 ? count() : undefined });
       }
-      items.push({ id: "context", label: "Context" });
+      items.push(timeline, { id: "context", label: "Context" });
       return items;
     }
     return [
       { id: "changes" as PaneTab, label: "Changes", badge: count() > 0 ? count() : undefined },
       { id: "files" as PaneTab, label: "Files" },
+      timeline,
       { id: "context" as PaneTab, label: "Context" },
     ];
   });
@@ -84,6 +87,9 @@ export function SidePane() {
           </Match>
           <Match when={activeTab() === "files"}>
             <FilesTab />
+          </Match>
+          <Match when={activeTab() === "timeline"}>
+            <TimelineTab />
           </Match>
           <Match when={activeTab() === "context"}>
             <ContextTab />

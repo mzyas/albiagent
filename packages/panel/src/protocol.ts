@@ -12,6 +12,9 @@ import type {
   FileDiff,
   FileList,
   FilePreview,
+  ForkOrigin,
+  ForkSessionBody,
+  ForkSessionResponse,
   InstructionInfo,
   KernelEvent,
   LiveModel,
@@ -23,12 +26,20 @@ import type {
   ProviderPresetsResponse,
   ProviderSecretView,
   QueuedInput,
+  QueueKind,
   Risk,
+  RollbackBody,
+  RollbackFileChange,
+  RollbackMode,
+  RollbackPreview,
+  RollbackResult,
+  RollbackScope,
   SecretsStatus,
   SessionSummary,
   SessionsResponse,
   SkillInfo,
   Snapshot,
+  SnapshotBackendKind,
   UpdateWorkspaceBody,
   WorkspaceFailure,
   WorkspaceMode,
@@ -46,6 +57,9 @@ export type {
   FileDiff,
   FileList,
   FilePreview,
+  ForkOrigin,
+  ForkSessionBody,
+  ForkSessionResponse,
   InstructionInfo,
   KernelEvent,
   LiveModel,
@@ -56,11 +70,19 @@ export type {
   ProviderPresetsResponse,
   ProviderSecretView,
   QueuedInput,
+  QueueKind,
   Risk,
+  RollbackBody,
+  RollbackFileChange,
+  RollbackMode,
+  RollbackPreview,
+  RollbackResult,
+  RollbackScope,
   SecretsStatus,
   SessionSummary,
   SessionsResponse,
   SkillInfo,
+  SnapshotBackendKind,
   UpdateWorkspaceBody,
   WorkspaceFailure,
   WorkspaceMode,
@@ -78,6 +100,7 @@ export type SecretsResponse = SecretsStatus | { enabled: false };
 export type Command =
   | { type: "send"; text: string }
   | { type: "steer"; text: string }
+  | { type: "insert"; text: string; source?: string }
   | { type: "follow_up"; text: string }
   | { type: "cancel_queued"; id: string }
   | { type: "cancel_task"; id: string }
@@ -87,7 +110,7 @@ export type Command =
   | { type: "switch"; provider: string; model?: string }
   | { type: "compact"; instructions?: string; keepRecent?: number }
   | { type: "clear" }
-  | { type: "branch"; targetId: string };
+  | { type: "branch"; targetId: string | null };
 
 /** Body of `POST /secrets/provider`. Only fields the user actually changed are sent. */
 export interface ProviderPatchBody {

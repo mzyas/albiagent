@@ -3,7 +3,15 @@ import { matchCommands, parseCommand } from "../lib/commands.ts";
 import { activeTrigger, applyCompletion, formatMention, type Trigger } from "../lib/composer.ts";
 import { formatTokens } from "../lib/format.ts";
 import { splitPath } from "../lib/workspace.ts";
-import { abortTurn, cancelQueuedMessage, followUpMessage, sendMessage, steerMessage } from "../state/actions.ts";
+import type { QueuedInput } from "../protocol.ts";
+import {
+  abortTurn,
+  cancelQueuedMessage,
+  followUpMessage,
+  insertMessage,
+  sendMessage,
+  steerMessage,
+} from "../state/actions.ts";
 import { runSlashCommand } from "../state/commands.ts";
 import { recall, remember } from "../state/composerMemory.ts";
 import { activeId } from "../state/sessions.ts";
@@ -16,6 +24,12 @@ const MAX_HEIGHT = 220;
 /** Narrower than this (its own padding is 16) the box has not been laid out. */
 const MIN_MEASURABLE_WIDTH = 40;
 const MENU_ITEMS = 8;
+
+const QUEUE_META: Record<QueuedInput["kind"], { label: string; cls: string }> = {
+  steer: { label: "steer", cls: "queued-tag queued-tag-steer" },
+  insert: { label: "insert", cls: "queued-tag queued-tag-insert" },
+  follow_up: { label: "follow-up", cls: "queued-tag" },
+};
 
 interface MenuItem {
   /** What replaces the typed token. */
@@ -54,7 +68,7 @@ export function Composer() {
     }));
   });
   const menuOpen = () => items().length > 0 && triggerKey() !== dismissed();
-  const queuedItems = createMemo(() => [...chat.queues.steer, ...chat.queues.followUp]);
+  const queuedItems = createMemo(() => [...chat.queues.steer, ...chat.queues.insert, ...chat.queues.followUp]);
 
   // File suggestions follow what is typed after the `@`; quick typing makes one request, and an
   // answer to an older query never replaces the answer to the current one.
@@ -151,7 +165,7 @@ export function Composer() {
     resize();
   }
 
-  function submit(kind: "steer" | "follow_up" = "steer") {
+  function submit(kind: "steer" | "insert" | "follow_up" = "steer") {
     const value = text().trim();
     if (!value) return;
     clear();
@@ -163,6 +177,7 @@ export function Composer() {
     setStickToBottom(true);
     if (chat.status === "running") {
       if (kind === "follow_up") followUpMessage(value);
+      else if (kind === "insert") insertMessage(value);
       else steerMessage(value);
     } else {
       void sendMessage(value);
@@ -206,7 +221,10 @@ export function Composer() {
     const composing = e.isComposing || e.keyCode === 229;
     if (e.key !== "Enter" || e.shiftKey || composing) return;
     e.preventDefault();
-    if (!stopping()) submit(e.altKey ? "follow_up" : "steer");
+    if (!stopping()) {
+      const kind = e.ctrlKey || e.metaKey ? "insert" : e.altKey ? "follow_up" : "steer";
+      submit(kind);
+    }
   }
 
   return (
@@ -217,9 +235,7 @@ export function Composer() {
             {(q) => (
               <li>
                 <span class="queued-text">{q.text}</span>
-                <span class={q.kind === "steer" ? "queued-tag queued-tag-steer" : "queued-tag"}>
-                  {q.kind === "steer" ? "steer" : "follow-up"}
-                </span>
+                <span class={QUEUE_META[q.kind].cls}>{QUEUE_META[q.kind].label}</span>
                 <Button variant="ghost" aria-label="Remove queued message" onClick={() => cancelQueuedMessage(q.id)}>
                   ×
                 </Button>
@@ -265,7 +281,7 @@ export function Composer() {
             aria-activedescendant={menuOpen() ? `composer-opt-${selected()}` : undefined}
             placeholder={
               chat.status === "running"
-                ? "Albiagent is working — Enter to steer · Alt+Enter to queue"
+                ? "Albiagent is working — Enter steer · Ctrl+Enter insert · Alt+Enter queue"
                 : "Message Albiagent…"
             }
             aria-label="Message"
@@ -295,6 +311,9 @@ export function Composer() {
               <Button type="button" variant="ghost" disabled={!chat.connected} onClick={() => submit("follow_up")}>
                 Queue
               </Button>
+              <Button type="button" variant="default" disabled={!chat.connected} onClick={() => submit("insert")}>
+                Insert
+              </Button>
               <Button type="submit" variant="primary" disabled={!chat.connected}>
                 Steer
               </Button>
@@ -305,7 +324,7 @@ export function Composer() {
       <p class="footnote">
         <span>
           {chat.status === "running"
-            ? "Enter to steer · Alt+Enter to queue · Shift+Enter for a new line"
+            ? "Enter steer · Ctrl+Enter insert · Alt+Enter queue · Shift+Enter newline"
             : "Enter to send · Shift+Enter for a new line · @ for files · / for commands"}
         </span>
         <Show when={usage().input + usage().output > 0}>

@@ -1,5 +1,5 @@
 import { COMMANDS, type ParsedCommand, resolveModelArgs } from "../lib/commands.ts";
-import { clearSession, compactSession, retryTurn, switchModel } from "./actions.ts";
+import { clearSession, compactSession, forkActiveSession, insertMessage, retryTurn, switchModel } from "./actions.ts";
 import { sessions } from "./sessions.ts";
 import { chat, pushLocalError, pushLocalNotice } from "./store.ts";
 import { openPane, setKeysOpen, setNewSessionOpen, setSwitcherOpen } from "./ui.ts";
@@ -26,12 +26,31 @@ export function runSlashCommand(cmd: ParsedCommand): void {
       if (sessions()?.canCreate === false) pushLocalNotice("This server runs a single session.");
       else setNewSessionOpen(true);
       return;
+    case "fork": {
+      if (sessions()?.canCreate === false) {
+        pushLocalNotice("This server runs a single session.");
+        return;
+      }
+      if (cmd.args.length > 1) {
+        pushLocalError("Usage: /fork [checkpointId]");
+        return;
+      }
+      void forkActiveSession(cmd.args[0] || undefined);
+      return;
+    }
+    case "insert": {
+      const msg = cmd.args.join(" ").trim();
+      if (!msg) pushLocalError("Usage: /insert <text>");
+      else insertMessage(msg);
+      return;
+    }
     case "retry":
       if (chat.canRetry) void retryTurn();
       else pushLocalNotice("There is nothing to retry: the last turn finished.");
       return;
     case "changes":
     case "files":
+    case "timeline":
     case "context":
       openPane(cmd.name);
       return;

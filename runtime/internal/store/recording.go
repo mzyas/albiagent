@@ -14,8 +14,10 @@ import (
 
 // RecordingOptions configures asynchronous session persistence.
 type RecordingOptions struct {
+	ID            string
 	OnError       func(error)
 	WorkspaceMode types.WorkspaceMode
+	ForkedFrom    *types.ForkOrigin
 }
 
 type recordingTask struct {
@@ -31,6 +33,7 @@ type metaDiskFile struct {
 	UpdatedAt     int64               `json:"updatedAt"`
 	Cwd           string              `json:"cwd"`
 	WorkspaceMode types.WorkspaceMode `json:"workspaceMode,omitempty"`
+	ForkedFrom    *types.ForkOrigin   `json:"forkedFrom,omitempty"`
 	Title         string              `json:"title"`
 	Provider      string              `json:"provider"`
 	Model         string              `json:"model"`
@@ -329,6 +332,7 @@ func (r *Recording) ensureHeader() error {
 		CreatedAt:     meta.CreatedAt,
 		Cwd:           meta.Cwd,
 		WorkspaceMode: meta.WorkspaceMode,
+		ForkedFrom:    meta.ForkedFrom,
 	})
 	if err != nil {
 		return err
@@ -405,6 +409,7 @@ func (r *Recording) writeMeta(meta SessionMeta) error {
 		UpdatedAt:     meta.UpdatedAt,
 		Cwd:           meta.Cwd,
 		WorkspaceMode: meta.WorkspaceMode,
+		ForkedFrom:    meta.ForkedFrom,
 		Title:         meta.Title,
 		Provider:      meta.Provider,
 		Model:         meta.Model,

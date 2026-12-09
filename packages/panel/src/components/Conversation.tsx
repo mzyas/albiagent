@@ -1,10 +1,12 @@
 import { createEffect, createMemo, createSignal, Match, on, Show, Switch } from "solid-js";
-import { retryTurn } from "../state/actions.ts";
+import { truncate } from "../lib/format.ts";
+import { forkActiveSession, retryTurn } from "../state/actions.ts";
 import type { Item } from "../state/chat.ts";
-import { activeId } from "../state/sessions.ts";
+import { activeId, sessions } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
+import { openRollbackDialog } from "../state/timeline.ts";
 import { requestComposerText, setStickToBottom, stickToBottom } from "../state/ui.ts";
-import { Button, Disclosure, VirtualList, type VirtualListHandle } from "../ui/index.ts";
+import { Badge, Button, Disclosure, VirtualList, type VirtualListHandle } from "../ui/index.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ToolRun } from "./ToolRun.tsx";
 import { Welcome } from "./Welcome.tsx";
@@ -12,19 +14,63 @@ import { Welcome } from "./Welcome.tsx";
 type Of<K extends Item["kind"]> = Extract<Item, { kind: K }>;
 
 function UserMessage(props: { item: Of<"user">; editable: boolean }) {
+  const canFork = () => Boolean(props.item.nodeId && sessions()?.canCreate !== false && activeId());
+  const canRollback = () => Boolean(props.item.nodeId);
   return (
     <div class="msg-row user">
-      <Show when={props.editable}>
-        <Button
-          variant="ghost"
-          class="edit"
-          title="Put this message back in the box to change it. Sending it adds a new message; the earlier turn stays."
-          onClick={() => requestComposerText(props.item.text)}
-        >
-          Edit
-        </Button>
+      <Show when={props.editable || canFork() || canRollback()}>
+        <div class="msg-actions">
+          <Show when={props.editable}>
+            <Button
+              variant="ghost"
+              class="edit"
+              title="Put this message back in the box to change it. Sending it adds a new message; the earlier turn stays."
+              onClick={() => requestComposerText(props.item.text)}
+            >
+              Edit
+            </Button>
+          </Show>
+          <Show when={canFork()}>
+            <Button
+              variant="ghost"
+              class="edit"
+              title="Fork an independent new session up to this message."
+              onClick={() => {
+                if (props.item.nodeId) void forkActiveSession(props.item.nodeId);
+              }}
+            >
+              Fork
+            </Button>
+          </Show>
+          <Show when={canRollback()}>
+            <Button
+              variant="ghost"
+              class="edit"
+              disabled={chat.status === "running"}
+              title="Roll back conversation and workspace files to before this message."
+              onClick={() => {
+                if (!props.item.nodeId) return;
+                openRollbackDialog({
+                  targetId: props.item.nodeId,
+                  defaultMode: "before",
+                  previewText: props.item.text,
+                  userTextToRestore: props.item.text,
+                });
+              }}
+            >
+              Rollback
+            </Button>
+          </Show>
+        </div>
       </Show>
-      <div class="msg user">{props.item.text}</div>
+      <div class="msg user" data-insert={props.item.insertKind === "insert" ? "true" : undefined}>
+        <Show when={props.item.insertKind === "insert"}>
+          <div class="insert-tag-row">
+            <Badge tone="working">inserted</Badge>
+          </div>
+        </Show>
+        {props.item.text}
+      </div>
     </div>
   );
 }
@@ -38,30 +84,66 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
       { defer: true },
     ),
   );
+  const canAct = () => !props.item.live && Boolean(props.item.nodeId);
+  const canFork = () => canAct() && sessions()?.canCreate !== false && Boolean(activeId());
 
   return (
-    <div class="msg assistant">
-      <Show when={props.item.reasoning}>
-        <Disclosure
-          variant="subtle"
-          class="reasoning"
-          open={reasoningOpen()}
-          onOpenChange={setReasoningOpen}
-          unmountOnClose
-          summary={props.item.live && !props.item.text ? "Thinking…" : "Thought process"}
-        >
-          <div class="reasoning-body">{props.item.reasoning}</div>
-        </Disclosure>
-      </Show>
-      <Show when={props.item.text}>
-        <Markdown text={props.item.text} live={props.item.live} />
-      </Show>
-      <Show when={props.item.live && !props.item.text && !props.item.reasoning}>
-        <span class="typing" role="status" aria-label="Waiting for the model">
-          <i />
-          <i />
-          <i />
-        </span>
+    <div class="msg-row assistant">
+      <div class="msg assistant">
+        <Show when={props.item.reasoning}>
+          <Disclosure
+            variant="subtle"
+            class="reasoning"
+            open={reasoningOpen()}
+            onOpenChange={setReasoningOpen}
+            unmountOnClose
+            summary={props.item.live && !props.item.text ? "Thinking…" : "Thought process"}
+          >
+            <div class="reasoning-body">{props.item.reasoning}</div>
+          </Disclosure>
+        </Show>
+        <Show when={props.item.text}>
+          <Markdown text={props.item.text} live={props.item.live} />
+        </Show>
+        <Show when={props.item.live && !props.item.text && !props.item.reasoning}>
+          <span class="typing" role="status" aria-label="Waiting for the model">
+            <i />
+            <i />
+            <i />
+          </span>
+        </Show>
+      </div>
+      <Show when={canAct()}>
+        <div class="msg-actions">
+          <Show when={canFork()}>
+            <Button
+              variant="ghost"
+              class="edit"
+              title="Fork an independent new session after this reply."
+              onClick={() => {
+                if (props.item.nodeId) void forkActiveSession(props.item.nodeId);
+              }}
+            >
+              Fork
+            </Button>
+          </Show>
+          <Button
+            variant="ghost"
+            class="edit"
+            disabled={chat.status === "running"}
+            title="Roll back conversation and workspace files to right after this reply."
+            onClick={() => {
+              if (!props.item.nodeId) return;
+              openRollbackDialog({
+                targetId: props.item.nodeId,
+                defaultMode: "after",
+                previewText: truncate(props.item.text, 80) || "Assistant reply",
+              });
+            }}
+          >
+            Rollback
+          </Button>
+        </div>
       </Show>
     </div>
   );

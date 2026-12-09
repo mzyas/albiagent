@@ -34,6 +34,7 @@ type SessionMeta struct {
 	UpdatedAt     int64               `json:"updatedAt"`
 	Cwd           string              `json:"cwd"`
 	WorkspaceMode types.WorkspaceMode `json:"workspaceMode,omitempty"`
+	ForkedFrom    *types.ForkOrigin   `json:"forkedFrom,omitempty"`
 	Title         string              `json:"title"`
 	Provider      string              `json:"provider"`
 	Model         string              `json:"model"`
@@ -72,6 +73,7 @@ type HeaderRecord struct {
 	CreatedAt     int64               `json:"createdAt"`
 	Cwd           string              `json:"cwd"`
 	WorkspaceMode types.WorkspaceMode `json:"workspaceMode,omitempty"`
+	ForkedFrom    *types.ForkOrigin   `json:"forkedFrom,omitempty"`
 }
 
 // WorkspaceRecord appends a dynamic workspace attachment or upgrade to <id>.jsonl.
@@ -168,6 +170,14 @@ func ParseHeader(line, expectedID string) (HeaderRecord, error) {
 			}
 		}
 	}
+	var forkedFrom *types.ForkOrigin
+	if rawFork, hasFork := obj["forkedFrom"]; hasFork && rawFork != nil {
+		fo, ok := parseForkOrigin(rawFork)
+		if !ok {
+			return HeaderRecord{}, NewError(ErrCorrupt, "The session header has invalid fork metadata.")
+		}
+		forkedFrom = fo
+	}
 	return HeaderRecord{
 		Type:          "session",
 		V:             v,
@@ -175,6 +185,7 @@ func ParseHeader(line, expectedID string) (HeaderRecord, error) {
 		CreatedAt:     createdAt,
 		Cwd:           cwd,
 		WorkspaceMode: wsMode,
+		ForkedFrom:    forkedFrom,
 	}, nil
 }
 
@@ -369,17 +380,47 @@ func ParseMeta(data []byte, id string) (SessionMeta, bool) {
 			}
 		}
 	}
+	var forkedFrom *types.ForkOrigin
+	if rawFork, hasFork := obj["forkedFrom"]; hasFork && rawFork != nil {
+		fo, ok := parseForkOrigin(rawFork)
+		if !ok {
+			return SessionMeta{}, false
+		}
+		forkedFrom = fo
+	}
 	return SessionMeta{
 		ID:            id,
 		CreatedAt:     createdAt,
 		UpdatedAt:     updatedAt,
 		Cwd:           cwd,
 		WorkspaceMode: wsMode,
+		ForkedFrom:    forkedFrom,
 		Title:         title,
 		Provider:      provider,
 		Model:         model,
 		MessageCount:  msgCount,
 	}, true
+}
+
+func parseForkOrigin(raw any) (*types.ForkOrigin, bool) {
+	obj, ok := raw.(map[string]any)
+	if !ok || obj == nil {
+		return nil, false
+	}
+	sid, okSID := obj["sessionId"].(string)
+	at, okAt := jsonInt64(obj["at"])
+	if !okSID || strings.TrimSpace(sid) == "" || !okAt {
+		return nil, false
+	}
+	out := &types.ForkOrigin{SessionID: sid, At: at}
+	if rawNode, hasNode := obj["nodeId"]; hasNode && rawNode != nil {
+		nodeID, ok := rawNode.(string)
+		if !ok {
+			return nil, false
+		}
+		out.NodeID = nodeID
+	}
+	return out, true
 }
 
 // TitleFromMessage derives a short single-line title from the first non-empty line of a user message.
@@ -441,7 +482,7 @@ func validateMessage(obj map[string]any) (types.Message, bool) {
 	}
 	if rawKind, exists := obj["kind"]; exists {
 		k, ok := rawKind.(string)
-		if !ok || (k != "message" && k != "compaction" && k != "notice") {
+		if !ok || (k != "message" && k != "compaction" && k != "notice" && k != "insert") {
 			return types.Message{}, false
 		}
 		msg.Kind = k

@@ -4,20 +4,21 @@
 
 ## 模块划分
 
-| 路径                | 职责                                                                                                                                                        | 状态                                                       |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `cmd/albiagent`     | CLI 入口（`keys`、`sessions`、`--prompt`、`--web`/`--port`、`--tui` 与默认 TTY 交互）                                                                       | Phase 5 (`keys`, `sessions`, `--prompt`, `--web`, `--tui`) |
-| `internal/types`    | 中立消息模型、Provider/Session 契约、树重建、Artifact 与 SecretResolver 接口                                                                                | Phase 2                                                    |
-| `internal/fsutil`   | 配置/会话/Artifact 默认目录解析、私有目录与原子写入、内存清零辅助                                                                                           | Phase 1                                                    |
-| `internal/vault`    | AES-256-GCM / HKDF / scrypt 加密库、`providers.json` 容错热重载、供应商预设（`presets.go`）、原生 OS 凭据库、SecretManager                                  | Phase 1                                                    |
-| `internal/store`    | `<id>.jsonl`（v1/v2 树状只追加）录制/恢复、`FileArtifactStore`                                                                                              | Phase 1                                                    |
-| `internal/provider` | 4 套纯 `net/http` + SSE 线协议适配器、`ScriptedProvider` 与 `normalizeHistory`                                                                              | Phase 2                                                    |
-| `internal/core`     | `Session` 双层循环、Schema 校验、策略/Hooks/脱敏、上下文/压缩、渐进披露 Skills 与 `TaskManager`/子代理                                                      | Phase 3                                                    |
-| `internal/tools`    | 编码工具、多核线性时间 RE2 `grep`、流式 `run_command`（Job Object/PGID）及 stdio/HTTP MCP 客户端                                                            | Phase 3                                                    |
-| `internal/server`   | `127.0.0.1` + Host/Token 安全层、`SessionManager`、只读 git `Workspace`、`//go:embed` 单文件面板                                                            | Phase 4                                                    |
-| `internal/tui`      | 自研轻量化主屏幕流式 + ANSI 行级差分渲染 TUI（`TerminalIO` 抽象）                                                                                           | Phase 5                                                    |
-| `desktop/`          | Wails v2 桌面壳：进程内跑内核，窗口里显示 `packages/panel`；独立 Go 模块，细节见 [desktop/AGENTS.md](desktop/AGENTS.md)                                     | 独立模块（`go test ./...` 不含它）                         |
-| `testdata/golden/`  | 黄金夹具：固定已有用户数据的磁盘格式（vault、`providers.json`、v1/v2 会话、Artifact）和 Provider 兼容矩阵。原先由 TS 版生成，现在是冻结的文件，改格式才改它 | Phase 0                                                    |
+| 路径                | 职责                                                                                                                                                                                            | 状态                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `cmd/albiagent`     | CLI 入口（`keys`、`sessions`、`--prompt`、`--web`/`--port`、`--tui` 与默认 TTY 交互）                                                                                                           | Phase 5 (`keys`, `sessions`, `--prompt`, `--web`, `--tui`) |
+| `internal/types`    | 中立消息模型、Provider/Session 契约、树重建、Artifact 与 SecretResolver 接口                                                                                                                    | Phase 2                                                    |
+| `internal/fsutil`   | 配置/会话/Artifact 默认目录解析、私有目录与原子写入、内存清零辅助                                                                                                                               | Phase 1                                                    |
+| `internal/vault`    | AES-256-GCM / HKDF / scrypt 加密库、`providers.json` 容错热重载、供应商预设（`presets.go`）、原生 OS 凭据库、SecretManager                                                                      | Phase 1                                                    |
+| `internal/store`    | `<id>.jsonl`（v1/v2 树状只追加）录制/恢复、`FileArtifactStore`                                                                                                                                  | Phase 1                                                    |
+| `internal/provider` | 4 套纯 `net/http` + SSE 线协议适配器、`ScriptedProvider` 与 `normalizeHistory`                                                                                                                  | Phase 2                                                    |
+| `internal/core`     | `Session` 双层循环、Schema 校验、策略/Hooks/脱敏、上下文/压缩、渐进披露 Skills、`TaskManager`/子代理、`Plugin`/`PluginHost`/`OrchestratorBridge`、非抢占式 `Insert` 队列与外部 Hook 配置 schema | Phase 3                                                    |
+| `internal/tools`    | 编码工具、多核线性时间 RE2 `grep`、流式 `run_command`（Job Object/PGID）及 stdio/HTTP MCP 客户端                                                                                                | Phase 3                                                    |
+| `internal/snapshot` | 会话外部工作区快照与原子回滚引擎（Git 隔离影子对象库 + 非 Git 写前镜像回退 + 内置 `builtin.snapshot` 编排插件）                                                                                 | Phase 3                                                    |
+| `internal/server`   | `127.0.0.1` + Host/Token 安全层、`SessionManager`、`ManagerPlugin`/`ManagerHost`、`Fork`/`Rollback` 编排 API、只读 git `Workspace`、`//go:embed` 单文件面板                                     | Phase 4                                                    |
+| `internal/tui`      | 自研轻量化主屏幕流式 + ANSI 行级差分渲染 TUI（`TerminalIO` 抽象）                                                                                                                               | Phase 5                                                    |
+| `desktop/`          | Wails v2 桌面壳：进程内跑内核，窗口里显示 `packages/panel`；独立 Go 模块，细节见 [desktop/AGENTS.md](desktop/AGENTS.md)                                                                         | 独立模块（`go test ./...` 不含它）                         |
+| `testdata/golden/`  | 黄金夹具：固定已有用户数据的磁盘格式（vault、`providers.json`、v1/v2 会话、Artifact）和 Provider 兼容矩阵。原先由 TS 版生成，现在是冻结的文件，改格式才改它                                     | Phase 0                                                    |
 
 ## 磁盘格式兼容不变量
 
@@ -52,8 +53,9 @@
 - **改流式状态和挑监听者在同一把锁里**：快照报告的草稿和工具实时输出用 `emitApplying` 更新，再到锁外投递事件。分两步做，中途连上的客户端会从快照和事件里各收到一次同一段文字。
 - **事件按状态变化的顺序送达**：改会话状态（运行状态、队列、审批、provider）和 `publishLocked` 在同一把锁里，解锁后 `deliver`；同一时刻只有一个协程投递，按 `Seq` 逐个调用监听者。别改成解锁后再 `emit`：下一回合的 `running` 会排到上一回合的 `idle` 前面。监听者可以回调会话，但不能自己跑一轮（`Send` / `Retry` / `Compact`）。
 - **工具结束后不再发它的进度**：`executeToolCall` 里“工具结束了没有”的判断和发布 `tool_update` 在同一次持有 `updateMu` 期间完成，结束时拿写锁。只在发布前查一下标志，迟到的更新会排到 `tool_result` 后面，内容还可能没经过收尾时的脱敏。
-- **检查和占用不能分两次加锁**：`Send` / `Retry` 在同一次持锁里检查并开始回合；中途要解锁的（`SwitchProvider` / `RefreshProvider` 查 registry）回锁后重新检查。`Clear` / `Branch` 通知历史监听者时是解锁的，期间 `s.rewrite` 挡住新回合，`Steer` / `FollowUp` 进来的输入之后再跑。历史监听者因此不能同步调用 `Send` / `Retry` / `Compact` / `Clear` / `Branch`（会死锁）。宿主想知道是不是被回合挡住，直接调用后看 `errors.Is(err, core.ErrTurnRunning)`，别先查 `Status()`。
-- **队列判空与释放会话在同一把锁里**：否则回合收尾时 `Steer` / `FollowUp` 排进来的输入会滞留在空闲会话里。手动 `Compact` 期间排队的输入同理：压缩成功且没被中止时接着跑一轮。
+- **检查和占用不能分两次加锁**：`Send` / `Retry` 在同一次持锁里检查并开始回合；中途要解锁的（`SwitchProvider` / `RefreshProvider` 查 registry）回锁后重新检查。`Clear` / `Branch` / `RollbackTimeline` 通知历史监听者时是解锁的，期间 `s.rewrite` 挡住新回合，`Steer` / `Insert` / `FollowUp` 进来的输入之后再跑。历史监听者因此不能同步调用 `Send` / `Retry` / `Compact` / `Clear` / `Branch` / `RollbackTimeline`（会死锁）。宿主想知道是不是被回合挡住，直接调用后看 `errors.Is(err, core.ErrTurnRunning)`，别先查 `Status()`。
+- **队列判空与释放会话在同一把锁里**：否则回合收尾时 `Steer` / `Insert` / `FollowUp` 排进来的输入会滞留在空闲会话里。`Insert` 不同于 `Steer`，在回合内只于所有已规划工具批次执行完成后的步边界消费，不跳过剩余工具批次。手动 `Compact` 期间排队的输入同理：压缩成功且没被中止时接着跑一轮。
+- **独立 Fork 与工作区回滚隔离**：`SessionManager.Fork` 克隆目标检查点前缀到独立新 `SessionID` 并持久化 `ForkedFrom` 血缘，`store.CreateFork` 保持 JSONL v2 头兼容；`internal/snapshot` 只写 `<configDir>/snapshots/<sessionID>/`（`GitShadowBackend` 使用独立 `--git-dir` + 临时 index，绝不改动用户 `.git/index` / `.git/HEAD` / `.git/objects`，非 Git 目录自动回退到 `FileBackupBackend` 并在存在 `run_command` 或超过 20 MB 未跟踪大文件时标记 `Partial` 与警告）。`SessionManager.Rollback` 经 `BeforeRollback`/`AfterRollback` 钩子并在 `s.rewrite` 守卫下先写入 `pre_rollback` 安全快照再原子回退文件与分支指针；`Delete` 时清理对应快照目录。
 - **增删会话先过 `SessionManager.admit`**：`Dispose` 一开始就拒绝新的 `Create` / `Open` / `Delete` 并等在途的做完；同一 id 的删除和打开排队，否则在途的打开会让删掉的会话复活。
 - **关停时先等回合收尾，再关记录**：回合在自己的 goroutine 上提交消息（`assistant_end` 发出时回复还没入历史），`internal/server` 关 `Recording` 前要先 `WaitForIdle`，否则回复会丢。
 

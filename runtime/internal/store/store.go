@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
@@ -46,6 +48,25 @@ func (s *SessionStore) file(id, ext string) (string, error) {
 // Record creates a lazy Recording for a new session (writes nothing until the first message).
 func (s *SessionStore) Record(providerID, model, cwd string, opts RecordingOptions) *Recording {
 	now := time.Now().UnixMilli()
+	absCwd, wsMode := resolveAbsCwdAndMode(cwd, opts.WorkspaceMode)
+	sessID := NewSessionID()
+	if strings.TrimSpace(opts.ID) != "" && IsValidID(opts.ID) {
+		sessID = opts.ID
+	}
+	meta := SessionMeta{
+		ID:            sessID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Cwd:           absCwd,
+		WorkspaceMode: wsMode,
+		ForkedFrom:    cloneForkOrigin(opts.ForkedFrom),
+		Provider:      providerID,
+		Model:         model,
+	}
+	return newRecording(s.Dir, meta, false, 0, opts)
+}
+
+func resolveAbsCwdAndMode(cwd string, requested types.WorkspaceMode) (string, types.WorkspaceMode) {
 	absCwd := ""
 	if strings.TrimSpace(cwd) != "" {
 		var err error
@@ -54,7 +75,7 @@ func (s *SessionStore) Record(providerID, model, cwd string, opts RecordingOptio
 			absCwd = filepath.Clean(cwd)
 		}
 	}
-	wsMode, err := types.ResolveWorkspaceMode(opts.WorkspaceMode, absCwd)
+	wsMode, err := types.ResolveWorkspaceMode(requested, absCwd)
 	if err != nil {
 		if absCwd == "" {
 			wsMode = types.WorkspaceModeNone
@@ -62,16 +83,141 @@ func (s *SessionStore) Record(providerID, model, cwd string, opts RecordingOptio
 			wsMode = types.WorkspaceModeCoding
 		}
 	}
+	return absCwd, wsMode
+}
+
+func cloneForkOrigin(in *types.ForkOrigin) *types.ForkOrigin {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+// CreateFork materializes an independent forked session on disk with its prefix tree and
+// returns an active Recording ready for additional events.
+func (s *SessionStore) CreateFork(
+	providerID string,
+	model string,
+	cwd string,
+	tree types.SessionTreeState,
+	forkedFrom types.ForkOrigin,
+	opts RecordingOptions,
+) (*Recording, error) {
+	absCwd, wsMode := resolveAbsCwdAndMode(cwd, opts.WorkspaceMode)
+	if strings.TrimSpace(forkedFrom.SessionID) == "" {
+		return nil, NewError(ErrInvalidID, "Fork origin session id is required.")
+	}
+
+	now := time.Now().UnixMilli()
+	if forkedFrom.At == 0 {
+		forkedFrom.At = now
+	}
+	origin := cloneForkOrigin(&forkedFrom)
+	newID := NewSessionID()
+	if strings.TrimSpace(opts.ID) != "" {
+		if err := AssertValidID(opts.ID); err != nil {
+			return nil, err
+		}
+		newID = opts.ID
+	}
+
+	var buf bytes.Buffer
+	headerLine, err := EncodeRecord(HeaderRecord{
+		Type:          "session",
+		V:             FormatVersion,
+		ID:            newID,
+		CreatedAt:     now,
+		Cwd:           absCwd,
+		WorkspaceMode: wsMode,
+		ForkedFrom:    origin,
+	})
+	if err != nil {
+		return nil, err
+	}
+	buf.Write(headerLine)
+
+	nodeMap := make(map[string]*types.HistoryNode, len(tree.Nodes))
+	for i := range tree.Nodes {
+		n := tree.Nodes[i]
+		cp := n
+		nodeMap[cp.ID] = &cp
+
+		var rec any
+		if cp.ResetBranch && cp.Message.Kind == "compaction" {
+			rec = CompactionRecord{
+				Type:     "compaction",
+				At:       cp.At,
+				ID:       cp.ID,
+				ParentID: cp.ParentID,
+				Summary:  "",
+				Message:  cp.Message,
+				Kept:     []KeptNode{},
+			}
+		} else {
+			rec = MessageRecord{
+				Type:     "message",
+				At:       cp.At,
+				ID:       cp.ID,
+				ParentID: cp.ParentID,
+				Message:  cp.Message,
+			}
+		}
+		line, err := EncodeRecord(rec)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(line)
+	}
+
+	_, activeMsgs := types.ReconstructBranchHistory(nodeMap, tree.HeadID)
+	title := ""
+	for _, m := range activeMsgs {
+		if m.Kind != "insert" {
+			if t := TitleFromMessage(m); t != "" {
+				title = t
+				break
+			}
+		}
+	}
+	if title == "" {
+		for _, m := range activeMsgs {
+			if t := TitleFromMessage(m); t != "" {
+				title = t
+				break
+			}
+		}
+	}
+
+	jsonlPath, err := s.file(newID, "jsonl")
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.WriteFileAtomic(jsonlPath, buf.Bytes()); err != nil {
+		return nil, err
+	}
+
 	meta := SessionMeta{
-		ID:            NewSessionID(),
+		ID:            newID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
 		Cwd:           absCwd,
 		WorkspaceMode: wsMode,
+		ForkedFrom:    origin,
+		Title:         title,
 		Provider:      providerID,
 		Model:         model,
+		MessageCount:  len(activeMsgs),
 	}
-	return newRecording(s.Dir, meta, false, 0, opts)
+	opts.WorkspaceMode = wsMode
+	opts.ForkedFrom = origin
+	rec := newRecording(s.Dir, meta, true, len(activeMsgs), opts)
+	if err := rec.writeMeta(meta); err != nil {
+		rec.Stop()
+		_ = os.Remove(jsonlPath)
+		return nil, err
+	}
+	return rec, nil
 }
 
 // Resume creates a Recording that appends new events to an already-saved session file.
@@ -319,6 +465,7 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 		UpdatedAt:     lastAt,
 		Cwd:           cwd,
 		WorkspaceMode: wsMode,
+		ForkedFrom:    header.ForkedFrom,
 		Title:         title,
 		Provider:      provider,
 		Model:         model,

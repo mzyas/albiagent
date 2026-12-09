@@ -46,6 +46,7 @@ var sessionHTTPStatus = map[ManagerErrorCode]int{
 	ManagerErrInvalid:     http.StatusBadRequest,
 	ManagerErrNotFound:    http.StatusNotFound,
 	ManagerErrUnsupported: http.StatusConflict,
+	ManagerErrConflict:    http.StatusConflict,
 }
 
 // PanelServerOptions configures StartPanelServer and StartSingleSessionServer.
@@ -400,15 +401,12 @@ func (s *PanelServer) serveHTTP(w http.ResponseWriter, r *http.Request, allowedH
 			noSuchSession(w)
 			return
 		}
-		tree := ms.Session.TreeState()
-		cps := ms.Session.Checkpoints()
-		if cps == nil {
-			cps = []types.CheckpointInfo{}
+		res, cerr := s.manager.Checkpoints(ms.ID)
+		if cerr != nil {
+			replyManagerErr(w, cerr)
+			return
 		}
-		replyJSON(w, http.StatusOK, CheckpointsResponse{
-			HeadID:      tree.HeadID,
-			Checkpoints: cps,
-		})
+		replyJSON(w, http.StatusOK, res)
 		return
 	}
 
@@ -640,6 +638,94 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 			return
 		}
 		replyJSON(w, http.StatusOK, map[string]any{"session": s.manager.Summarize(ms)})
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "fork" && r.Method == http.MethodPost {
+		body, berr := readOptionalJSONObject(r.Body)
+		if berr != nil {
+			replyErr(berr)
+			return
+		}
+		targetNodeID, terr := optionalStringPtr(body, "targetNodeId")
+		if terr != nil {
+			replyErr(terr)
+			return
+		}
+		cwd, cerr := optionalString(body, "cwd")
+		if cerr != nil {
+			replyErr(cerr)
+			return
+		}
+		rawMode, merr := optionalString(body, "workspaceMode")
+		if merr != nil {
+			replyErr(merr)
+			return
+		}
+		var wsMode types.WorkspaceMode
+		if rawMode != "" {
+			parsed, ok := types.ParseWorkspaceMode(rawMode)
+			if !ok {
+				replyErr(&ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode (expected none, general, or coding)."})
+				return
+			}
+			wsMode = parsed
+		}
+		prov, perr := optionalString(body, "provider")
+		if perr != nil {
+			replyErr(perr)
+			return
+		}
+		model, mderr := optionalString(body, "model")
+		if mderr != nil {
+			replyErr(mderr)
+			return
+		}
+		ms, ferr := s.manager.Fork(r.Context(), id, ForkSessionOptions{
+			TargetNodeID:  targetNodeID,
+			Cwd:           cwd,
+			WorkspaceMode: wsMode,
+			Provider:      prov,
+			Model:         model,
+		})
+		if ferr != nil {
+			replyErr(ferr)
+			return
+		}
+		replyJSON(w, http.StatusOK, map[string]any{
+			"session":    s.manager.Summarize(ms),
+			"forkedFrom": ms.ForkedFrom,
+		})
+		return
+	}
+
+	if len(parts) == 4 && parts[2] == "rollback" && parts[3] == "preview" && r.Method == http.MethodPost {
+		opts, oerr := readRollbackOptions(r.Body)
+		if oerr != nil {
+			replyErr(oerr)
+			return
+		}
+		preview, perr := s.manager.PreviewRollback(r.Context(), id, opts)
+		if perr != nil {
+			replyErr(perr)
+			return
+		}
+		replyJSON(w, http.StatusOK, preview)
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "rollback" && r.Method == http.MethodPost {
+		opts, oerr := readRollbackOptions(r.Body)
+		if oerr != nil {
+			replyErr(oerr)
+			return
+		}
+		res, rerr := s.manager.Rollback(r.Context(), id, opts)
+		if rerr != nil {
+			replyErr(rerr)
+			return
+		}
+		replyJSON(w, http.StatusOK, res)
 		return
 	}
 
@@ -1027,6 +1113,20 @@ func (s *PanelServer) handleCommand(w http.ResponseWriter, r *http.Request) {
 		}
 		replyBody["queued"] = q
 
+	case "insert":
+		text, ok := cmd["text"].(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			fail("text required")
+			return
+		}
+		source, _ := cmd["source"].(string)
+		q, qerr := sess.Insert(text, core.InsertOptions{Source: strings.TrimSpace(source)})
+		if qerr != nil {
+			fail(qerr.Error())
+			return
+		}
+		replyBody["queued"] = q
+
 	case "follow_up":
 		text, ok := cmd["text"].(string)
 		if !ok || strings.TrimSpace(text) == "" {
@@ -1151,6 +1251,27 @@ func (s *PanelServer) handleCommand(w http.ResponseWriter, r *http.Request) {
 		}
 
 	default:
+		res, handled, cerr := s.manager.dispatchCommand(r.Context(), cmdType, CommandContext{
+			SessionID: ms.ID,
+			Session:   sess,
+			Managed:   ms,
+			Payload:   cmd,
+		})
+		if handled {
+			if cerr != nil {
+				if me, ok := errors.AsType[*ManagerError](cerr); ok {
+					replyManagerErr(w, me)
+					return
+				}
+				fail(cerr.Error())
+				return
+			}
+			if res == nil {
+				res = map[string]any{}
+			}
+			replyJSON(w, http.StatusAccepted, res)
+			return
+		}
 		fail(fmt.Sprintf("unknown command: %v", cmd["type"]))
 		return
 	}
@@ -1262,6 +1383,88 @@ func marshalWithExtra(base any, extra map[string]any) ([]byte, error) {
 
 func noSuchSession(w http.ResponseWriter) {
 	replyJSON(w, http.StatusNotFound, map[string]any{"error": "No such session.", "code": ManagerErrNotFound})
+}
+
+func replyManagerErr(w http.ResponseWriter, err error) {
+	if me, ok := errors.AsType[*ManagerError](err); ok {
+		status, ok := sessionHTTPStatus[me.Code]
+		if !ok {
+			status = http.StatusBadRequest
+		}
+		replyJSON(w, status, map[string]any{"error": me.Message, "code": me.Code})
+		return
+	}
+	replyJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+}
+
+func readOptionalJSONObject(r io.Reader) (map[string]any, error) {
+	raw, err := readBodyLimited(r, maxBodyBytes)
+	if err != nil {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
+	}
+	if strings.TrimSpace(raw) == "" {
+		return map[string]any{}, nil
+	}
+	obj, err := parseJSONObject(raw)
+	if err != nil {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
+	}
+	return obj, nil
+}
+
+func optionalStringPtr(body map[string]any, key string) (*string, error) {
+	val, exists := body[key]
+	if !exists || val == nil {
+		return nil, nil
+	}
+	s, ok := val.(string)
+	if !ok {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: key + " must be text or null."}
+	}
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	return &s, nil
+}
+
+func readRollbackOptions(r io.Reader) (RollbackSessionOptions, error) {
+	body, err := readOptionalJSONObject(r)
+	if err != nil {
+		return RollbackSessionOptions{}, err
+	}
+	targetID, err := optionalStringPtr(body, "targetId")
+	if err != nil {
+		return RollbackSessionOptions{}, err
+	}
+	rawMode, err := optionalString(body, "mode")
+	if err != nil {
+		return RollbackSessionOptions{}, err
+	}
+	var mode types.RollbackMode
+	if rawMode != "" {
+		parsed, ok := types.ParseRollbackMode(rawMode)
+		if !ok {
+			return RollbackSessionOptions{}, &ManagerError{Code: ManagerErrInvalid, Message: "Invalid rollback mode (expected before or after)."}
+		}
+		mode = parsed
+	}
+	rawScope, err := optionalString(body, "scope")
+	if err != nil {
+		return RollbackSessionOptions{}, err
+	}
+	var scope types.RollbackScope
+	if rawScope != "" {
+		parsed, ok := types.ParseRollbackScope(rawScope)
+		if !ok {
+			return RollbackSessionOptions{}, &ManagerError{Code: ManagerErrInvalid, Message: "Invalid rollback scope (expected conversation, workspace, or both)."}
+		}
+		scope = parsed
+	}
+	return RollbackSessionOptions{
+		TargetID: targetID,
+		Mode:     mode,
+		Scope:    scope,
+	}, nil
 }
 
 func replyJSON(w http.ResponseWriter, status int, body any) {

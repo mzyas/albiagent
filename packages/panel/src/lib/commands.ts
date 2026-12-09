@@ -11,9 +11,12 @@ export interface CommandSpec {
 export const COMMANDS: readonly CommandSpec[] = [
   { name: "model", usage: "/model [provider] [model]", summary: "Switch provider or model" },
   { name: "new", summary: "Start a new session" },
+  { name: "fork", usage: "/fork [checkpointId]", summary: "Fork a new independent session from this conversation" },
+  { name: "insert", usage: "/insert <text>", summary: "Insert guidance at next step without skipping tools" },
   { name: "retry", summary: "Run the last turn again" },
   { name: "changes", summary: "Show the files that changed" },
   { name: "files", summary: "Browse the workspace's files" },
+  { name: "timeline", summary: "Show checkpoints, branches, and workspace snapshots" },
   { name: "context", summary: "Show token use and the loaded instructions" },
   { name: "keys", summary: "Manage API keys" },
   { name: "compact", usage: "/compact [instructions]", summary: "Compact earlier conversation history" },

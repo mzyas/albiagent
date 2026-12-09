@@ -21,8 +21,8 @@ export interface ToolCall {
 }
 
 export type Item =
-  | { kind: "user"; text: string }
-  | { kind: "assistant"; reasoning: string; text: string; live: boolean }
+  | { kind: "user"; text: string; nodeId?: string; insertKind?: string; source?: string }
+  | { kind: "assistant"; reasoning: string; text: string; live: boolean; nodeId?: string }
   /** Consecutive read-only calls share one block (`merge`); every other call is a block of its own. */
   | { kind: "tools"; merge: boolean; calls: ToolCall[] }
   | { kind: "notice"; text: string }
@@ -47,7 +47,7 @@ export interface ChatState {
   canRetry: boolean;
   items: Item[];
   pending: ApprovalRequest[];
-  queues: { steer: QueuedInput[]; followUp: QueuedInput[] };
+  queues: { steer: QueuedInput[]; insert: QueuedInput[]; followUp: QueuedInput[] };
   tasks: BackgroundTaskState[];
   /** Token totals over the events this view has seen (the server keeps a bounded log). */
   usage: { input: number; output: number; cacheRead: number };
@@ -72,7 +72,7 @@ export function createChatState(): ChatState {
     canRetry: false,
     items: [],
     pending: [],
-    queues: { steer: [], followUp: [] },
+    queues: { steer: [], insert: [], followUp: [] },
     tasks: [],
     usage: { input: 0, output: 0, cacheRead: 0 },
     context: 0,
@@ -145,6 +145,7 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
     case "queue_changed":
       s.queues = {
         steer: ev.steer.map((q) => ({ ...q })),
+        insert: (ev.insert ?? []).map((q) => ({ ...q })),
         followUp: ev.followUp.map((q) => ({ ...q })),
       };
       return;
@@ -171,7 +172,7 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
     case "snapshot": {
       s.items = [];
       s.pending = [];
-      s.queues = { steer: [], followUp: [] };
+      s.queues = { steer: [], insert: [], followUp: [] };
       s.tasks = [];
       s.usage = { input: 0, output: 0, cacheRead: 0 };
       s.context = 0;
@@ -194,6 +195,7 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
       if (ev.queues) {
         s.queues = {
           steer: ev.queues.steer.map((q) => ({ ...q })),
+          insert: (ev.queues.insert ?? []).map((q) => ({ ...q })),
           followUp: ev.queues.followUp.map((q) => ({ ...q })),
         };
       }
@@ -215,8 +217,18 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
     }
     case "assistant_end": {
       const last = lastItem(s);
-      if (last?.kind === "assistant" && last.live) closeLive(s);
-      else if (ev.text) s.items.push({ kind: "assistant", reasoning: "", text: ev.text, live: false });
+      if (last?.kind === "assistant" && last.live) {
+        if (ev.nodeId) last.nodeId = ev.nodeId;
+        closeLive(s);
+      } else if (ev.text) {
+        s.items.push({
+          kind: "assistant",
+          reasoning: "",
+          text: ev.text,
+          live: false,
+          ...(ev.nodeId ? { nodeId: ev.nodeId } : {}),
+        });
+      }
       s.usage.input += ev.usage.inputTokens;
       s.usage.output += ev.usage.outputTokens;
       s.usage.cacheRead += ev.usage.cacheReadTokens ?? 0;
@@ -231,7 +243,13 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
   closeLive(s);
   switch (ev.type) {
     case "user":
-      s.items.push({ kind: "user", text: ev.text });
+      s.items.push({
+        kind: "user",
+        text: ev.text,
+        ...(ev.nodeId ? { nodeId: ev.nodeId } : {}),
+        ...(ev.kind ? { insertKind: ev.kind } : {}),
+        ...(ev.source ? { source: ev.source } : {}),
+      });
       return;
     case "tool_call": {
       const call: ToolCall = { id: ev.id, name: ev.name, input: ev.input, risk: ev.risk };
