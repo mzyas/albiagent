@@ -170,6 +170,8 @@ export interface AnthropicCompat {
   /** Send `cache_control` so the provider can cache the prompt. On unless false. */
   supportsPromptCaching?: boolean;
   thinkingMode?: "adaptive" | "none";
+  /** How long the provider keeps the cached system prompt and tools. Left out, the provider's default. */
+  cacheTTL?: "5m" | "1h";
 }
 
 /** Compatibility toggles for OpenAI Chat Completions endpoints. */
@@ -186,6 +188,8 @@ export interface OpenAIResponsesCompat {
   reasoningSummary?: "auto" | "concise" | "detailed";
   store?: boolean;
   includeEncryptedReasoning?: boolean;
+  /** Send the system prompt as a developer message. Left out: done for api.openai.com only. */
+  developerInstructions?: boolean;
 }
 
 /** Compatibility toggles for Google Generative AI endpoints. */

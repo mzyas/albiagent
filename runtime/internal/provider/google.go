@@ -577,8 +577,12 @@ func BuildGoogleParams(req types.TurnRequest, opts BuildGoogleParamsOptions) map
 	if providerID == "" {
 		providerID = "google"
 	}
+	contents := ToGoogleContents(req.Messages, req.Model, providerID)
+	if geminiNeedsThoughtSignatures(req.Model) {
+		addPlaceholderThoughtSignatures(contents)
+	}
 	params := map[string]any{
-		"contents": ToGoogleContents(req.Messages, req.Model, providerID),
+		"contents": contents,
 	}
 	if req.System != "" {
 		params["systemInstruction"] = map[string]any{

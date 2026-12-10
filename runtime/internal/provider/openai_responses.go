@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
@@ -21,6 +22,10 @@ type OpenAIResponsesCompat struct {
 	ReasoningSummary          string
 	Store                     *bool
 	IncludeEncryptedReasoning *bool
+	// DeveloperInstructions sends the system prompt as a developer message at the start of the input instead of
+	// as the top-level instructions field, which some models bill at the uncached price on every request. Nil
+	// means yes for api.openai.com and no for any other endpoint.
+	DeveloperInstructions *bool
 }
 
 // OpenAIResponsesModelOverride configures per-model overrides for OpenAIResponsesProvider.
@@ -108,6 +113,9 @@ func (p *OpenAIResponsesProvider) effectiveCompat(model string) (OpenAIResponses
 			if m.Compat.IncludeEncryptedReasoning != nil {
 				compat.IncludeEncryptedReasoning = m.Compat.IncludeEncryptedReasoning
 			}
+			if m.Compat.DeveloperInstructions != nil {
+				compat.DeveloperInstructions = m.Compat.DeveloperInstructions
+			}
 		}
 	}
 	return compat, ov
@@ -154,6 +162,7 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 		Provider:  p.id,
 		Compat:    compat,
 		MaxTokens: maxTokens,
+		BaseURL:   p.baseURL,
 	})
 
 	bodyBytes, err := fsutil.MarshalJSONNoEscape(params)
@@ -342,6 +351,30 @@ type BuildOpenAIResponsesParamsOptions struct {
 	Provider  string
 	Compat    OpenAIResponsesCompat
 	MaxTokens *int
+	// BaseURL is the endpoint the request goes to. It decides, unless the compat says otherwise, whether the
+	// system prompt travels as a developer message.
+	BaseURL string
+}
+
+// developerInstructions reports whether the system prompt goes in a developer message. OpenAI's documentation
+// asks for it for models whose top-level instructions are billed uncached, and only api.openai.com is known to
+// take it; another endpoint that proxies the Responses API may not, so it opts in with the compat flag.
+func (o BuildOpenAIResponsesParamsOptions) developerInstructions() bool {
+	if o.Compat.DeveloperInstructions != nil {
+		return *o.Compat.DeveloperInstructions
+	}
+	return sameHost(o.BaseURL, types.OpenAIResponsesDefaultBaseURL)
+}
+
+// sameHost reports whether two URLs name the same host. Anything that does not parse as a URL with a host is
+// not the same as anything.
+func sameHost(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil || ua.Hostname() == "" || ub.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Hostname(), ub.Hostname())
 }
 
 // BuildOpenAIResponsesParams builds the pure request payload for openai-responses.
@@ -350,14 +383,24 @@ func BuildOpenAIResponsesParams(req types.TurnRequest, opts BuildOpenAIResponses
 	if providerID == "" {
 		providerID = string(types.WireAPIOpenAIResponses)
 	}
+	input := ToOpenAIResponsesInput(req.Messages, req.Model, providerID)
 	params := map[string]any{
 		"model":  req.Model,
-		"input":  ToOpenAIResponsesInput(req.Messages, req.Model, providerID),
 		"stream": true,
 	}
 	if req.System != "" {
-		params["instructions"] = req.System
+		if opts.developerInstructions() {
+			item, _ := fsutil.MarshalJSONNoEscape(map[string]any{
+				"type":    "message",
+				"role":    "developer",
+				"content": []map[string]any{{"type": "input_text", "text": req.System}},
+			})
+			input = append([]json.RawMessage{item}, input...)
+		} else {
+			params["instructions"] = req.System
+		}
 	}
+	params["input"] = input
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, len(req.Tools))
 		for i, t := range req.Tools {
@@ -545,5 +588,6 @@ func openAIResponsesCompatFromVault(c vault.ProviderCompat) OpenAIResponsesCompa
 		ReasoningSummary:          c.ReasoningSummary,
 		Store:                     c.Store,
 		IncludeEncryptedReasoning: c.IncludeEncryptedReasoning,
+		DeveloperInstructions:     c.DeveloperInstructions,
 	}
 }

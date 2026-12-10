@@ -26,12 +26,18 @@ const maxMessageBreakpoints = 2
 var ephemeralCache = json.RawMessage(`{"type":"ephemeral"}`)
 
 // cachedSystem is the system prompt as a request carries it for caching: one text block that is a breakpoint. An
-// empty prompt stays as it is, because an empty text block cannot be cached.
-func cachedSystem(text string) any {
+// empty prompt stays as it is, because an empty text block cannot be cached. ttl, when set, is how long the
+// provider keeps the entry; only this breakpoint gets one, because a longer lifetime must come before a shorter
+// one in the prompt, and the system prompt precedes the messages.
+func cachedSystem(text, ttl string) any {
 	if text == "" {
 		return text
 	}
-	return []map[string]any{{"type": "text", "text": text, "cache_control": ephemeralCache}}
+	control := ephemeralCache
+	if ttl != "" {
+		control = json.RawMessage(`{"type":"ephemeral","ttl":"` + ttl + `"}`)
+	}
+	return []map[string]any{{"type": "text", "text": text, "cache_control": control}}
 }
 
 // markCacheBreakpoints puts a breakpoint on the last block of the last maxMessageBreakpoints user messages. Only

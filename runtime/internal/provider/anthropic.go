@@ -42,6 +42,7 @@ type AnthropicCompat struct {
 	SupportsFallbacks               *bool
 	SupportsPromptCaching           *bool  // send cache_control; on unless false
 	ThinkingMode                    string // "adaptive" (default) | "none"
+	CacheTTL                        string // how long the cached system prompt lives: "" (the provider's default) | "5m" | "1h"
 }
 
 // AnthropicModelOverride configures per-model overrides for AnthropicProvider.
@@ -133,6 +134,9 @@ func (p *AnthropicProvider) effectiveCompat(model string) (AnthropicCompat, *Ant
 			}
 			if m.Compat.ThinkingMode != "" {
 				compat.ThinkingMode = m.Compat.ThinkingMode
+			}
+			if m.Compat.CacheTTL != "" {
+				compat.CacheTTL = m.Compat.CacheTTL
 			}
 		}
 	}
@@ -510,7 +514,7 @@ func BuildAnthropicParams(req types.TurnRequest, opts BuildAnthropicParamsOption
 	messages := ToAnthropicMessages(req.Messages, req.Model, providerID)
 	var system any = req.System
 	if opts.Compat.SupportsPromptCaching == nil || *opts.Compat.SupportsPromptCaching {
-		system = cachedSystem(req.System)
+		system = cachedSystem(req.System, opts.Compat.CacheTTL)
 		markCacheBreakpoints(messages)
 	}
 	params := map[string]any{
@@ -685,5 +689,6 @@ func anthropicCompatFromVault(c vault.ProviderCompat) AnthropicCompat {
 		SupportsFallbacks:               c.SupportsFallbacks,
 		SupportsPromptCaching:           c.SupportsPromptCaching,
 		ThinkingMode:                    c.ThinkingMode,
+		CacheTTL:                        c.CacheTTL,
 	}
 }

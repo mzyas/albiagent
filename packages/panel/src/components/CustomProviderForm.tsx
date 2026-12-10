@@ -31,6 +31,8 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
   const [eagerToolInput, setEagerToolInput] = createSignal(false);
   const [fallbacks, setFallbacks] = createSignal(false);
   const [promptCaching, setPromptCaching] = createSignal(true);
+  const [cacheTTL, setCacheTTL] = createSignal("");
+  const [developerInstructions, setDeveloperInstructions] = createSignal(false);
   const [respStore, setRespStore] = createSignal(false);
   const [respEncrypted, setRespEncrypted] = createSignal(false);
   const [respEffort, setRespEffort] = createSignal("");
@@ -66,8 +68,14 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
         eagerToolInput: eagerToolInput(),
         fallbacks: fallbacks(),
         promptCaching: promptCaching(),
+        cacheTTL: cacheTTL(),
       },
-      responses: { store: respStore(), includeEncryptedReasoning: respEncrypted(), reasoningEffort: respEffort() },
+      responses: {
+        store: respStore(),
+        includeEncryptedReasoning: respEncrypted(),
+        reasoningEffort: respEffort(),
+        developerInstructions: developerInstructions(),
+      },
       google: {
         includeThoughts: googleThoughts(),
         thinkingLevel: googleThinkingLevel(),
@@ -177,6 +185,13 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
             <Checkbox checked={promptCaching()} onChange={setPromptCaching}>
               Prompt caching (send cache_control; turn off if the endpoint rejects it)
             </Checkbox>
+            <Field id="cp-cache-ttl" label="Cache lifetime of the system prompt (optional)">
+              <Select id="cp-cache-ttl" value={cacheTTL()} onChange={(e) => setCacheTTL(e.currentTarget.value)}>
+                <option value="">provider default</option>
+                <option value="5m">5 minutes</option>
+                <option value="1h">1 hour (cache writes cost more)</option>
+              </Select>
+            </Field>
           </div>
         </Match>
         <Match when={wire() === "openai-responses"}>
@@ -194,6 +209,9 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
             </Checkbox>
             <Checkbox checked={respEncrypted()} onChange={setRespEncrypted}>
               Include encrypted reasoning for multi-turn ZDR replay
+            </Checkbox>
+            <Checkbox checked={developerInstructions()} onChange={setDeveloperInstructions}>
+              Send the system prompt as a developer message (api.openai.com does this by itself)
             </Checkbox>
           </div>
         </Match>
