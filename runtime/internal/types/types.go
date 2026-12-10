@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -255,6 +256,9 @@ type HistoryNode struct {
 	At          int64   `json:"at"`
 	Message     Message `json:"message"`
 	ResetBranch bool    `json:"resetBranch,omitempty"`
+	// OriginID is the id of the node this one was copied from when a compaction carried it over to a new
+	// branch. Things keyed by node id, such as workspace snapshots, are looked up through it.
+	OriginID string `json:"originId,omitempty"`
 }
 
 // SessionTreeState captures the full conversation tree and active branch head.
@@ -562,6 +566,18 @@ type ProviderLookup interface {
 	Has(id string) bool
 	IDs() []string
 }
+
+// ContextWindowLookup is implemented by a ProviderLookup that knows how large its models' context windows are.
+// A session checks for it, so lookups that do not know stay valid.
+type ContextWindowLookup interface {
+	// ContextWindow is the context window in tokens of model on the provider providerID, or 0 when it is not
+	// known.
+	ContextWindow(providerID, model string) int
+}
+
+// ErrContextOverflow marks an error from a provider that turned a request down because the prompt does not
+// fit the model's context window. Test for it with errors.Is.
+var ErrContextOverflow = errors.New("the prompt does not fit the model's context window")
 
 // WorkspaceMode classifies a session's workspace capability tier.
 type WorkspaceMode string

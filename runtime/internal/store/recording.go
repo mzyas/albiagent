@@ -208,7 +208,7 @@ func (r *Recording) RecordEvent(ev types.HistoryEvent, activeBranchLen ...int) {
 		}
 		kept := make([]KeptNode, len(ev.Kept))
 		for i, k := range ev.Kept {
-			kept[i] = KeptNode{ID: k.ID, At: k.At, Message: k.Message}
+			kept[i] = KeptNode{ID: k.ID, At: k.At, Message: k.Message, OriginID: k.OriginID}
 		}
 		rec = CompactionRecord{
 			Type:     "compaction",

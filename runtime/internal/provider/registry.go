@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -70,14 +71,39 @@ type Registry struct {
 	order     []string
 	factories map[string]func() types.Provider
 	cache     map[string]types.Provider
+	windows   map[string]map[string]int // provider id -> model id -> context window in tokens
 }
+
+var _ types.ContextWindowLookup = (*Registry)(nil)
 
 // NewRegistry creates an empty Provider Registry.
 func NewRegistry() *Registry {
 	return &Registry{
 		factories: make(map[string]func() types.Provider),
 		cache:     make(map[string]types.Provider),
+		windows:   make(map[string]map[string]int),
 	}
+}
+
+// ContextWindow is the context window in tokens that model of provider providerID is configured with, or 0 when
+// none is. Sessions use it to decide when a conversation is too long.
+func (r *Registry) ContextWindow(providerID, model string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.windows[providerID][model]
+}
+
+// SetContextWindows replaces the context windows known for the models of provider id; none removes them. It is
+// separate from Register so that re-registering a provider on a configuration refresh does not leave sessions
+// without a window in between.
+func (r *Registry) SetContextWindows(id string, windows map[string]int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(windows) == 0 {
+		delete(r.windows, id)
+		return
+	}
+	r.windows[id] = maps.Clone(windows)
 }
 
 // Register adds or replaces a provider factory and drops any cached instance.
@@ -101,6 +127,7 @@ func (r *Registry) Unregister(id string) bool {
 	}
 	delete(r.factories, id)
 	delete(r.cache, id)
+	delete(r.windows, id)
 	r.order = slices.DeleteFunc(r.order, func(x string) bool { return x == id })
 	return true
 }
@@ -190,6 +217,7 @@ func RegisterVaultProviders(
 			reg.Register(id, func() types.Provider {
 				return NewUnconfiguredProvider(id, m, msg)
 			})
+			reg.SetContextWindows(id, configuredWindows(def.Models))
 			continue
 		}
 
@@ -206,8 +234,20 @@ func RegisterVaultProviders(
 			}
 			return inner
 		})
+		reg.SetContextWindows(def.ID, configuredWindows(def.Models))
 	}
 	return reg
+}
+
+// configuredWindows is the context windows the models of a provider definition are configured with.
+func configuredWindows(models []vault.ProviderModelConfig) map[string]int {
+	out := make(map[string]int)
+	for _, m := range models {
+		if m.ContextWindow != nil && *m.ContextWindow > 0 {
+			out[m.ID] = *m.ContextWindow
+		}
+	}
+	return out
 }
 
 // ResolveProviderConfig merges a provider's definition with what the vault holds for it (its key, and a base URL

@@ -359,6 +359,11 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 		if ev.Snapshot != nil {
 			ApplySnapshot(s, *ev.Snapshot)
 		}
+		// The messages a compaction keeps still carry the usage of the replies that were sent with the whole
+		// conversation before it. The size of the next request is not that, so the meter waits for the next reply.
+		if ev.ResetReason == "compacted" {
+			s.Context = 0
+		}
 		s.ResetPending = true
 		return
 	case core.EventAssistantEnd:

@@ -43,6 +43,7 @@ Conversations are saved there too (never inside a workspace).
   -c, --continue        continue the latest saved session of this workspace
       --resume <id>     continue a saved session (ids: albiagent sessions)
       --no-save         do not save this conversation (it can still continue a saved one without changing it)
+      --no-auto-compact do not clear old tool results or summarize the conversation on your behalf when it nears the model's context window
   -h, --help
   -v, --version
 `

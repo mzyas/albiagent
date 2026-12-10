@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
+	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
 func TestApplyEventStreamsOntoSnapshotDraft(t *testing.T) {
@@ -77,5 +78,44 @@ func TestApplyEventLiveToolOutputKeepsATail(t *testing.T) {
 	}
 	if allocated, limit := after.TotalAlloc-before.TotalAlloc, uint64(150<<20); allocated > limit {
 		t.Fatalf("2000 updates allocated %d MB, want < %d MB", allocated>>20, limit>>20)
+	}
+}
+
+// A compaction keeps some replies whose usage was measured before it, so the context meter starts again from the
+// next reply; the other resets show what the replayed log says.
+func TestHistoryResetZeroesTheContextMeterOnlyForCompaction(t *testing.T) {
+	snap := core.Snapshot{
+		Status: "idle",
+		Log: []core.LoggedEvent{
+			{KernelEvent: core.KernelEvent{Type: core.EventUser, Text: "kept question"}, Seq: 1},
+			{KernelEvent: core.KernelEvent{
+				Type: core.EventAssistantEnd, Text: "kept answer",
+				Usage: types.Usage{InputTokens: 90_000, OutputTokens: 40},
+			}, Seq: 2},
+		},
+	}
+	for _, tc := range []struct {
+		reason      string
+		wantContext int
+	}{
+		{"compacted", 0},
+		{"branched", 90_000},
+		{"cleared", 90_000},
+	} {
+		s := &TuiChatState{}
+		ApplyEvent(s, core.KernelEvent{Type: core.EventHistoryReset, ResetReason: tc.reason, Snapshot: &snap})
+		if s.Context != tc.wantContext {
+			t.Errorf("%s: context = %d, want %d", tc.reason, s.Context, tc.wantContext)
+		}
+		if s.Usage.Input != 90_000 {
+			t.Errorf("%s: the totals are %d, want the replayed 90000", tc.reason, s.Usage.Input)
+		}
+	}
+
+	s := &TuiChatState{}
+	ApplyEvent(s, core.KernelEvent{Type: core.EventHistoryReset, ResetReason: "compacted", Snapshot: &snap})
+	ApplyEvent(s, core.KernelEvent{Type: core.EventAssistantEnd, Text: "next", Usage: types.Usage{InputTokens: 4_000}})
+	if s.Context != 4_000 {
+		t.Fatalf("the next reply should set the meter, got %d", s.Context)
 	}
 }

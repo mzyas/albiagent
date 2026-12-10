@@ -41,6 +41,7 @@ type rootCLIArgs struct {
 	continueLast  bool
 	resume        *string
 	noSave        bool
+	noAutoCompact bool
 	help          bool
 	version       bool
 	positionals   []string
@@ -76,6 +77,8 @@ func parseRootArgs(argv []string) (rootCLIArgs, error) {
 			out.continueLast = true
 		case arg == "--no-save":
 			out.noSave = true
+		case arg == "--no-auto-compact":
+			out.noAutoCompact = true
 		case arg == "--no-workspace":
 			out.noWorkspace = true
 		case arg == "--workspace-mode":
@@ -154,6 +157,15 @@ func parseRootArgs(argv []string) (rootCLIArgs, error) {
 		}
 	}
 	return out, nil
+}
+
+// autoCompactFor is the automatic compaction a session started with args runs with: on, unless the user turned it
+// off. Sub-agents never get it; they start from a short brief and end quickly.
+func autoCompactFor(args rootCLIArgs) *core.AutoCompactOptions {
+	if args.noAutoCompact {
+		return nil
+	}
+	return core.DefaultAutoCompact()
 }
 
 // PromptIO configures streams and optional test overrides for headless `--prompt` execution.
@@ -464,6 +476,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		Skills:        skills,
 		Secrets:       secrets,
 		Tree:          tree,
+		AutoCompact:   autoCompactFor(args),
 	})
 	if err != nil {
 		for _, mp := range mcpPacks {

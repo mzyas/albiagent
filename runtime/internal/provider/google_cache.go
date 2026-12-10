@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
+	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
 // Gemini caches nothing you did not ask for, beyond what it does by itself ("implicit" caching, which needs
@@ -169,8 +170,22 @@ func (c *googleCacheIndex) clearHoldOff(shape string) {
 
 // googleStatusError is an answer other than success from the API.
 type googleStatusError struct {
-	status int
-	detail string
+	status   int
+	detail   string
+	overflow bool
+}
+
+func newGoogleStatusError(status int, body string) *googleStatusError {
+	detail := body
+	if runes := []rune(detail); len(runes) > 600 {
+		detail = string(runes[:600])
+	}
+	return &googleStatusError{status: status, detail: detail, overflow: isContextOverflow(status, body)}
+}
+
+// Is reports whether the API turned the request down for not fitting the model's context window.
+func (e *googleStatusError) Is(target error) bool {
+	return e.overflow && target == types.ErrContextOverflow
 }
 
 func (e *googleStatusError) Error() string {
@@ -396,7 +411,7 @@ func (p *GoogleProvider) googleCacheCall(ctx context.Context, method, endpoint s
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &googleStatusError{status: resp.StatusCode, detail: readErrorSnippet(resp.Body, 600)}
+		return newGoogleStatusError(resp.StatusCode, readErrorBody(resp.Body))
 	}
 	if out == nil {
 		return nil

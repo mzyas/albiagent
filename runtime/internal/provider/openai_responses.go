@@ -142,6 +142,7 @@ type responsesFinalState struct {
 	} `json:"incomplete_details"`
 	Error *struct {
 		Message string `json:"message"`
+		Code    string `json:"code"`
 	} `json:"error"`
 	Usage *struct {
 		InputTokens        int `json:"input_tokens"`
@@ -195,11 +196,7 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := readErrorSnippet(resp.Body, 600)
-		if detail != "" {
-			return types.TurnResult{}, fmt.Errorf("OpenAI Responses API error (%d): %s", resp.StatusCode, detail)
-		}
-		return types.TurnResult{}, fmt.Errorf("OpenAI Responses API error (%d).", resp.StatusCode)
+		return types.TurnResult{}, newStatusError("OpenAI Responses API error", resp.StatusCode, readErrorBody(resp.Body))
 	}
 
 	var streamedText strings.Builder
@@ -214,6 +211,7 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 			Type     string               `json:"type"`
 			Delta    string               `json:"delta"`
 			Message  string               `json:"message"`
+			Code     string               `json:"code"`
 			Item     json.RawMessage      `json:"item"`
 			Response *responsesFinalState `json:"response"`
 		}
@@ -237,17 +235,17 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 		case "response.completed", "response.incomplete":
 			finalResp = ev.Response
 		case "response.failed":
-			msg := "OpenAI Responses request failed."
+			msg, code := "OpenAI Responses request failed.", ""
 			if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
-				msg = ev.Response.Error.Message
+				msg, code = ev.Response.Error.Message, ev.Response.Error.Code
 			}
-			return fmt.Errorf("%s", msg)
+			return newStreamError(msg, code)
 		case "error":
 			msg := ev.Message
 			if msg == "" {
 				msg = "OpenAI Responses stream error."
 			}
-			return fmt.Errorf("%s", msg)
+			return newStreamError(msg, ev.Code)
 		}
 		return nil
 	})

@@ -39,7 +39,7 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
   - provider 带 `problem`（比如 baseURL 过不了检查）时徽标显示不可用，当前 provider 有问题时左下角 Settings 入口也提醒。
   - Base URL 和 Model 的未保存编辑记在 `drafts.ts`，只提交改过的字段：单独存 key、清除 key 或只改其中一个字段，都不会重发另一个（包括可能被掩码的 Base URL），也不会丢掉没保存的编辑；关掉对话框编辑还在。所有密钥输入框在保存或关闭对话框后清空。
 - **右侧栏只读与双模式预览**：`SidePane` 随 `workspaceMode` 切换可见页签（`none` 仅显示 Context，`general` 显示 Files + Context 并在检测到 git 时显示 Changes，`coding` 显示 Changes / Files / Context），不直接修改工作区。`ContextTab` 展示工作区模式与路径、指令文件、已加载的 L0 `Skills` 目录与 token 占用；`FilesTab` 对 Markdown 走 `Markdown.tsx` 渲染、对 HTML 用 `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc=...>` 安全预览并支持 `Preview`/`Source` 切换与 `POST /workspace/open` 在系统浏览器打开，全程依然不碰 `innerHTML`。数据来自 `GET /workspace/*`（`state/workspace.ts`）和快照/`workspace_changed` 事件，晚到的旧响应会被丢弃；一轮结束、写/执行类工具出结果或收到 `snapshot`/`workspace_changed` 时刷新列表，不监听文件系统。侧栏的开合记在 `localStorage`（读写都包了 try/catch），没有记录时按窗口宽度决定；窄屏上它盖在对话上。
-- **`@` 和 `/` 只在输入框里处理**：`@文件` 补全后留在消息里原样发出，模型自己用 `read_file` 去读（不附带内容、不改协议）；带空格的路径补全时加引号。`/命令` 在面板里执行，不发给模型；**只有表里的命令才算命令**，`/usr/bin/x 找不到` 这类消息照常发送。菜单打开时 `Enter` 补全，已经完整输入的 `@文件` 或命令则直接发送/执行。`/compact` 与 `/clear` 在空闲时向内核发命令并通过 `history_reset` 同步视图（运行中给出提示）。
+- **`@` 和 `/` 只在输入框里处理**：`@文件` 补全后留在消息里原样发出，模型自己用 `read_file` 去读（不附带内容、不改协议）；带空格的路径补全时加引号。`/命令` 在面板里执行，不发给模型；**只有表里的命令才算命令**，`/usr/bin/x 找不到` 这类消息照常发送。菜单打开时 `Enter` 补全，已经完整输入的 `@文件` 或命令则直接发送/执行。`/compact` 与 `/clear` 在空闲时向内核发命令并通过 `history_reset` 同步视图（运行中给出提示）；内核在回合里自动压缩时也发它。压缩后（`reason` 为 `compacted`）上下文占用先归零，到下一次回复才有新值，因为保留下来的消息带着压缩前的用量。
 - **重试和编辑**：“重试”按钮只在内核说 `canRetry` 时出现（`status: idle` 事件和快照都带这个字段），原样重跑上一轮，不产生新的用户消息。“编辑”只出现在最后一条用户消息上，把文字放回输入框；发送会追加一条**新**消息，之前那一轮留在历史里（内核不回退历史）。
 - Biome 也检查 TSX、CSS 和 HTML（含 a11y 规则）。抑制规则要写理由。
 

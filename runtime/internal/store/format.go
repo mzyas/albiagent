@@ -98,6 +98,8 @@ type KeptNode struct {
 	ID      string        `json:"id"`
 	At      int64         `json:"at"`
 	Message types.Message `json:"message"`
+	// OriginID is the node this one was copied from. Optional: records written before it existed lack it.
+	OriginID string `json:"originId,omitempty"`
 }
 
 // CompactionRecord appends a compaction summary root plus kept trailing messages.

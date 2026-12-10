@@ -1757,6 +1757,27 @@ func nodeMapFromTree(tree *types.SessionTreeState) map[string]*types.HistoryNode
 	return out
 }
 
+// snapshotOrigin tells the snapshot lookup which node a copy was made from. Compaction copies the messages it
+// keeps to new nodes, which remember the node they came from in OriginID; snapshots taken before the copy exist
+// only under that id.
+func snapshotOrigin(nodeMap map[string]*types.HistoryNode) func(string) string {
+	return func(id string) string {
+		if n, ok := nodeMap[id]; ok && n != nil {
+			return n.OriginID
+		}
+		return ""
+	}
+}
+
+// branchNodeIDs is the ids of the nodes of a branch, oldest first.
+func branchNodeIDs(branch []*types.HistoryNode) []string {
+	ids := make([]string, len(branch))
+	for i, n := range branch {
+		ids[i] = n.ID
+	}
+	return ids
+}
+
 func (m *SessionManager) resolveForkWorkspace(baseCwd string, baseMode types.WorkspaceMode, optCwd string, optMode types.WorkspaceMode) (string, types.WorkspaceMode, error) {
 	trimmedOptCwd := strings.TrimSpace(optCwd)
 	if optMode != "" {
@@ -1968,15 +1989,11 @@ func (m *SessionManager) Checkpoints(sessionID string) (CheckpointsResponse, err
 		for i := range cps {
 			id := cps[i].ID
 			branch, _ := types.ReconstructBranchHistory(nodeMap, &id)
-			branchIDs := make([]string, len(branch))
-			for j, bn := range branch {
-				branchIDs[j] = bn.ID
-			}
 			mode := types.RollbackAfter
 			if cps[i].Role == "user" {
 				mode = types.RollbackBefore
 			}
-			if meta, ok := ms.Snapshots.LookupForRollback(branchIDs, id, mode); ok {
+			if meta, ok := ms.Snapshots.LookupForRollbackWith(branchNodeIDs(branch), id, mode, snapshotOrigin(nodeMap)); ok {
 				cps[i].HasSnapshot = true
 				cps[i].SnapshotBackend = meta.Backend
 				cps[i].SnapshotPartial = meta.Partial
@@ -2080,15 +2097,10 @@ func (m *SessionManager) resolveRollbackPlan(ms *ManagedSession, opts RollbackSe
 	} else {
 		snapLookupBranch = curBranch
 	}
-	branchIDs := make([]string, len(snapLookupBranch))
-	for i, n := range snapLookupBranch {
-		branchIDs[i] = n.ID
-	}
-
 	var snapMeta snapshot.SnapshotMeta
 	hasSnap := false
 	if ms.Snapshots != nil && strings.TrimSpace(ms.Session.Cwd()) != "" {
-		snapMeta, hasSnap = ms.Snapshots.LookupForRollback(branchIDs, targetIDStr, mode)
+		snapMeta, hasSnap = ms.Snapshots.LookupForRollbackWith(branchNodeIDs(snapLookupBranch), targetIDStr, mode, snapshotOrigin(nodeMap))
 	}
 
 	return rollbackPlan{

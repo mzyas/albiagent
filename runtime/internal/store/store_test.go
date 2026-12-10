@@ -699,3 +699,63 @@ func TestRenameTitlePersistenceAcrossLiveAndDiskSessions(t *testing.T) {
 		t.Fatalf("expected ErrNotFound on unknown session, got %v", err)
 	}
 }
+
+// A compaction record remembers which node each kept message was copied from, and reads back without it for
+// records written before the field existed.
+func TestCompactionRecordKeepsOriginIDs(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	_ = os.MkdirAll(work, 0o700)
+	ss := NewSessionStore(filepath.Join(root, "sessions"))
+	rec := ss.Record("anthropic", "claude-opus-5-5", work, RecordingOptions{})
+
+	msg := func(id, role, text string) types.Message {
+		return types.Message{ID: id, Role: role, Content: []types.ContentPart{{Type: "text", Text: text}}}
+	}
+	u1, a1 := "u1", "a1"
+	rec.RecordEvent(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &types.HistoryNode{ID: u1, At: 1000, Message: msg(u1, "user", "hello")}})
+	rec.RecordEvent(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &types.HistoryNode{ID: a1, ParentID: &u1, At: 2000, Message: msg(a1, "assistant", "hi")}})
+
+	summary := types.Message{ID: "c1", Role: "user", Kind: "compaction", Content: []types.ContentPart{{Type: "text", Text: "[Compacted conversation summary]\nsum"}}}
+	head := a1
+	cNode := types.HistoryNode{ID: "c1", ParentID: &head, At: 3000, Message: summary, ResetBranch: true}
+	rec.RecordEvent(types.HistoryEvent{
+		Type:    types.HistoryEventCompaction,
+		Node:    &cNode,
+		Summary: "sum",
+		Kept:    []types.HistoryNode{{ID: "k1", At: 3000, Message: msg("k1", "assistant", "hi"), OriginID: a1}},
+	})
+	rec.Stop()
+
+	raw, err := os.ReadFile(filepath.Join(ss.Dir, rec.ID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"originId":"a1"`) {
+		t.Fatalf("the record does not carry the origin:\n%s", raw)
+	}
+
+	loaded, err := ss.Load(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept *types.HistoryNode
+	for i := range loaded.Tree.Nodes {
+		if loaded.Tree.Nodes[i].ID == "k1" {
+			kept = &loaded.Tree.Nodes[i]
+		}
+	}
+	if kept == nil || kept.OriginID != a1 {
+		t.Fatalf("the loaded node lost its origin: %+v", kept)
+	}
+
+	// A record from before the field existed still parses, with no origin.
+	legacy := `{"type":"compaction","at":3000,"id":"c2","parentId":null,"summary":"s","message":{"id":"c2","role":"user","kind":"compaction","content":[{"type":"text","text":"x"}]},"kept":[{"id":"k2","at":3000,"message":{"id":"k2","role":"user","content":[{"type":"text","text":"y"}]}}]}`
+	parsed, ok := ParseRecord([]byte(legacy))
+	if !ok {
+		t.Fatal("a compaction record without originId must still parse")
+	}
+	if got := parsed.(CompactionRecord).Kept[0].OriginID; got != "" {
+		t.Fatalf("origin = %q, want none", got)
+	}
+}

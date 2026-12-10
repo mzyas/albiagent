@@ -319,6 +319,7 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 					ParentID: &p,
 					At:       k.At,
 					Message:  k.Message,
+					OriginID: k.OriginID,
 				})
 				prev = k.ID
 			}

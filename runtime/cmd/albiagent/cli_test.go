@@ -277,3 +277,24 @@ func TestCLIWorkspaceModeFlags(t *testing.T) {
 		}
 	})
 }
+
+func TestCLINoAutoCompactFlag(t *testing.T) {
+	on, err := parseRootArgs(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if autoCompactFor(on) == nil {
+		t.Fatal("automatic compaction should be on by default")
+	}
+	off, err := parseRootArgs([]string{"--no-auto-compact"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !off.noAutoCompact || autoCompactFor(off) != nil {
+		t.Fatal("--no-auto-compact did not turn automatic compaction off")
+	}
+	var out, errBuf bytes.Buffer
+	if code := runMain([]string{"--help"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "--no-auto-compact") {
+		t.Fatalf("--help does not mention the flag: code=%d", code)
+	}
+}

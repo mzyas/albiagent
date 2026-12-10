@@ -158,6 +158,7 @@ func (a *App) startKernel(ctx context.Context) error {
 		AutoApprove:          []core.Risk{core.RiskRead},
 		Store:                ss,
 		Save:                 &saveEnabled,
+		AutoCompact:          core.DefaultAutoCompact(),
 		Provider:             providerID,
 		Cwd:                  cwd,
 		DefaultWorkspaceMode: types.WorkspaceModeNone,
