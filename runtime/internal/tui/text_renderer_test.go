@@ -66,6 +66,45 @@ func TestWrapStyledLine(t *testing.T) {
 	}
 }
 
+func TestWrapStyledTextCarriesStyleAcrossLines(t *testing.T) {
+	style := CreateStyle(true)
+	got := WrapStyledText(style.Dim("one\ntwo\nthree"), 80)
+	want := []string{"\x1b[2mone" + RESET, "\x1b[2mtwo" + RESET, "\x1b[2mthree\x1b[22m"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("style lost after a newline: %q", got)
+	}
+}
+
+func TestFormatHelpTextAlignsSummaries(t *testing.T) {
+	lines := strings.Split(FormatHelpText(), "\n")
+	column := -1
+	for _, c := range Commands {
+		usage := c.Usage
+		if usage == "" {
+			usage = "/" + c.Name
+		}
+		i := slices.IndexFunc(lines, func(l string) bool { return strings.HasSuffix(l, " "+c.Summary) })
+		if i < 1 {
+			t.Fatalf("no line carries the summary of /%s", c.Name)
+		}
+		if !strings.HasPrefix(lines[i], "  "+usage+" ") && lines[i-1] != "  "+usage {
+			t.Errorf("summary of /%s is not next to its usage: %q", c.Name, lines[i])
+		}
+		at := strings.Index(lines[i], c.Summary)
+		if column < 0 {
+			column = at
+		}
+		if at != column {
+			t.Errorf("summary of /%s starts at column %d, want %d", c.Name, at, column)
+		}
+	}
+	for _, l := range lines {
+		if w := VisibleWidth(l); w > 90 {
+			t.Errorf("line is %d columns wide: %q", w, l)
+		}
+	}
+}
+
 func TestScreenRendererDiffCommitClampResize(t *testing.T) {
 	term := NewMemoryTerminalIO(MemoryTerminalOptions{Columns: 40, Rows: 6})
 	renderer := NewScreenRenderer(term)

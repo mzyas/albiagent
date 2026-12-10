@@ -704,13 +704,19 @@ func FormatCheckpointsSummary(cps []types.CheckpointInfo) string {
 
 // FormatHelpText formats the `/help` slash command and keyboard shortcut guide.
 func FormatHelpText() string {
+	const usageWidth = 28
 	lines := []string{"Slash commands (run locally, never sent to the model):"}
 	for _, c := range Commands {
 		usage := c.Usage
 		if usage == "" {
 			usage = "/" + c.Name
 		}
-		lines = append(lines, fmt.Sprintf("  %-28s %s", usage, c.Summary))
+		// A usage too long for its column gets a line of its own.
+		if len(usage) > usageWidth {
+			lines = append(lines, "  "+usage)
+			usage = ""
+		}
+		lines = append(lines, fmt.Sprintf("  %-*s %s", usageWidth, usage, c.Summary))
 	}
 	lines = append(lines,
 		"",

@@ -423,16 +423,23 @@ func TruncateWidth(text string, maxWidth int, customEllipsis ...string) string {
 // WrapStyledLine wraps a single SGR-styled line (no newlines) into physical lines
 // whose visible width never exceeds width, carrying active SGR styles cleanly across breaks.
 func WrapStyledLine(line string, width int) []string {
+	var sgr sgrState
+	return wrapStyledLine(line, width, &sgr)
+}
+
+// wrapStyledLine wraps one line, starting with the styles in sgr and leaving in
+// it the styles still open at the end of the line.
+func wrapStyledLine(line string, width int, sgr *sgrState) []string {
 	maxW := max(1, width)
 	if line == "" {
 		return []string{""}
 	}
 
 	var out []string
-	var sgr sgrState
 	var cur strings.Builder
 	curW := 0
-	lineHasSgr := false
+	cur.WriteString(sgr.format())
+	lineHasSgr := cur.Len() > 0
 
 	pushLine := func() {
 		if lineHasSgr && sgr.active() {
@@ -482,12 +489,14 @@ func WrapStyledLine(line string, width int) []string {
 	return out
 }
 
-// WrapStyledText wraps multi-line SGR-styled text to width.
+// WrapStyledText wraps multi-line SGR-styled text to width. A style opened on one
+// line stays in effect on the following lines until the text closes it.
 func WrapStyledText(text string, width int) []string {
 	lines := strings.Split(text, "\n")
 	out := make([]string, 0, len(lines))
+	var sgr sgrState
 	for _, line := range lines {
-		out = append(out, WrapStyledLine(line, width)...)
+		out = append(out, wrapStyledLine(line, width, &sgr)...)
 	}
 	return out
 }
