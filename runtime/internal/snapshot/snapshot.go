@@ -350,14 +350,29 @@ func (m *Manager) LookupByID(id string) (SnapshotMeta, bool) {
 // LookupForRollback selects the appropriate workspace snapshot for targetNodeID + mode
 // by walking the branch ancestry backward when a pure-chat node had no side-effecting turn of its own.
 func (m *Manager) LookupForRollback(branchNodeIDs []string, targetNodeID string, mode types.RollbackMode) (SnapshotMeta, bool) {
+	return m.LookupForRollbackWith(branchNodeIDs, targetNodeID, mode, nil)
+}
+
+// LookupForRollbackWith is LookupForRollback for a branch some of whose nodes are copies. origin gives the id of
+// the node a copy was made from (or "" for one that is not a copy); snapshots taken before the copy was made are
+// filed under that id, those taken after it under the copy's own.
+func (m *Manager) LookupForRollbackWith(branchNodeIDs []string, targetNodeID string, mode types.RollbackMode, origin func(nodeID string) string) (SnapshotMeta, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureLoadedLocked()
 
 	findPhase := func(nodeID, wantPhase string) (SnapshotMeta, bool) {
-		for _, s := range slices.Backward(m.byNode[nodeID]) {
-			if s.Phase == wantPhase {
-				return s, true
+		ids := []string{nodeID}
+		if origin != nil {
+			if o := origin(nodeID); o != "" && o != nodeID {
+				ids = append(ids, o)
+			}
+		}
+		for _, id := range ids {
+			for _, s := range slices.Backward(m.byNode[id]) {
+				if s.Phase == wantPhase {
+					return s, true
+				}
 			}
 		}
 		return SnapshotMeta{}, false

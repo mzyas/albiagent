@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,29 +20,188 @@ func goldenPath(parts ...string) string {
 	return filepath.Join(all...)
 }
 
+// writeSession saves session "s": a header of the given format version, then the record lines.
+func writeSession(t *testing.T, version int, lines ...string) *SessionStore {
+	t.Helper()
+	dir := t.TempDir()
+	header := fmt.Sprintf(`{"type":"session","v":%d,"id":"s","createdAt":1,"cwd":""}`, version)
+	data := strings.Join(append([]string{header}, lines...), "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return NewSessionStore(dir)
+}
+
+// loadLines loads a session of the current format made of the given record lines.
+func loadLines(t *testing.T, lines ...string) LoadedSession {
+	t.Helper()
+	loaded, err := writeSession(t, FormatVersion, lines...).Load("s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loaded
+}
+
+// Native payloads and tool inputs come back byte for byte, so a resumed session replays what the live one did.
+func TestLoadKeepsRawJSONBytes(t *testing.T) {
+	const payload = `[{"type":"reasoning","id":"r1","encrypted_content":"x"}]`
+	const input = `{"path":"a.go","limit":10}`
+	loaded := loadLines(t, `{"type":"message","at":1,"id":"a","parentId":null,"message":{"role":"assistant",`+
+		`"content":[{"type":"tool_call","id":"c","name":"read_file","input":`+input+`}],`+
+		`"native":{"provider":"p","model":"m","payload":`+payload+`}}}`)
+
+	if len(loaded.Messages) != 1 || loaded.Messages[0].Native == nil {
+		t.Fatalf("unexpected messages: %+v", loaded.Messages)
+	}
+	if got := string(loaded.Messages[0].Native.Payload); got != payload {
+		t.Errorf("native payload changed:\n got %s\nwant %s", got, payload)
+	}
+	if got := string(loaded.Messages[0].Content[0].Input); got != input {
+		t.Errorf("tool input changed:\n got %s\nwant %s", got, input)
+	}
+}
+
+func TestOlderFormatVersionIsUnsupported(t *testing.T) {
+	if _, err := writeSession(t, FormatVersion-1).Load("s"); !IsCode(err, ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported, got %v", err)
+	}
+}
+
+// A history node nothing can point at is not part of the tree.
+func TestRecordWithoutNodeIDIsSkipped(t *testing.T) {
+	loaded := loadLines(t, `{"type":"message","at":1,"parentId":null,"message":{"role":"user","content":[{"type":"text","text":"hi"}]}}`)
+	if loaded.Skipped != 1 || len(loaded.Messages) != 0 {
+		t.Fatalf("expected the line skipped, got skipped=%d messages=%+v", loaded.Skipped, loaded.Messages)
+	}
+}
+
+// An unknown block type costs that block, not the line. What is left can still be written back, which a fork
+// or a compaction does.
+func TestUnknownTypesDoNotCostTheLine(t *testing.T) {
+	loaded := loadLines(t, `{"type":"message","at":1,"id":"a","parentId":null,"message":{"role":"user","kind":"someday","content":[`+
+		`{"type":"audio"},{"type":"text","text":"hi"},`+
+		`{"type":"tool_result","callId":"c","content":"ok","parts":[{"type":"audio"},{"type":"text","text":"out"}]}]}}`)
+
+	if loaded.Skipped != 0 || len(loaded.Messages) != 1 {
+		t.Fatalf("expected the line kept, got skipped=%d messages=%+v", loaded.Skipped, loaded.Messages)
+	}
+	m := loaded.Messages[0]
+	if m.Kind != "someday" {
+		t.Errorf("unknown kind changed to %q", m.Kind)
+	}
+	if len(m.Content) != 2 || m.Content[0].Type != "text" || m.Content[1].Type != "tool_result" {
+		t.Fatalf("expected the unknown block dropped, got %+v", m.Content)
+	}
+	if parts := m.Content[1].Parts; len(parts) != 1 || parts[0].Type != "text" {
+		t.Fatalf("expected the unknown tool_result part dropped, got %+v", parts)
+	}
+	if _, err := EncodeRecord(MessageRecord{Type: "message", At: 1, ID: "a", Message: m}); err != nil {
+		t.Fatalf("the loaded message cannot be written back: %v", err)
+	}
+}
+
+// A line without a message from the user or the assistant has no place in the history.
+func TestUnusableMessagesAreSkipped(t *testing.T) {
+	for name, message := range map[string]string{
+		"no message":   `null`,
+		"unknown role": `{"role":"system","content":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			loaded := loadLines(t, `{"type":"message","at":1,"id":"a","parentId":null,"message":`+message+`}`)
+			if loaded.Skipped != 1 || len(loaded.Messages) != 0 {
+				t.Fatalf("expected the line skipped, got skipped=%d messages=%+v", loaded.Skipped, loaded.Messages)
+			}
+		})
+	}
+}
+
+// eachBrokenDoc calls check with doc once per key with that key removed, and once with it set to null.
+func eachBrokenDoc(t *testing.T, doc map[string]any, check func(name string, data []byte)) {
+	t.Helper()
+	for key := range doc {
+		for _, null := range []bool{false, true} {
+			broken := maps.Clone(doc)
+			if null {
+				broken[key] = nil
+			} else {
+				delete(broken, key)
+			}
+			data, err := json.Marshal(broken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(fmt.Sprintf("%s null=%t", key, null), data)
+		}
+	}
+}
+
+var badForkOrigins = []string{`{}`, `{"sessionId":" ","at":1}`, `{"sessionId":"a"}`, `{"sessionId":"a","at":1,"nodeId":2}`, `"a"`}
+
+func TestHeaderRequiredFields(t *testing.T) {
+	doc := map[string]any{"type": "session", "v": FormatVersion, "id": "s", "createdAt": 1, "cwd": ""}
+	eachBrokenDoc(t, doc, func(name string, data []byte) {
+		if _, err := ParseHeader(string(data), "s"); !IsCode(err, ErrCorrupt) {
+			t.Errorf("%s: want corrupt, got %v", name, err)
+		}
+	})
+	for _, fork := range badForkOrigins {
+		line := `{"type":"session","v":2,"id":"s","createdAt":1,"cwd":"","forkedFrom":` + fork + `}`
+		if _, err := ParseHeader(line, "s"); !IsCode(err, ErrCorrupt) {
+			t.Errorf("forkedFrom %s: want corrupt, got %v", fork, err)
+		}
+	}
+	// A later format may change any field, so the version is judged before the rest is read.
+	if _, err := ParseHeader(`{"type":"session","v":3,"id":5,"cwd":[]}`, "s"); !IsCode(err, ErrUnsupported) {
+		t.Errorf("newer format: want unsupported, got %v", err)
+	}
+	h, err := ParseHeader(`{"type":"session","v":2,"id":"s","createdAt":1,"cwd":"","workspaceMode":"coding"}`, "s")
+	if err != nil || h.WorkspaceMode != types.WorkspaceModeNone {
+		t.Errorf("a mode that does not fit the folder is derived from it, got %q, %v", h.WorkspaceMode, err)
+	}
+}
+
+func TestMetaRequiredFields(t *testing.T) {
+	doc := map[string]any{"id": "s", "createdAt": 1, "updatedAt": 2, "cwd": "w", "title": "", "provider": "p", "model": "m", "messageCount": 0}
+	eachBrokenDoc(t, doc, func(name string, data []byte) {
+		if _, ok := ParseMeta(data, "s"); ok {
+			t.Errorf("%s: accepted", name)
+		}
+	})
+	const valid = `{"id":"s","createdAt":1,"updatedAt":2,"cwd":"w","title":"","provider":"p","model":"m","messageCount":0`
+	meta, ok := ParseMeta([]byte(valid+`,"workspaceMode":"bogus"}`), "s")
+	if !ok || meta.WorkspaceMode != types.WorkspaceModeCoding {
+		t.Errorf("unknown mode: got %q, %t", meta.WorkspaceMode, ok)
+	}
+	if _, ok := ParseMeta([]byte(valid+`}`), "other"); ok {
+		t.Error("accepted another session's metadata")
+	}
+	for _, fork := range badForkOrigins {
+		if _, ok := ParseMeta([]byte(valid+`,"forkedFrom":`+fork+`}`), "s"); ok {
+			t.Errorf("forkedFrom %s: accepted", fork)
+		}
+	}
+	if _, ok := ParseMeta([]byte(strings.Replace(valid, `"createdAt":1`, `"createdAt":1.5`, 1)+`}`), "s"); ok {
+		t.Error("accepted a fractional timestamp")
+	}
+}
+
+func TestArtifactMetaRequiredFields(t *testing.T) {
+	doc := map[string]any{"id": "a", "mimeType": "text/plain", "bytes": 0, "summary": "", "createdAt": 1}
+	eachBrokenDoc(t, doc, func(name string, data []byte) {
+		if _, ok := parseArtifactMeta(data, "a"); ok {
+			t.Errorf("%s: accepted", name)
+		}
+	})
+	if _, ok := parseArtifactMeta([]byte(`{"id":"a","mimeType":"t","bytes":0,"summary":"","createdAt":1}`), "a"); !ok {
+		t.Error("rejected complete metadata")
+	}
+}
+
 func TestGoldenSessionsAndArtifacts(t *testing.T) {
 	ctx := context.Background()
 	ss := NewSessionStore(goldenPath("sessions"))
 
-	// 1. v1 session with 1 trailing malformed line
-	v1, err := ss.Load("20261122-103045-v1test")
-	if err != nil {
-		t.Fatalf("load v1 golden failed: %v", err)
-	}
-	if v1.Skipped != 1 {
-		t.Fatalf("expected skipped=1, got %d", v1.Skipped)
-	}
-	if len(v1.Messages) != 3 {
-		t.Fatalf("expected 3 messages in v1, got %d", len(v1.Messages))
-	}
-	if v1.Messages[1].Native == nil || !strings.Contains(string(v1.Messages[1].Native.Payload), "sig==") {
-		t.Fatalf("expected native payload preserved in v1, got %+v", v1.Messages[1].Native)
-	}
-	if v1.Messages[0].Content[0].Text != "Inspect file & check image" {
-		t.Fatalf("unexpected text: %q", v1.Messages[0].Content[0].Text)
-	}
-
-	// 2. v2 tree session (compaction + clear + branch + artifact_ref + native)
+	// 1. tree session (compaction + clear + branch + artifact_ref + native)
 	v2, err := ss.Load("20261122-103045-v2tree")
 	if err != nil {
 		t.Fatalf("load v2 golden failed: %v", err)
@@ -58,7 +219,7 @@ func TestGoldenSessionsAndArtifacts(t *testing.T) {
 		t.Fatalf("expected artifact_ref preserved in tool_result parts: %+v", v2.Messages[3].Content)
 	}
 
-	// 3. Golden artifact
+	// 2. Golden artifact
 	as := NewFileArtifactStore(goldenPath("artifacts"))
 	res, found, err := as.ReadText(ctx, "art_20261122103045_a1b2c3d4", types.ArtifactReadOptions{})
 	if err != nil || !found {
@@ -536,5 +697,65 @@ func TestRenameTitlePersistenceAcrossLiveAndDiskSessions(t *testing.T) {
 	}
 	if _, err := ss.Rename("does-not-exist", "Valid title"); !IsCode(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound on unknown session, got %v", err)
+	}
+}
+
+// A compaction record remembers which node each kept message was copied from, and reads back without it for
+// records written before the field existed.
+func TestCompactionRecordKeepsOriginIDs(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	_ = os.MkdirAll(work, 0o700)
+	ss := NewSessionStore(filepath.Join(root, "sessions"))
+	rec := ss.Record("anthropic", "claude-opus-5-5", work, RecordingOptions{})
+
+	msg := func(id, role, text string) types.Message {
+		return types.Message{ID: id, Role: role, Content: []types.ContentPart{{Type: "text", Text: text}}}
+	}
+	u1, a1 := "u1", "a1"
+	rec.RecordEvent(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &types.HistoryNode{ID: u1, At: 1000, Message: msg(u1, "user", "hello")}})
+	rec.RecordEvent(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &types.HistoryNode{ID: a1, ParentID: &u1, At: 2000, Message: msg(a1, "assistant", "hi")}})
+
+	summary := types.Message{ID: "c1", Role: "user", Kind: "compaction", Content: []types.ContentPart{{Type: "text", Text: "[Compacted conversation summary]\nsum"}}}
+	head := a1
+	cNode := types.HistoryNode{ID: "c1", ParentID: &head, At: 3000, Message: summary, ResetBranch: true}
+	rec.RecordEvent(types.HistoryEvent{
+		Type:    types.HistoryEventCompaction,
+		Node:    &cNode,
+		Summary: "sum",
+		Kept:    []types.HistoryNode{{ID: "k1", At: 3000, Message: msg("k1", "assistant", "hi"), OriginID: a1}},
+	})
+	rec.Stop()
+
+	raw, err := os.ReadFile(filepath.Join(ss.Dir, rec.ID+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"originId":"a1"`) {
+		t.Fatalf("the record does not carry the origin:\n%s", raw)
+	}
+
+	loaded, err := ss.Load(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept *types.HistoryNode
+	for i := range loaded.Tree.Nodes {
+		if loaded.Tree.Nodes[i].ID == "k1" {
+			kept = &loaded.Tree.Nodes[i]
+		}
+	}
+	if kept == nil || kept.OriginID != a1 {
+		t.Fatalf("the loaded node lost its origin: %+v", kept)
+	}
+
+	// A record from before the field existed still parses, with no origin.
+	legacy := `{"type":"compaction","at":3000,"id":"c2","parentId":null,"summary":"s","message":{"id":"c2","role":"user","kind":"compaction","content":[{"type":"text","text":"x"}]},"kept":[{"id":"k2","at":3000,"message":{"id":"k2","role":"user","content":[{"type":"text","text":"y"}]}}]}`
+	parsed, ok := ParseRecord([]byte(legacy))
+	if !ok {
+		t.Fatal("a compaction record without originId must still parse")
+	}
+	if got := parsed.(CompactionRecord).Kept[0].OriginID; got != "" {
+		t.Fatalf("origin = %q, want none", got)
 	}
 }

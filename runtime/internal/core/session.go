@@ -112,6 +112,7 @@ type Session struct {
 	pluginOrder       []string
 	convertToLlm      ConvertToLlm
 	autoCompact       *AutoCompactOptions
+	clearedCalls      map[string]struct{} // tool calls whose results requests to the model show as placeholders
 	artifacts         types.ArtifactStore
 	artifactThreshold int
 	lastContextTokens int
@@ -1399,6 +1400,7 @@ func (s *Session) Clear() error {
 	s.headID = nil
 	s.history = nil
 	s.lastContextTokens = 0
+	s.clearedCalls = nil
 	s.finishRewriteAndUnlock(types.HistoryEvent{
 		Type:     types.HistoryEventClear,
 		ID:       id,
@@ -1430,6 +1432,7 @@ func (s *Session) Branch(targetID *string) error {
 	_, msgs := types.ReconstructBranchHistory(s.nodes, s.headID)
 	s.history = msgs
 	s.lastContextTokens = 0
+	s.clearedCalls = nil
 	notice := "Branched to earlier checkpoint. External side effects from earlier turns are not undone."
 	if targetID == nil {
 		notice = "Branched to empty root. External side effects from earlier turns are not undone."
@@ -1507,6 +1510,7 @@ func (s *Session) RollbackTimeline(
 	_, msgs := types.ReconstructBranchHistory(s.nodes, s.headID)
 	s.history = msgs
 	s.lastContextTokens = 0
+	s.clearedCalls = nil
 	if notice == "" {
 		notice = "Rolled back to earlier checkpoint. External side effects from earlier turns are not undone."
 		if targetID == nil {
@@ -1724,32 +1728,18 @@ func (s *Session) announceTurnEnd(end *turnEnd) {
 
 func (s *Session) runSteps(ctx context.Context) (bool, error) {
 	autoCompactPaused := false
+	overflowRecovered := false
 	hadSideEffect := false
 	for step := range s.maxSteps {
-		if s.autoCompact != nil && !autoCompactPaused {
-			s.mu.Lock()
-			histSnap := append([]types.Message(nil), s.history...)
-			lastTok := s.lastContextTokens
-			s.mu.Unlock()
+		system := s.buildSystemPrompt()
+		tools := s.toolRegistry.Specs()
 
-			check := ShouldAutoCompact(histSnap, lastTok, *s.autoCompact)
-			if check.Trigger {
-				beforeTokens := EstimateTokens(histSnap)
-				compacted, err := s.compactInternal(ctx, CompactOptions{
-					KeepRecent:   s.autoCompact.KeepRecent,
-					Instructions: s.autoCompact.Instructions,
-					Summarizer:   s.autoCompact.Summarizer,
-				})
-				if err != nil {
-					return hadSideEffect, err
-				}
-				s.mu.Lock()
-				afterTokens := EstimateTokens(s.history)
-				s.mu.Unlock()
-				if !compacted.Compacted || afterTokens >= beforeTokens {
-					autoCompactPaused = true
-				}
+		if !autoCompactPaused {
+			pause, err := s.autoCompactStep(ctx, system, tools)
+			if err != nil {
+				return hadSideEffect, err
 			}
+			autoCompactPaused = pause
 		}
 
 		s.mu.Lock()
@@ -1757,11 +1747,8 @@ func (s *Session) runSteps(ctx context.Context) (bool, error) {
 		model := s.model
 		cwd := s.cwd
 		lastTok := s.lastContextTokens
-		messages := append([]types.Message(nil), s.history...)
+		messages := ApplyToolResultClearing(s.history, s.clearedCalls)
 		s.mu.Unlock()
-
-		system := s.buildSystemPrompt()
-		tools := s.toolRegistry.Specs()
 
 		for _, transform := range s.transformsSnapshot() {
 			nextMsgs, err := transform(ctx, messages, ContextTransformContext{
@@ -1845,6 +1832,20 @@ func (s *Session) runSteps(ctx context.Context) (bool, error) {
 		s.live = nil
 		s.mu.Unlock()
 		if turnErr != nil {
+			// A prompt the provider refused for its size is worth one more try after making room. Nothing was
+			// committed for the failed step, so the retry is a plain repeat of it.
+			if !overflowRecovered && s.autoCompact != nil && ctx.Err() == nil && errors.Is(turnErr, types.ErrContextOverflow) {
+				overflowRecovered = true
+				s.emit(KernelEvent{Type: EventNotice, Text: "The prompt did not fit the model's context window; making room and trying again."})
+				changed, err := s.recoverFromOverflow(ctx, system, tools)
+				if err != nil {
+					return hadSideEffect, err
+				}
+				if changed {
+					autoCompactPaused = false
+					continue
+				}
+			}
 			return hadSideEffect, turnErr
 		}
 
@@ -2413,18 +2414,16 @@ func (s *Session) runAfterToolHooks(
 }
 
 func (s *Session) compactInternal(ctx context.Context, opts CompactOptions) (CompactResult, error) {
-	keepRecent := 4
-	if opts.KeepRecent != nil {
-		keepRecent = *opts.KeepRecent
-	}
-
 	s.mu.Lock()
 	histSnap := append([]types.Message(nil), s.history...)
+	view := ApplyToolResultClearing(s.history, s.clearedCalls)
 	prov := s.provider
 	model := s.model
 	s.mu.Unlock()
 
-	cut := FindCompactionCut(histSnap, keepRecent)
+	// The summary is written from what the model has been shown, placeholders included; the messages that
+	// stay keep their full text.
+	cut := compactionCut(view, opts)
 	if cut <= 0 {
 		s.emit(KernelEvent{Type: EventNotice, Text: "Nothing to compact yet."})
 		return CompactResult{Compacted: false, KeptCount: len(histSnap)}, nil
@@ -2440,14 +2439,18 @@ func (s *Session) compactInternal(ctx context.Context, opts CompactOptions) (Com
 		return CompactResult{Compacted: false, KeptCount: len(histSnap)}, nil
 	}
 
-	dropped := histSnap[:cut]
+	dropped := view[:cut]
 	kept := histSnap[cut:]
-	summary, err := s.summarizeMessages(ctx, prov, model, dropped, opts)
+	sum, err := s.summarizeMessages(ctx, prov, model, dropped, opts)
 	if err != nil {
 		return CompactResult{}, err
 	}
 
-	formatted := FormatCompactionSummary(summary)
+	body := sum.Text
+	if sum.Verbatim != "" {
+		body += "\n\n" + sum.Verbatim
+	}
+	formatted := FormatCompactionSummary(body)
 	at := time.Now().UnixMilli()
 	nodeID := newHistoryID()
 	compMsg := types.Message{
@@ -2463,6 +2466,8 @@ func (s *Session) compactInternal(ctx context.Context, opts CompactOptions) (Com
 		h := *s.headID
 		prevHead = &h
 	}
+	// The branch nodes line up with the history, so each kept message can say which node it was copied from.
+	branch, _ := types.ReconstructBranchHistory(s.nodes, s.headID)
 	compNode := types.HistoryNode{
 		ID:          nodeID,
 		ParentID:    prevHead,
@@ -2478,12 +2483,19 @@ func (s *Session) compactInternal(ctx context.Context, opts CompactOptions) (Com
 	nextHistory := make([]types.Message, 0, 1+len(kept))
 	nextHistory = append(nextHistory, compMsg)
 
-	for _, msg := range kept {
+	for i, msg := range kept {
 		nid := newHistoryID()
 		cloned := msg
 		cloned.ID = nid
 		p := prevID
 		node := types.HistoryNode{ID: nid, ParentID: &p, At: at, Message: cloned}
+		if len(branch) == len(histSnap) {
+			if src := branch[cut+i]; src.OriginID != "" {
+				node.OriginID = src.OriginID
+			} else {
+				node.OriginID = src.ID
+			}
+		}
 		s.nodes[nid] = &node
 		s.nodeOrder = append(s.nodeOrder, nid)
 		keptNodes = append(keptNodes, node)
@@ -2499,76 +2511,21 @@ func (s *Session) compactInternal(ctx context.Context, opts CompactOptions) (Com
 	s.notifyHistory(types.HistoryEvent{
 		Type:    types.HistoryEventCompaction,
 		Node:    &compNode,
-		Summary: summary,
+		Summary: sum.Text,
 		Kept:    keptNodes,
 	})
-	s.rebuildLogAndReset("compacted", fmt.Sprintf("Compacted %d earlier message(s); kept %d.", len(dropped), len(kept)))
-	return CompactResult{
+	result := CompactResult{
 		Compacted:    true,
-		Summary:      summary,
+		Summary:      sum.Text,
 		DroppedCount: len(dropped),
 		KeptCount:    len(kept),
 		NodeID:       compNode.ID,
-	}, nil
-}
-
-func (s *Session) summarizeMessages(
-	ctx context.Context,
-	prov types.Provider,
-	model string,
-	dropped []types.Message,
-	opts CompactOptions,
-) (string, error) {
-	if opts.Summarizer != nil {
-		text, err := opts.Summarizer(ctx, dropped, opts.Instructions)
-		if err != nil {
-			return "", err
-		}
-		trimmed := strings.TrimSpace(text)
-		if trimmed != "" {
-			return trimmed, nil
-		}
-		return BuildExtractiveSummary(dropped), nil
+		Auto:         opts.auto,
+		Degraded:     sum.Degraded,
+		Reason:       sum.Reason,
 	}
-
-	llmMsgs, err := DefaultConvertToLlm(dropped)
-	if err != nil {
-		return BuildExtractiveSummary(dropped), nil
-	}
-	promptLines := []string{
-		"Summarize the conversation above concisely so work can continue without losing context.",
-		"Preserve user goals, decisions made, files or artifacts touched, tool outcomes, errors, and next steps.",
-	}
-	if strings.TrimSpace(opts.Instructions) != "" {
-		promptLines = append(promptLines, "Additional focus: "+strings.TrimSpace(opts.Instructions))
-	}
-	llmMsgs = append(llmMsgs, types.Message{
-		Role:    "user",
-		Content: []types.ContentPart{{Type: "text", Text: strings.Join(promptLines, "\n")}},
-	})
-
-	res, err := prov.RunTurn(ctx, types.TurnRequest{
-		Model:    model,
-		System:   "You are a precise conversation summarizer. Return plain markdown summary text only.",
-		Messages: llmMsgs,
-	}, func(types.StreamEvent) {})
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", err
-		}
-		return BuildExtractiveSummary(dropped), nil
-	}
-	var buf strings.Builder
-	for _, p := range res.Message.Content {
-		if p.Type == "text" {
-			buf.WriteString(p.Text)
-		}
-	}
-	trimmed := strings.TrimSpace(buf.String())
-	if trimmed != "" {
-		return trimmed, nil
-	}
-	return BuildExtractiveSummary(dropped), nil
+	s.rebuildLogAndReset("compacted", compactionNotice(result))
+	return result, nil
 }
 
 func (s *Session) rebuildLogAndReset(reason, noticeText string) {

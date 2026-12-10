@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -162,8 +163,20 @@ func RedactError(err error, secret string) error {
 	if hint != nil {
 		replacement = *hint
 	}
-	return fmt.Errorf("%s", strings.ReplaceAll(msg, secret, replacement))
+	return &redactedError{msg: strings.ReplaceAll(msg, secret, replacement), cause: err}
 }
+
+// redactedError is an error whose message has had a secret scrubbed out. It answers errors.Is as the error it
+// replaces does, so a caller can still tell what kind of failure it was, but it does not expose that error:
+// walking down to it would lead back to the text that held the secret.
+type redactedError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+
+func (e *redactedError) Is(target error) bool { return errors.Is(e.cause, target) }
 
 type queryPair struct {
 	name  string

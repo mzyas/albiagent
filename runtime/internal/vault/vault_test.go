@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -478,5 +479,27 @@ func TestVaultSecretResolverIsolation(t *testing.T) {
 	keys, err := scoped.Keys(ctx)
 	if err != nil || !slices.Equal(keys, []string{"token"}) {
 		t.Fatalf("unexpected keys: %v err=%v", keys, err)
+	}
+}
+
+// Scrubbing a secret out of an error keeps what kind of error it was, so a caller can still act on it, without
+// exposing the error that held the secret.
+func TestRedactErrorKeepsTheKindOfError(t *testing.T) {
+	const secret = "sk-ant-secret-12345678"
+	kind := errors.New("the prompt does not fit")
+	wrapped := fmt.Errorf("provider said %s: %w", secret, kind)
+
+	rerr := RedactError(wrapped, secret)
+	if strings.Contains(rerr.Error(), secret) {
+		t.Fatalf("secret leaked: %s", rerr.Error())
+	}
+	if !errors.Is(rerr, kind) {
+		t.Fatal("the kind of error was lost")
+	}
+	if errors.Unwrap(rerr) != nil {
+		t.Fatal("the redacted error exposes the error that held the secret")
+	}
+	if got := RedactError(kind, secret); !errors.Is(got, kind) || got.Error() != kind.Error() {
+		t.Fatal("an error without the secret should come back as it was")
 	}
 }

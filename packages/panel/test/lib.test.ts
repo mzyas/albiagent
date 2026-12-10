@@ -310,6 +310,14 @@ test("the custom provider payload is trimmed, de-duplicated, and carries only it
     anthropic: { ...customInput.anthropic, promptCaching: false },
   });
   assert.equal((uncached.compat as Record<string, unknown>).supportsPromptCaching, false);
+  // The cache lifetime is sent only when one is chosen.
+  assert.equal("cacheTTL" in (anthropic.compat as Record<string, unknown>), false);
+  const longCache = buildCustomProviderPayload({
+    ...customInput,
+    api: "anthropic-messages",
+    anthropic: { ...customInput.anthropic, cacheTTL: "1h" },
+  });
+  assert.equal((longCache.compat as Record<string, unknown>).cacheTTL, "1h");
   // The key never travels with the provider definition.
   assert.equal("apiKey" in anthropic, false);
 
@@ -361,6 +369,14 @@ test("the custom provider payload is trimmed, de-duplicated, and carries only it
     includeEncryptedReasoning: true,
     reasoningEffort: "medium",
   });
+  // The developer-message switch is sent only when turned on; left off, the server decides by endpoint.
+  const developer = buildCustomProviderPayload({
+    ...customInput,
+    id: "resp-dev",
+    api: "openai-responses",
+    responses: { store: false, includeEncryptedReasoning: false, reasoningEffort: "", developerInstructions: true },
+  });
+  assert.deepEqual(developer.compat, { store: false, includeEncryptedReasoning: false, developerInstructions: true });
 });
 
 test("activeModelContextWindow and formatContextUsage show window percentage when available", () => {

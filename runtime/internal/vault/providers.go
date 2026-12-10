@@ -34,6 +34,9 @@ type ProviderCompat struct {
 	// SupportsPromptCaching: send cache_control so the provider can cache the prompt. On unless false.
 	SupportsPromptCaching *bool  `json:"supportsPromptCaching,omitempty"`
 	ThinkingMode          string `json:"thinkingMode,omitempty"`
+	// CacheTTL is how long the provider keeps the cached system prompt and tools: "5m" or "1h". Empty keeps the
+	// provider's default.
+	CacheTTL string `json:"cacheTTL,omitempty"`
 
 	// OpenAI Completions
 	MaxTokensField                  string `json:"maxTokensField,omitempty"`
@@ -46,6 +49,9 @@ type ProviderCompat struct {
 	ReasoningSummary          string `json:"reasoningSummary,omitempty"`
 	Store                     *bool  `json:"store,omitempty"`
 	IncludeEncryptedReasoning *bool  `json:"includeEncryptedReasoning,omitempty"`
+	// DeveloperInstructions: send the system prompt as a developer message at the start of the input instead of
+	// as the top-level instructions field. Unset, it is done for api.openai.com only.
+	DeveloperInstructions *bool `json:"developerInstructions,omitempty"`
 
 	// Google Generative AI
 	SchemaField     string `json:"schemaField,omitempty"`
@@ -83,6 +89,9 @@ func cloneCompat(c ProviderCompat) ProviderCompat {
 	}
 	if c.IncludeEncryptedReasoning != nil {
 		out.IncludeEncryptedReasoning = boolPtr(*c.IncludeEncryptedReasoning)
+	}
+	if c.DeveloperInstructions != nil {
+		out.DeveloperInstructions = boolPtr(*c.DeveloperInstructions)
 	}
 	if c.IncludeThoughts != nil {
 		out.IncludeThoughts = boolPtr(*c.IncludeThoughts)
@@ -134,6 +143,12 @@ func mergeCompat(base, override ProviderCompat) ProviderCompat {
 	}
 	if override.IncludeEncryptedReasoning != nil {
 		out.IncludeEncryptedReasoning = boolPtr(*override.IncludeEncryptedReasoning)
+	}
+	if override.DeveloperInstructions != nil {
+		out.DeveloperInstructions = boolPtr(*override.DeveloperInstructions)
+	}
+	if override.CacheTTL != "" {
+		out.CacheTTL = override.CacheTTL
 	}
 	if override.SchemaField != "" {
 		out.SchemaField = override.SchemaField
@@ -1276,6 +1291,12 @@ func validateCompat(v any, api types.WireAPI, label string) (ProviderCompat, err
 					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf(`%s.thinkingMode must be "adaptive" or "none".`, label))
 				}
 				out.ThinkingMode = s
+			case "cacheTTL":
+				s, ok := val.(string)
+				if !ok || (s != "5m" && s != "1h") {
+					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf(`%s.cacheTTL must be "5m" or "1h".`, label))
+				}
+				out.CacheTTL = s
 			default:
 				return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("Unknown Anthropic compat field %q in %s.", k, label))
 			}
@@ -1307,6 +1328,12 @@ func validateCompat(v any, api types.WireAPI, label string) (ProviderCompat, err
 					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.%s must be a boolean.", label, k))
 				}
 				out.IncludeEncryptedReasoning = boolPtr(b)
+			case "developerInstructions":
+				b, ok := val.(bool)
+				if !ok {
+					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.%s must be a boolean.", label, k))
+				}
+				out.DeveloperInstructions = boolPtr(b)
 			default:
 				return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("Unknown OpenAI Responses compat field %q in %s.", k, label))
 			}

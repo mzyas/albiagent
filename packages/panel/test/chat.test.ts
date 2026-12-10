@@ -339,6 +339,57 @@ test("history_reset replaces chat items and resets usage and context from snapsh
   assert.equal(s.canRetry, false);
 });
 
+test("a compaction zeroes the context meter but keeps the totals; other resets do not", () => {
+  // A snapshot whose log still holds a reply that was sent with the whole conversation, as a compaction's kept
+  // messages do.
+  const snapshot = {
+    log: [
+      { type: "user", text: "kept question", seq: 1 },
+      {
+        type: "assistant_end",
+        text: "kept answer",
+        usage: { inputTokens: 90_000, outputTokens: 40 },
+        provider: "p",
+        model: "m",
+        seq: 2,
+      },
+    ],
+    live: null,
+    pending: [],
+    status: "idle",
+    provider: "p",
+    model: "m",
+    providers: ["p"],
+    cwd: "",
+    instructions: [],
+    canRetry: false,
+  };
+  for (const [reason, wantContext] of [
+    ["compacted", 0],
+    ["branched", 90_000],
+    ["cleared", 90_000],
+  ] as const) {
+    const s = feed([{ type: "history_reset", reason, snapshot }] as never);
+    assert.equal(s.context, wantContext, reason);
+    assert.equal(s.usage.input, 90_000, `${reason}: the totals come from the replayed replies`);
+  }
+  // The next reply sets the meter again.
+  const s = feed([{ type: "history_reset", reason: "compacted", snapshot }] as never);
+  feed(
+    [
+      {
+        type: "assistant_end",
+        text: "next",
+        usage: { inputTokens: 4_000, outputTokens: 10 },
+        provider: "p",
+        model: "m",
+      },
+    ],
+    s,
+  );
+  assert.equal(s.context, 4_000);
+});
+
 test("task_start, task_update, task_end, and snapshot.tasks track background tasks without cutting off streaming replies", () => {
   const s = feed([
     { type: "text_delta", text: "Streaming reply " },

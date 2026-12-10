@@ -353,9 +353,9 @@ func (p *GoogleProvider) postStream(ctx context.Context, endpoint string, body m
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := readErrorSnippet(resp.Body, 600)
+		body := readErrorBody(resp.Body)
 		resp.Body.Close()
-		return nil, &googleStatusError{status: resp.StatusCode, detail: detail}
+		return nil, newGoogleStatusError(resp.StatusCode, body)
 	}
 	return resp, nil
 }
@@ -577,8 +577,12 @@ func BuildGoogleParams(req types.TurnRequest, opts BuildGoogleParamsOptions) map
 	if providerID == "" {
 		providerID = "google"
 	}
+	contents := ToGoogleContents(req.Messages, req.Model, providerID)
+	if geminiNeedsThoughtSignatures(req.Model) {
+		addPlaceholderThoughtSignatures(contents)
+	}
 	params := map[string]any{
-		"contents": ToGoogleContents(req.Messages, req.Model, providerID),
+		"contents": contents,
 	}
 	if req.System != "" {
 		params["systemInstruction"] = map[string]any{

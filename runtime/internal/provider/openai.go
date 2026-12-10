@@ -155,11 +155,7 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := readErrorSnippet(resp.Body, 600)
-		if detail != "" {
-			return types.TurnResult{}, fmt.Errorf("OpenAI API error (%d): %s", resp.StatusCode, detail)
-		}
-		return types.TurnResult{}, fmt.Errorf("OpenAI API error (%d).", resp.StatusCode)
+		return types.TurnResult{}, newStatusError("OpenAI API error", resp.StatusCode, readErrorBody(resp.Body))
 	}
 
 	type accCall struct {
@@ -182,6 +178,7 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 		var chunk struct {
 			Error *struct {
 				Message string `json:"message"`
+				Code    string `json:"code"`
 			} `json:"error"`
 			Usage *struct {
 				PromptTokens int `json:"prompt_tokens"`
@@ -212,7 +209,7 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 			return err
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
-			return fmt.Errorf("%s", chunk.Error.Message)
+			return newStreamError(chunk.Error.Message, chunk.Error.Code)
 		}
 		if chunk.Usage != nil {
 			inputTokens = chunk.Usage.PromptTokens

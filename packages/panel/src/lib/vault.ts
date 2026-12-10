@@ -130,8 +130,20 @@ export interface CustomProviderInput {
   extraModels: string;
   contextWindow?: string;
   openai: { maxTokensField: string; usageInStreaming: boolean; nonNullContent: boolean; developerRole: boolean };
-  anthropic: { thinkingMode: string; eagerToolInput: boolean; fallbacks: boolean; promptCaching: boolean };
-  responses?: { store: boolean; includeEncryptedReasoning: boolean; reasoningEffort: string };
+  anthropic: {
+    thinkingMode: string;
+    eagerToolInput: boolean;
+    fallbacks: boolean;
+    promptCaching: boolean;
+    /** "" keeps the provider's default. */
+    cacheTTL?: string;
+  };
+  responses?: {
+    store: boolean;
+    includeEncryptedReasoning: boolean;
+    reasoningEffort: string;
+    developerInstructions?: boolean;
+  };
   google?: { includeThoughts: boolean; thinkingLevel: string; explicitCaching?: boolean };
 }
 
@@ -208,6 +220,7 @@ export function buildCustomProviderPayload(f: CustomProviderInput): Record<strin
         supportsEagerToolInputStreaming: f.anthropic.eagerToolInput,
         supportsFallbacks: f.anthropic.fallbacks,
         supportsPromptCaching: f.anthropic.promptCaching,
+        ...(f.anthropic.cacheTTL ? { cacheTTL: f.anthropic.cacheTTL } : {}),
       };
       break;
     case "openai-responses":
@@ -215,6 +228,7 @@ export function buildCustomProviderPayload(f: CustomProviderInput): Record<strin
         store: f.responses?.store ?? false,
         includeEncryptedReasoning: f.responses?.includeEncryptedReasoning ?? false,
         ...(f.responses?.reasoningEffort ? { reasoningEffort: f.responses.reasoningEffort } : {}),
+        ...(f.responses?.developerInstructions ? { developerInstructions: true } : {}),
       };
       break;
     case "google-generative-ai":

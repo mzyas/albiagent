@@ -42,6 +42,7 @@ type AnthropicCompat struct {
 	SupportsFallbacks               *bool
 	SupportsPromptCaching           *bool  // send cache_control; on unless false
 	ThinkingMode                    string // "adaptive" (default) | "none"
+	CacheTTL                        string // how long the cached system prompt lives: "" (the provider's default) | "5m" | "1h"
 }
 
 // AnthropicModelOverride configures per-model overrides for AnthropicProvider.
@@ -134,6 +135,9 @@ func (p *AnthropicProvider) effectiveCompat(model string) (AnthropicCompat, *Ant
 			if m.Compat.ThinkingMode != "" {
 				compat.ThinkingMode = m.Compat.ThinkingMode
 			}
+			if m.Compat.CacheTTL != "" {
+				compat.CacheTTL = m.Compat.CacheTTL
+			}
 		}
 	}
 	return compat, ov
@@ -209,11 +213,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := readErrorSnippet(resp.Body, 600)
-		if detail != "" {
-			return types.TurnResult{}, fmt.Errorf("Anthropic API error (%d): %s", resp.StatusCode, detail)
-		}
-		return types.TurnResult{}, fmt.Errorf("Anthropic API error (%d).", resp.StatusCode)
+		return types.TurnResult{}, newStatusError("Anthropic API error", resp.StatusCode, readErrorBody(resp.Body))
 	}
 
 	type accBlock struct {
@@ -284,7 +284,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 			if env.Error != nil && env.Error.Message != "" {
 				msg = env.Error.Message
 			}
-			return fmt.Errorf("%s", msg)
+			return newStreamError(msg, "")
 
 		case "message_start":
 			if env.Message != nil {
@@ -510,7 +510,7 @@ func BuildAnthropicParams(req types.TurnRequest, opts BuildAnthropicParamsOption
 	messages := ToAnthropicMessages(req.Messages, req.Model, providerID)
 	var system any = req.System
 	if opts.Compat.SupportsPromptCaching == nil || *opts.Compat.SupportsPromptCaching {
-		system = cachedSystem(req.System)
+		system = cachedSystem(req.System, opts.Compat.CacheTTL)
 		markCacheBreakpoints(messages)
 	}
 	params := map[string]any{
@@ -670,7 +670,8 @@ func mapAnthropicStop(reason string) types.StopReason {
 		return types.StopReasonEndTurn
 	case "tool_use":
 		return types.StopReasonToolUse
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded":
+		// The latter is a reply cut short because the window ran out, which is a truncated output as well.
 		return types.StopReasonMaxTokens
 	case "refusal":
 		return types.StopReasonRefusal
@@ -685,5 +686,6 @@ func anthropicCompatFromVault(c vault.ProviderCompat) AnthropicCompat {
 		SupportsFallbacks:               c.SupportsFallbacks,
 		SupportsPromptCaching:           c.SupportsPromptCaching,
 		ThinkingMode:                    c.ThinkingMode,
+		CacheTTL:                        c.CacheTTL,
 	}
 }

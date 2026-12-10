@@ -183,6 +183,7 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 		AutoApprove:          autoApprove,
 		Store:                ss,
 		Save:                 &saveEnabled,
+		AutoCompact:          autoCompactFor(args),
 		Provider:             providerID,
 		Cwd:                  cwd,
 		DefaultWorkspaceMode: wsMode,

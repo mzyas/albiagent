@@ -186,6 +186,7 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		AutoApprove:          autoApprove,
 		Store:                ss,
 		Save:                 &saveEnabled,
+		AutoCompact:          autoCompactFor(args),
 		Provider:             providerID,
 		Cwd:                  cwd,
 		DefaultWorkspaceMode: wsMode,

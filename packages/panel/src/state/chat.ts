@@ -168,6 +168,9 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
       return;
     case "history_reset":
       applyEvent(s, { type: "snapshot", ...ev.snapshot });
+      // The messages a compaction keeps still carry the usage of the replies that were sent with the whole
+      // conversation before it. The size of the next request is not that, so the meter waits for the next reply.
+      if (ev.reason === "compacted") s.context = 0;
       return;
     case "snapshot": {
       s.items = [];
