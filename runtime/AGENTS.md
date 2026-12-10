@@ -1,6 +1,6 @@
 # Albiagent Go Runtime (`runtime/`)
 
-> Albiagent 的内核：Go Agent Runtime。包含契约夹具、`vault`、`store`、`provider`、`core`、`tools`/`Skills`/`MCP`/子代理、`server`、自研轻量化主屏幕 `tui` 及 `keys` / `sessions` / `--prompt` / `--web` / `--tui` CLI。它是唯一的内核实现：早先的 TypeScript 内核已经移除（历史里能找到），但它写下的 vault、`providers.json`、会话和 Artifact 仍要能打开，见下面的磁盘格式不变量。
+> Albiagent 的内核：Go Agent Runtime。包含契约夹具、`vault`、`store`、`provider`、`core`、`tools`/`Skills`/`MCP`/子代理、`server`、自研轻量化主屏幕 `tui` 及 `keys` / `sessions` / `--prompt` / `--web` / `--tui` CLI。它是唯一的内核实现（早先的 TypeScript 内核已经移除，历史里能找到）。
 
 ## 模块划分
 
@@ -10,7 +10,7 @@
 | `internal/types`    | 中立消息模型、Provider/Session 契约、树重建、Artifact 与 SecretResolver 接口                                                                                                                    | Phase 2                                                    |
 | `internal/fsutil`   | 配置/会话/Artifact 默认目录解析、私有目录与原子写入、内存清零辅助                                                                                                                               | Phase 1                                                    |
 | `internal/vault`    | AES-256-GCM / HKDF / scrypt 加密库、`providers.json` 容错热重载、供应商预设（`presets.go`）、原生 OS 凭据库、SecretManager                                                                      | Phase 1                                                    |
-| `internal/store`    | `<id>.jsonl`（v1/v2 树状只追加）录制/恢复、`FileArtifactStore`                                                                                                                                  | Phase 1                                                    |
+| `internal/store`    | `<id>.jsonl`（树状只追加）录制/恢复、`FileArtifactStore`                                                                                                                                        | Phase 1                                                    |
 | `internal/provider` | 4 套纯 `net/http` + SSE 线协议适配器、`ScriptedProvider` 与 `normalizeHistory`                                                                                                                  | Phase 2                                                    |
 | `internal/core`     | `Session` 双层循环、Schema 校验、策略/Hooks/脱敏、上下文/压缩、渐进披露 Skills、`TaskManager`/子代理、`Plugin`/`PluginHost`/`OrchestratorBridge`、非抢占式 `Insert` 队列与外部 Hook 配置 schema | Phase 3                                                    |
 | `internal/tools`    | 编码工具、多核线性时间 RE2 `grep`、流式 `run_command`（Job Object/PGID）及 stdio/HTTP MCP 客户端                                                                                                | Phase 3                                                    |
@@ -18,17 +18,19 @@
 | `internal/server`   | `127.0.0.1` + Host/Token 安全层、`SessionManager`、`ManagerPlugin`/`ManagerHost`、`Fork`/`Rollback` 编排 API、只读 git `Workspace`、`//go:embed` 单文件面板                                     | Phase 4                                                    |
 | `internal/tui`      | 自研轻量化主屏幕流式 + ANSI 行级差分渲染 TUI（`TerminalIO` 抽象）                                                                                                                               | Phase 5                                                    |
 | `desktop/`          | Wails v2 桌面壳：进程内跑内核，窗口里显示 `packages/panel`；独立 Go 模块，细节见 [desktop/AGENTS.md](desktop/AGENTS.md)                                                                         | 独立模块（`go test ./...` 不含它）                         |
-| `testdata/golden/`  | 黄金夹具：固定已有用户数据的磁盘格式（vault、`providers.json`、v1/v2 会话、Artifact）和 Provider 兼容矩阵。原先由 TS 版生成，现在是冻结的文件，改格式才改它                                     | Phase 0                                                    |
+| `testdata/golden/`  | 黄金夹具：固定当前的磁盘格式（vault、`providers.json`、会话、Artifact）和 Provider 兼容矩阵。冻结的文件，改格式才改它                                                                           | Phase 0                                                    |
 
-## 磁盘格式兼容不变量
+## 磁盘格式与数据安全不变量
 
-用户机器上已经有早先版本（包括 TypeScript 内核）写下的数据，所以下面这些格式不能变，改之前先想清楚现有数据怎么办。
+项目目前没有用户，磁盘格式可以做破坏性变更：不写迁移代码，也不用让旧二进制读懂新数据。改了格式就同步改本节和 `testdata/golden/`。有了用户之后，这个前提要重新定。下面这些和兼容无关，改格式时照样要守：
 
-1. **Vault 字节级兼容**：保持 `VAULT_VERSION = 1`、`SCRYPT_PARAMS = (32768, 8, 1)`、`HKDF_INFO = "albiagent-vault-v1"`、`DPAPI_ENTROPY = "albiagent-vault-v1"`、`SERVICE = "com.albiagent.vault"` 与 AAD 固定字段顺序；Windows 下使用原生 `crypt32.dll` DPAPI，不再 spawn PowerShell。
-2. **非敏感配置分离**：`providers.json` 不允许出现 `apiKey` / `authToken`，保留文件插入顺序，`ProviderHeaders` 保留显式 `null` 抑制语义。
-3. **会话与 Artifact 兼容**：`<id>.jsonl` v1/v2 只追加格式、Windows 保留设备名过滤、崩溃残行自动补换行；`native.payload` 以 `json.RawMessage` 惰性透传。`WorkspaceRecord`（`type: "workspace"`）与 `workspaceMode` 字段以兼容方式追加在 v2 格式上，不改变 `FormatVersion`。
-4. **JSON 编码不转义 HTML**：序列化 JSONL、`providers.json` 与 `vault.enc.json` 时关闭 HTML 转义（`SetEscapeHTML(false)`），和已有文件的写法一致。
-5. **不读环境变量取 LLM 凭据**：LLM 凭据只来自 vault。
+1. **凭据只在 vault 里**：LLM 凭据只来自 vault，不读环境变量；`providers.json` 不允许出现 `apiKey` / `authToken`。
+2. **`providers.json` 是用户会手改的文件**：保留插入顺序，`ProviderHeaders` 保留显式 `null` 抑制语义。
+3. **会话只追加**：`<id>.jsonl` 一行一条记录，不改写已有内容；崩溃留下的残行在下次追加前补换行。解不开或不可用的行跳过并计数（`LoadedSession.Skipped`），不让整个会话打不开；父节点因此缺失时挂到当前 head。不认识的内容块类型只丢那一块，整行保留（`sanitizeMessage`）；磁盘上的原行不动。
+4. **原始 JSON 按字节读回**：`native.payload` 和工具 `input` 直接解码进 `json.RawMessage`。别经 `map` 再编码，那样键会被重排，恢复会话后发给厂商的请求就和恢复前不一样。
+5. **ID 即文件名**：会话和 Artifact 的 ID 要过 `IsValidID`（含 Windows 保留设备名过滤）。
+6. **Vault**：AAD 按固定字段顺序编码（`canonicalAAD`），它是认证数据，加密和解密两端要逐字节一致。Windows 下用原生 `crypt32.dll` DPAPI，不 spawn PowerShell。
+7. **JSON 编码不转义 HTML**（`SetEscapeHTML(false)`），走 `fsutil` 里的 `MarshalJSON*NoEscape`。
 
 ## 运行时不变量（改动时别破坏）
 

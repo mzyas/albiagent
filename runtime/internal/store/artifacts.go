@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -245,24 +244,9 @@ func (s *FileArtifactStore) Delete(_ context.Context, id string) error {
 }
 
 func parseArtifactMeta(raw []byte, expectedID string) (types.ArtifactMeta, bool) {
-	obj, ok := decodeJSONObject(string(raw))
-	if !ok {
-		return types.ArtifactMeta{}, false
-	}
-	id, okID := obj["id"].(string)
-	mime, okMime := obj["mimeType"].(string)
-	bytesVal, okBytes := jsonInt64(obj["bytes"])
-	summary, okSum := obj["summary"].(string)
-	createdAt, okCreated := jsonInt64(obj["createdAt"])
-	if !okID || id != expectedID || !okMime || !okBytes || !okSum || !okCreated {
-		return types.ArtifactMeta{}, false
-	}
 	var m types.ArtifactMeta
-	_ = json.Unmarshal(raw, &m)
-	m.ID = id
-	m.MimeType = mime
-	m.Bytes = bytesVal
-	m.Summary = summary
-	m.CreatedAt = createdAt
+	if !decodeRequired(raw, &m, "id", "mimeType", "bytes", "summary", "createdAt") || m.ID != expectedID {
+		return types.ArtifactMeta{}, false
+	}
 	return m, true
 }

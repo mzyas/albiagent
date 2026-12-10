@@ -110,6 +110,15 @@ func (p ToolResultPart) MarshalJSON() ([]byte, error) {
 	}
 }
 
+// Known reports whether MarshalJSON can write p; a new part type goes into both.
+func (p ToolResultPart) Known() bool {
+	switch p.Type {
+	case "text", "image", "artifact_ref":
+		return true
+	}
+	return false
+}
+
 // ContentPart represents a single segment inside Message.Content.
 type ContentPart struct {
 	Type     string           `json:"type"`
@@ -157,6 +166,15 @@ func (p ContentPart) MarshalJSON() ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unknown content part type %q", p.Type)
 	}
+}
+
+// Known reports whether MarshalJSON can write p; a new part type goes into both.
+func (p ContentPart) Known() bool {
+	switch p.Type {
+	case "text", "image", "tool_call", "tool_result":
+		return true
+	}
+	return false
 }
 
 // NativePayload preserves opaque provider-native blocks (e.g. Anthropic thinking signatures)

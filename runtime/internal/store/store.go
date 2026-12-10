@@ -3,7 +3,6 @@ package store
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -248,17 +247,8 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 		return LoadedSession{}, NewError(ErrCorrupt, "The session file could not be read.")
 	}
 
-	lines := strings.Split(string(rawBytes), "\n")
-	i := 0
-	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
-		i++
-	}
-	headerLine := ""
-	if i < len(lines) {
-		headerLine = lines[i]
-		i++
-	}
-	header, err := ParseHeader(headerLine, id)
+	headerLine, body, _ := bytes.Cut(bytes.TrimLeft(rawBytes, " \t\r\n"), []byte("\n"))
+	header, err := ParseHeader(string(headerLine), id)
 	if err != nil {
 		return LoadedSession{}, err
 	}
@@ -267,7 +257,6 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 	nodeOrder := make([]string, 0)
 	var allMessages []types.Message
 	var headID *string
-	seq := 0
 	skipped := 0
 	lastAt := header.CreatedAt
 	cwd := header.Cwd
@@ -282,8 +271,16 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 		nodes[n.ID] = n
 	}
 
-	for _, line := range lines[i:] {
-		if strings.TrimSpace(line) == "" {
+	// A parent that is not in the tree (its line was skipped) is replaced by the head, so the branch stays whole.
+	parentOf := func(want *string) *string {
+		if want != nil && nodes[*want] == nil {
+			return headID
+		}
+		return want
+	}
+
+	for line := range bytes.SplitSeq(body, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		recAny, ok := ParseRecord(line)
@@ -294,55 +291,22 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 		switch rec := recAny.(type) {
 		case MessageRecord:
 			lastAt = rec.At
-			nodeID := rec.ID
-			if nodeID == "" {
-				nodeID = rec.Message.ID
-			}
-			if nodeID == "" {
-				seq++
-				nodeID = fmt.Sprintf("v1_%d", seq)
-			}
-			var parentID *string
-			if rec.HasParentID {
-				if rec.ParentID == nil {
-					parentID = nil
-				} else if _, exists := nodes[*rec.ParentID]; exists {
-					p := *rec.ParentID
-					parentID = &p
-				} else if headID != nil {
-					p := *headID
-					parentID = &p
-				}
-			} else if headID != nil {
-				p := *headID
-				parentID = &p
-			}
 			addNode(&types.HistoryNode{
-				ID:          nodeID,
-				ParentID:    parentID,
+				ID:          rec.ID,
+				ParentID:    parentOf(rec.ParentID),
 				At:          rec.At,
 				Message:     rec.Message,
 				ResetBranch: rec.Message.Kind == "compaction",
 			})
-			h := nodeID
+			h := rec.ID
 			headID = &h
 			allMessages = append(allMessages, rec.Message)
 
 		case CompactionRecord:
 			lastAt = rec.At
-			var parentID *string
-			if rec.ParentID != nil {
-				if _, exists := nodes[*rec.ParentID]; exists {
-					p := *rec.ParentID
-					parentID = &p
-				} else if headID != nil {
-					p := *headID
-					parentID = &p
-				}
-			}
 			addNode(&types.HistoryNode{
 				ID:          rec.ID,
-				ParentID:    parentID,
+				ParentID:    parentOf(rec.ParentID),
 				At:          rec.At,
 				Message:     rec.Message,
 				ResetBranch: true,

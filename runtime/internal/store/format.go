@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,12 +86,11 @@ type WorkspaceRecord struct {
 
 // MessageRecord appends one message node to <id>.jsonl.
 type MessageRecord struct {
-	Type        string        `json:"type"`
-	At          int64         `json:"at"`
-	ID          string        `json:"id,omitempty"`
-	ParentID    *string       `json:"parentId"`
-	HasParentID bool          `json:"-"`
-	Message     types.Message `json:"message"`
+	Type     string        `json:"type"`
+	At       int64         `json:"at"`
+	ID       string        `json:"id,omitempty"`
+	ParentID *string       `json:"parentId"`
+	Message  types.Message `json:"message"`
 }
 
 // KeptNode is one preserved post-compaction message inside CompactionRecord.
@@ -143,231 +142,138 @@ func EncodeRecord(record any) ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-// ParseHeader validates line 1 of a session JSONL file.
-func ParseHeader(line, expectedID string) (HeaderRecord, error) {
-	obj, ok := decodeJSONObject(line)
-	if !ok {
-		return HeaderRecord{}, NewError(ErrCorrupt, "The session file does not start with a valid header.")
+// decodeRequired decodes the JSON object data into v and reports whether it could and every key was there
+// with a value. A struct alone cannot tell a missing field from a zero one.
+func decodeRequired(data []byte, v any, keys ...string) bool {
+	var present map[string]json.RawMessage
+	if json.Unmarshal(data, &present) != nil {
+		return false
 	}
-	typ, _ := obj["type"].(string)
-	v, okV := jsonStrictInt(obj["v"])
-	if typ != "session" || !okV {
-		return HeaderRecord{}, NewError(ErrCorrupt, "The session file does not start with a valid header.")
-	}
-	if v < 1 {
-		return HeaderRecord{}, NewError(ErrCorrupt, "The session file does not start with a valid header.")
-	}
-	if v > FormatVersion {
-		return HeaderRecord{}, NewError(ErrUnsupported, "This session was saved by a newer version of Albiagent.")
-	}
-	id, okID := obj["id"].(string)
-	createdAt, okCreated := jsonInt64(obj["createdAt"])
-	cwd, okCwd := obj["cwd"].(string)
-	if !okID || id != expectedID || !okCreated || !okCwd {
-		return HeaderRecord{}, NewError(ErrCorrupt, "The session file does not match its name.")
-	}
-	wsMode := types.WorkspaceModeCoding
-	if cwd == "" {
-		wsMode = types.WorkspaceModeNone
-	}
-	if rawMode, ok := obj["workspaceMode"].(string); ok {
-		if parsed, valid := types.ParseWorkspaceMode(rawMode); valid {
-			if (parsed == types.WorkspaceModeNone) == (cwd == "") {
-				wsMode = parsed
-			}
+	for _, key := range keys {
+		if raw, ok := present[key]; !ok || string(raw) == "null" {
+			return false
 		}
 	}
-	var forkedFrom *types.ForkOrigin
-	if rawFork, hasFork := obj["forkedFrom"]; hasFork && rawFork != nil {
-		fo, ok := parseForkOrigin(rawFork)
-		if !ok {
-			return HeaderRecord{}, NewError(ErrCorrupt, "The session header has invalid fork metadata.")
-		}
-		forkedFrom = fo
-	}
-	return HeaderRecord{
-		Type:          "session",
-		V:             v,
-		ID:            id,
-		CreatedAt:     createdAt,
-		Cwd:           cwd,
-		WorkspaceMode: wsMode,
-		ForkedFrom:    forkedFrom,
-	}, nil
+	return json.Unmarshal(data, v) == nil
 }
 
-// ParseRecord parses and validates one non-header record line; returns ok=false for corrupt/truncated lines.
-func ParseRecord(line string) (any, bool) {
-	obj, ok := decodeJSONObject(line)
-	if !ok {
+// storedWorkspaceMode keeps a saved mode that fits cwd, and otherwise derives the mode from cwd.
+func storedWorkspaceMode(mode types.WorkspaceMode, cwd string) types.WorkspaceMode {
+	resolved, err := types.ResolveWorkspaceMode(mode, cwd)
+	if err != nil {
+		resolved, _ = types.ResolveWorkspaceMode("", cwd)
+	}
+	return resolved
+}
+
+// validForkOrigin reports whether a session's fork lineage is absent or complete.
+func validForkOrigin(f *types.ForkOrigin) bool {
+	return f == nil || strings.TrimSpace(f.SessionID) != "" && f.At != 0
+}
+
+// ParseHeader validates line 1 of a session JSONL file.
+func ParseHeader(line, expectedID string) (HeaderRecord, error) {
+	// A newer format may change any other field, so the version is judged before the rest is read.
+	var version struct {
+		Type string `json:"type"`
+		V    *int   `json:"v"`
+	}
+	if json.Unmarshal([]byte(line), &version) != nil || version.Type != "session" || version.V == nil {
+		return HeaderRecord{}, NewError(ErrCorrupt, "The session file does not start with a valid header.")
+	}
+	if *version.V > FormatVersion {
+		return HeaderRecord{}, NewError(ErrUnsupported, "This session was saved by a newer version of Albiagent.")
+	}
+	if *version.V < FormatVersion {
+		return HeaderRecord{}, NewError(ErrUnsupported, "This session was saved by an older version of Albiagent and is no longer supported.")
+	}
+	var h HeaderRecord
+	if !decodeRequired([]byte(line), &h, "id", "createdAt", "cwd") || h.ID != expectedID {
+		return HeaderRecord{}, NewError(ErrCorrupt, "The session file does not match its name.")
+	}
+	if !validForkOrigin(h.ForkedFrom) {
+		return HeaderRecord{}, NewError(ErrCorrupt, "The session header has invalid fork metadata.")
+	}
+	h.WorkspaceMode = storedWorkspaceMode(h.WorkspaceMode, h.Cwd)
+	return h, nil
+}
+
+// wireRecord is the union of the fields of every record type. Decoding into it keeps tool inputs and native
+// payloads as the bytes on disk, so a resumed session replays exactly what the live one sent.
+type wireRecord struct {
+	Type          string        `json:"type"`
+	At            int64         `json:"at"`
+	ID            string        `json:"id"`
+	ParentID      *string       `json:"parentId"`
+	TargetID      *string       `json:"targetId"`
+	Message       types.Message `json:"message"`
+	Summary       string        `json:"summary"`
+	Kept          []KeptNode    `json:"kept"`
+	Cwd           string        `json:"cwd"`
+	WorkspaceMode string        `json:"workspaceMode"`
+	Title         string        `json:"title"`
+}
+
+// sanitizeMessage drops the blocks of m that a fork or a compaction could not write back, and reports whether
+// m belongs in the history: it needs a role. A record whose message it rejects is skipped and counted in
+// LoadedSession.Skipped.
+func sanitizeMessage(m *types.Message) bool {
+	if m.Role != "user" && m.Role != "assistant" {
+		return false
+	}
+	m.Content = slices.DeleteFunc(m.Content, func(p types.ContentPart) bool { return !p.Known() })
+	for i := range m.Content {
+		m.Content[i].Parts = slices.DeleteFunc(m.Content[i].Parts, func(p types.ToolResultPart) bool { return !p.Known() })
+	}
+	return true
+}
+
+// ParseRecord decodes one non-header record line; ok=false for lines that are truncated, mistyped or unusable.
+func ParseRecord(line []byte) (any, bool) {
+	var w wireRecord
+	if err := json.Unmarshal(line, &w); err != nil {
 		return nil, false
 	}
-	at, okAt := jsonInt64(obj["at"])
-	if !okAt {
-		return nil, false
-	}
-	typ, _ := obj["type"].(string)
-	switch typ {
+	switch w.Type {
 	case "message":
-		msgObj, ok := obj["message"].(map[string]any)
-		if !ok {
+		if w.ID == "" || !sanitizeMessage(&w.Message) {
 			return nil, false
 		}
-		msg, ok := validateMessage(msgObj)
-		if !ok {
-			return nil, false
-		}
-		rec := MessageRecord{
-			Type:    "message",
-			At:      at,
-			Message: msg,
-		}
-		if rawID, hasID := obj["id"]; hasID {
-			s, ok := rawID.(string)
-			if !ok {
-				return nil, false
-			}
-			rec.ID = s
-		}
-		if rawParent, hasParent := obj["parentId"]; hasParent {
-			rec.HasParentID = true
-			if rawParent == nil {
-				rec.ParentID = nil
-			} else if s, ok := rawParent.(string); ok {
-				rec.ParentID = &s
-			} else {
-				return nil, false
-			}
-		}
-		return rec, true
+		return MessageRecord{Type: w.Type, At: w.At, ID: w.ID, ParentID: w.ParentID, Message: w.Message}, true
 
 	case "compaction":
-		id, okID := obj["id"].(string)
-		summary, okSum := obj["summary"].(string)
-		msgObj, okMsg := obj["message"].(map[string]any)
-		keptArr, okKept := obj["kept"].([]any)
-		if !okID || !okSum || !okMsg || !okKept {
+		if w.ID == "" || !sanitizeMessage(&w.Message) {
 			return nil, false
 		}
-		var parentID *string
-		if rawParent, hasParent := obj["parentId"]; hasParent && rawParent != nil {
-			s, ok := rawParent.(string)
-			if !ok {
+		for i := range w.Kept {
+			if w.Kept[i].ID == "" || !sanitizeMessage(&w.Kept[i].Message) {
 				return nil, false
 			}
-			parentID = &s
-		} else if !hasParent {
-			return nil, false
 		}
-		msg, ok := validateMessage(msgObj)
-		if !ok {
-			return nil, false
-		}
-		kept := make([]KeptNode, 0, len(keptArr))
-		for _, itemAny := range keptArr {
-			itemObj, ok := itemAny.(map[string]any)
-			if !ok || itemObj == nil {
-				return nil, false
-			}
-			kid, okKID := itemObj["id"].(string)
-			kat, okKAt := jsonInt64(itemObj["at"])
-			kmsgObj, okKMsg := itemObj["message"].(map[string]any)
-			if !okKID || !okKAt || !okKMsg {
-				return nil, false
-			}
-			kmsg, ok := validateMessage(kmsgObj)
-			if !ok {
-				return nil, false
-			}
-			kept = append(kept, KeptNode{ID: kid, At: kat, Message: kmsg})
-		}
-		return CompactionRecord{
-			Type:     "compaction",
-			At:       at,
-			ID:       id,
-			ParentID: parentID,
-			Summary:  summary,
-			Message:  msg,
-			Kept:     kept,
-		}, true
+		return CompactionRecord{Type: w.Type, At: w.At, ID: w.ID, ParentID: w.ParentID, Summary: w.Summary, Message: w.Message, Kept: w.Kept}, true
 
 	case "clear":
-		id, okID := obj["id"].(string)
-		if !okID {
-			return nil, false
-		}
-		rawParent, hasParent := obj["parentId"]
-		if !hasParent {
-			return nil, false
-		}
-		var parentID *string
-		if rawParent != nil {
-			s, ok := rawParent.(string)
-			if !ok {
-				return nil, false
-			}
-			parentID = &s
-		}
-		return ClearRecord{
-			Type:     "clear",
-			At:       at,
-			ID:       id,
-			ParentID: parentID,
-		}, true
+		return ClearRecord{Type: w.Type, At: w.At, ID: w.ID, ParentID: w.ParentID}, true
 
 	case "branch":
-		rawTarget, hasTarget := obj["targetId"]
-		if !hasTarget {
-			return nil, false
-		}
-		var targetID *string
-		if rawTarget != nil {
-			s, ok := rawTarget.(string)
-			if !ok {
-				return nil, false
-			}
-			targetID = &s
-		}
-		return BranchRecord{
-			Type:     "branch",
-			At:       at,
-			TargetID: targetID,
-		}, true
+		return BranchRecord{Type: w.Type, At: w.At, TargetID: w.TargetID}, true
 
 	case "workspace":
-		cwd, okCwd := obj["cwd"].(string)
-		rawMode, okMode := obj["workspaceMode"].(string)
-		if !okCwd || !okMode {
-			return nil, false
-		}
-		mode, valid := types.ParseWorkspaceMode(rawMode)
+		mode, valid := types.ParseWorkspaceMode(w.WorkspaceMode)
 		if !valid {
 			return nil, false
 		}
-		if _, err := types.ResolveWorkspaceMode(mode, cwd); err != nil {
+		if _, err := types.ResolveWorkspaceMode(mode, w.Cwd); err != nil {
 			return nil, false
 		}
-		return WorkspaceRecord{
-			Type:          "workspace",
-			At:            at,
-			Cwd:           cwd,
-			WorkspaceMode: mode,
-		}, true
+		return WorkspaceRecord{Type: w.Type, At: w.At, Cwd: w.Cwd, WorkspaceMode: mode}, true
 
 	case "title":
-		rawTitle, okTitle := obj["title"].(string)
-		if !okTitle {
+		title := NormalizeTitle(w.Title)
+		if title == "" {
 			return nil, false
 		}
-		norm := NormalizeTitle(rawTitle)
-		if norm == "" {
-			return nil, false
-		}
-		return TitleRecord{
-			Type:  "title",
-			At:    at,
-			Title: norm,
-		}, true
+		return TitleRecord{Type: w.Type, At: w.At, Title: title}, true
 
 	default:
 		return nil, false
@@ -376,73 +282,13 @@ func ParseRecord(line string) (any, bool) {
 
 // ParseMeta validates a cached <id>.json metadata file.
 func ParseMeta(data []byte, id string) (SessionMeta, bool) {
-	obj, ok := decodeJSONObject(string(data))
-	if !ok {
+	var m SessionMeta
+	if !decodeRequired(data, &m, "id", "createdAt", "updatedAt", "cwd", "title", "provider", "model", "messageCount") ||
+		m.ID != id || !validForkOrigin(m.ForkedFrom) {
 		return SessionMeta{}, false
 	}
-	gotID, okID := obj["id"].(string)
-	createdAt, okCreated := jsonInt64(obj["createdAt"])
-	updatedAt, okUpdated := jsonInt64(obj["updatedAt"])
-	cwd, okCwd := obj["cwd"].(string)
-	title, okTitle := obj["title"].(string)
-	provider, okProv := obj["provider"].(string)
-	model, okModel := obj["model"].(string)
-	msgCount, okCount := jsonStrictInt(obj["messageCount"])
-	if !okID || gotID != id || !okCreated || !okUpdated || !okCwd || !okTitle || !okProv || !okModel || !okCount {
-		return SessionMeta{}, false
-	}
-	wsMode := types.WorkspaceModeCoding
-	if cwd == "" {
-		wsMode = types.WorkspaceModeNone
-	}
-	if rawMode, ok := obj["workspaceMode"].(string); ok {
-		if parsed, valid := types.ParseWorkspaceMode(rawMode); valid {
-			if (parsed == types.WorkspaceModeNone) == (cwd == "") {
-				wsMode = parsed
-			}
-		}
-	}
-	var forkedFrom *types.ForkOrigin
-	if rawFork, hasFork := obj["forkedFrom"]; hasFork && rawFork != nil {
-		fo, ok := parseForkOrigin(rawFork)
-		if !ok {
-			return SessionMeta{}, false
-		}
-		forkedFrom = fo
-	}
-	return SessionMeta{
-		ID:            id,
-		CreatedAt:     createdAt,
-		UpdatedAt:     updatedAt,
-		Cwd:           cwd,
-		WorkspaceMode: wsMode,
-		ForkedFrom:    forkedFrom,
-		Title:         title,
-		Provider:      provider,
-		Model:         model,
-		MessageCount:  msgCount,
-	}, true
-}
-
-func parseForkOrigin(raw any) (*types.ForkOrigin, bool) {
-	obj, ok := raw.(map[string]any)
-	if !ok || obj == nil {
-		return nil, false
-	}
-	sid, okSID := obj["sessionId"].(string)
-	at, okAt := jsonInt64(obj["at"])
-	if !okSID || strings.TrimSpace(sid) == "" || !okAt {
-		return nil, false
-	}
-	out := &types.ForkOrigin{SessionID: sid, At: at}
-	if rawNode, hasNode := obj["nodeId"]; hasNode && rawNode != nil {
-		nodeID, ok := rawNode.(string)
-		if !ok {
-			return nil, false
-		}
-		out.NodeID = nodeID
-	}
-	return out, true
+	m.WorkspaceMode = storedWorkspaceMode(m.WorkspaceMode, m.Cwd)
+	return m, true
 }
 
 // NormalizeTitle trims and collapses whitespace into a single line bounded to titleMaxRunes.
@@ -493,245 +339,4 @@ func SameDir(a, b string) bool {
 		return abs
 	}
 	return norm(a) == norm(b)
-}
-
-func validateMessage(obj map[string]any) (types.Message, bool) {
-	if obj == nil {
-		return types.Message{}, false
-	}
-	var msg types.Message
-	if rawID, exists := obj["id"]; exists {
-		s, ok := rawID.(string)
-		if !ok {
-			return types.Message{}, false
-		}
-		msg.ID = s
-	}
-	if rawKind, exists := obj["kind"]; exists {
-		k, ok := rawKind.(string)
-		if !ok || (k != "message" && k != "compaction" && k != "notice" && k != "insert") {
-			return types.Message{}, false
-		}
-		msg.Kind = k
-	}
-	role, okRole := obj["role"].(string)
-	if !okRole || (role != "user" && role != "assistant") {
-		return types.Message{}, false
-	}
-	msg.Role = role
-
-	contentArr, okContent := obj["content"].([]any)
-	if !okContent {
-		return types.Message{}, false
-	}
-	parts := make([]types.ContentPart, 0, len(contentArr))
-	for _, pAny := range contentArr {
-		pObj, ok := pAny.(map[string]any)
-		if !ok || pObj == nil {
-			return types.Message{}, false
-		}
-		part, ok := validateContentPart(pObj)
-		if !ok {
-			return types.Message{}, false
-		}
-		parts = append(parts, part)
-	}
-	msg.Content = parts
-
-	if rawNative, exists := obj["native"]; exists {
-		nObj, ok := rawNative.(map[string]any)
-		if !ok || nObj == nil {
-			return types.Message{}, false
-		}
-		prov, okProv := nObj["provider"].(string)
-		mod, okMod := nObj["model"].(string)
-		if !okProv || !okMod {
-			return types.Message{}, false
-		}
-		np := &types.NativePayload{Provider: prov, Model: mod}
-		if apiVal, hasAPI := nObj["api"]; hasAPI {
-			apiStr, ok := apiVal.(string)
-			if !ok {
-				return types.Message{}, false
-			}
-			np.API = apiStr
-		}
-		if payloadVal, hasPayload := nObj["payload"]; hasPayload {
-			rawPayload, err := fsutil.MarshalJSONNoEscape(payloadVal)
-			if err != nil {
-				return types.Message{}, false
-			}
-			np.Payload = rawPayload
-		}
-		msg.Native = np
-	}
-
-	if rawMeta, exists := obj["meta"]; exists {
-		mObj, ok := rawMeta.(map[string]any)
-		if !ok || mObj == nil {
-			return types.Message{}, false
-		}
-		metaBytes, err := fsutil.MarshalJSONNoEscape(mObj)
-		if err != nil {
-			return types.Message{}, false
-		}
-		var meta types.MessageMeta
-		if err := json.Unmarshal(metaBytes, &meta); err != nil {
-			return types.Message{}, false
-		}
-		msg.Meta = &meta
-	}
-
-	return msg, true
-}
-
-func validateContentPart(obj map[string]any) (types.ContentPart, bool) {
-	typ, _ := obj["type"].(string)
-	switch typ {
-	case "text":
-		text, ok := obj["text"].(string)
-		if !ok {
-			return types.ContentPart{}, false
-		}
-		return types.ContentPart{Type: "text", Text: text}, true
-	case "image":
-		mime, okM := obj["mimeType"].(string)
-		data, okD := obj["data"].(string)
-		if !okM || !okD {
-			return types.ContentPart{}, false
-		}
-		return types.ContentPart{Type: "image", MimeType: mime, Data: data}, true
-	case "tool_call":
-		id, okID := obj["id"].(string)
-		name, okName := obj["name"].(string)
-		if !okID || !okName {
-			return types.ContentPart{}, false
-		}
-		var rawInput json.RawMessage
-		if inVal, exists := obj["input"]; exists {
-			b, err := fsutil.MarshalJSONNoEscape(inVal)
-			if err != nil {
-				return types.ContentPart{}, false
-			}
-			rawInput = b
-		}
-		return types.ContentPart{Type: "tool_call", ID: id, Name: name, Input: rawInput}, true
-	case "tool_result":
-		callID, okCall := obj["callId"].(string)
-		content, okContent := obj["content"].(string)
-		if !okCall || !okContent {
-			return types.ContentPart{}, false
-		}
-		part := types.ContentPart{Type: "tool_result", CallID: callID, Content: content}
-		if rawErr, exists := obj["isError"]; exists {
-			b, ok := rawErr.(bool)
-			if !ok {
-				return types.ContentPart{}, false
-			}
-			part.IsError = &b
-		}
-		if rawParts, exists := obj["parts"]; exists {
-			arr, ok := rawParts.([]any)
-			if !ok {
-				return types.ContentPart{}, false
-			}
-			subParts := make([]types.ToolResultPart, 0, len(arr))
-			for _, itemAny := range arr {
-				itemObj, ok := itemAny.(map[string]any)
-				if !ok {
-					return types.ContentPart{}, false
-				}
-				sp, ok := validateToolResultPart(itemObj)
-				if !ok {
-					return types.ContentPart{}, false
-				}
-				subParts = append(subParts, sp)
-			}
-			part.Parts = subParts
-		}
-		return part, true
-	default:
-		return types.ContentPart{}, false
-	}
-}
-
-func validateToolResultPart(obj map[string]any) (types.ToolResultPart, bool) {
-	typ, _ := obj["type"].(string)
-	switch typ {
-	case "text":
-		text, ok := obj["text"].(string)
-		if !ok {
-			return types.ToolResultPart{}, false
-		}
-		return types.ToolResultPart{Type: "text", Text: text}, true
-	case "image":
-		mime, okM := obj["mimeType"].(string)
-		data, okD := obj["data"].(string)
-		if !okM || !okD {
-			return types.ToolResultPart{}, false
-		}
-		return types.ToolResultPart{Type: "image", MimeType: mime, Data: data}, true
-	case "artifact_ref":
-		id, okID := obj["id"].(string)
-		mime, okM := obj["mimeType"].(string)
-		sum, okS := obj["summary"].(string)
-		if !okID || !okM || !okS {
-			return types.ToolResultPart{}, false
-		}
-		out := types.ToolResultPart{Type: "artifact_ref", ID: id, MimeType: mime, Summary: sum}
-		if rawBytes, exists := obj["bytes"]; exists {
-			b, ok := jsonInt64(rawBytes)
-			if !ok {
-				return types.ToolResultPart{}, false
-			}
-			out.Bytes = &b
-		}
-		return out, true
-	default:
-		return types.ToolResultPart{}, false
-	}
-}
-
-func decodeJSONObject(text string) (map[string]any, bool) {
-	dec := json.NewDecoder(bytes.NewBufferString(text))
-	dec.UseNumber()
-	var val any
-	if err := dec.Decode(&val); err != nil {
-		return nil, false
-	}
-	obj, ok := val.(map[string]any)
-	if !ok || obj == nil {
-		return nil, false
-	}
-	return obj, true
-}
-
-func jsonStrictInt(v any) (int, bool) {
-	num, ok := v.(json.Number)
-	if !ok {
-		return 0, false
-	}
-	s := num.String()
-	if strings.ContainsAny(s, ".eE") {
-		return 0, false
-	}
-	i, err := num.Int64()
-	if err != nil {
-		return 0, false
-	}
-	return int(i), true
-}
-
-func jsonInt64(v any) (int64, bool) {
-	num, ok := v.(json.Number)
-	if !ok {
-		return 0, false
-	}
-	if i, err := num.Int64(); err == nil {
-		return i, true
-	}
-	if f, err := num.Float64(); err == nil {
-		return int64(f), true
-	}
-	return 0, false
 }
