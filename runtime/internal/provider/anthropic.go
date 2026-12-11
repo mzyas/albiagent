@@ -248,22 +248,6 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	}, onEvent)
 }
 
-func mapAnthropicStop(reason string) types.StopReason {
-	switch reason {
-	case "end_turn":
-		return types.StopReasonEndTurn
-	case "tool_use":
-		return types.StopReasonToolUse
-	case "max_tokens", "model_context_window_exceeded":
-		// The latter is a reply cut short because the window ran out, which is a truncated output as well.
-		return types.StopReasonMaxTokens
-	case "refusal":
-		return types.StopReasonRefusal
-	default:
-		return types.StopReasonOther
-	}
-}
-
 func anthropicCompatFromVault(c vault.ProviderCompat) AnthropicCompat {
 	return AnthropicCompat{
 		SupportsEagerToolInputStreaming: c.SupportsEagerToolInputStreaming,

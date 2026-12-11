@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
-	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/pkg/llm"
 	llmgemini "github.com/mzyas/albiagent/runtime/pkg/llm/gemini"
 	"google.golang.org/genai"
@@ -170,44 +169,9 @@ func (c *googleCacheIndex) clearHoldOff(shape string) {
 	delete(c.retryAt, shape)
 }
 
-// googleStatusError is an answer other than success from the API.
-type googleStatusError struct {
-	status   int
-	detail   string
-	overflow bool
-}
-
-func newGoogleStatusError(status int, body string) *googleStatusError {
-	detail := body
-	if runes := []rune(detail); len(runes) > 600 {
-		detail = string(runes[:600])
-	}
-	return &googleStatusError{status: status, detail: detail, overflow: isContextOverflow(status, body)}
-}
-
-// Is reports whether the API turned the request down for not fitting the model's context window.
-func (e *googleStatusError) Is(target error) bool {
-	return e.overflow && target == types.ErrContextOverflow
-}
-
-func (e *googleStatusError) Error() string {
-	if e.detail != "" {
-		return fmt.Sprintf("Google API error (%d): %s", e.status, e.detail)
-	}
-	return fmt.Sprintf("Google API error (%d).", e.status)
-}
-
 // googleCacheRejected reports whether err says the cache a request named cannot be used (it expired early, was
 // deleted, or does not fit the model), as opposed to anything else being wrong with the request.
 func googleCacheRejected(err error) bool {
-	if se, ok := errors.AsType[*googleStatusError](err); ok {
-		switch se.status {
-		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
-			lower := strings.ToLower(se.detail)
-			return strings.Contains(lower, "cache") || strings.Contains(lower, "caching")
-		}
-		return false
-	}
 	if llmErr, ok := errors.AsType[*llm.Error](err); ok {
 		switch llmErr.Status {
 		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound:
@@ -231,44 +195,6 @@ type googlePrefixes struct {
 	// keys[i] and sizes[i] describe the system instruction, the tools and contents[:i+1].
 	keys  []string
 	sizes []int
-}
-
-type geminiCacheTurn struct {
-	msgs    []llm.Message
-	content *genai.Content
-}
-
-// groupLLMMessagesForGemini pairs neutral messages into the exact turn list that
-// llmgemini.BuildContents produces so cache prefix boundaries align 1-to-1 with
-// tail messages sent over the wire.
-func groupLLMMessagesForGemini(messages []llm.Message) []geminiCacheTurn {
-	var turns []geminiCacheTurn
-	var pendingUser []llm.Message
-
-	flushUser := func() {
-		if len(pendingUser) == 0 {
-			return
-		}
-		if built := llmgemini.BuildContents(pendingUser); len(built) > 0 {
-			turns = append(turns, geminiCacheTurn{msgs: pendingUser, content: built[0]})
-		}
-		pendingUser = nil
-	}
-
-	for _, m := range messages {
-		if m.Role == llm.RoleAssistant {
-			flushUser()
-			if built := llmgemini.BuildContents([]llm.Message{m}); len(built) > 0 {
-				turns = append(turns, geminiCacheTurn{msgs: []llm.Message{m}, content: built[0]})
-			}
-			continue
-		}
-		if len(llmgemini.BuildContents([]llm.Message{m})) > 0 {
-			pendingUser = append(pendingUser, m)
-		}
-	}
-	flushUser()
-	return turns
 }
 
 func buildGoogleSystemPayload(system string) map[string]any {
@@ -304,7 +230,7 @@ func buildGoogleToolsPayload(tools []llm.ToolDef) []map[string]any {
 
 // newGooglePrefixes describes every prefix of turns that leaves its last turn out. It reports false when the
 // request cannot be hashed, which is as good as not being cacheable.
-func newGooglePrefixes(model string, sysPayload, toolsPayload any, turns []geminiCacheTurn) (googlePrefixes, bool) {
+func newGooglePrefixes(model string, sysPayload, toolsPayload any, turns []llmgemini.ContentTurn) (googlePrefixes, bool) {
 	system, err := fsutil.MarshalJSONNoEscape(sysPayload)
 	if err != nil {
 		return googlePrefixes{}, false
@@ -322,7 +248,7 @@ func newGooglePrefixes(model string, sysPayload, toolsPayload any, turns []gemin
 	out := googlePrefixes{shape: string(chain)}
 	size := (len(system) + len(tools)) / 4
 	for _, t := range turns[:len(turns)-1] {
-		enc, err := fsutil.MarshalJSONNoEscape(t.content)
+		enc, err := fsutil.MarshalJSONNoEscape(t.Content)
 		if err != nil {
 			return googlePrefixes{}, false
 		}
@@ -330,7 +256,7 @@ func newGooglePrefixes(model string, sysPayload, toolsPayload any, turns []gemin
 		h.Write(chain)
 		h.Write(enc)
 		chain = h.Sum(nil)
-		size += estimateGoogleTokens(t.content, enc)
+		size += estimateGoogleTokens(t.Content, enc)
 		out.keys = append(out.keys, string(chain))
 		out.sizes = append(out.sizes, size)
 	}
@@ -366,7 +292,7 @@ func googleCacheWorthGrowing(size, held int) bool {
 // useExplicitCache rewrites a request to name a cache holding the start of it, making or extending the cache
 // first when that is worth it. It returns empty cacheName and the original messages when no cache applies.
 func (p *GoogleProvider) useExplicitCache(ctx context.Context, model string, ov *GoogleModelOverride, system string, tools []llm.ToolDef, messages []llm.Message) (string, []llm.Message, googleCacheUse) {
-	turns := groupLLMMessagesForGemini(messages)
+	turns := llmgemini.BuildTurns(messages)
 	if len(turns) < 2 {
 		return "", messages, googleCacheUse{}
 	}
@@ -403,7 +329,7 @@ func (p *GoogleProvider) useExplicitCache(ctx context.Context, model string, ov 
 	if googleCacheWorthGrowing(size, heldSize) && p.cache.mayTry(pre.shape, size) {
 		prefixContents := make([]*genai.Content, last)
 		for i := range last {
-			prefixContents[i] = turns[i].content
+			prefixContents[i] = turns[i].Content
 		}
 		created, err := p.createGoogleCache(ctx, model, ov, sysPayload, toolsPayload, prefixContents)
 		switch {
@@ -421,7 +347,7 @@ func (p *GoogleProvider) useExplicitCache(ctx context.Context, model string, ov 
 
 	var tail []llm.Message
 	for _, t := range turns[held:] {
-		tail = append(tail, t.msgs...)
+		tail = append(tail, t.Messages...)
 	}
 	return entry.name, tail, googleCacheUse{key: pre.keys[held-1], shape: pre.shape, size: pre.sizes[held-1]}
 }
@@ -493,7 +419,7 @@ func (p *GoogleProvider) googleCacheCall(ctx context.Context, method, endpoint s
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return newGoogleStatusError(resp.StatusCode, readErrorBody(resp.Body))
+		return fmt.Errorf("Google cache API error (%d): %s", resp.StatusCode, readErrorBody(resp.Body))
 	}
 	if out == nil {
 		return nil

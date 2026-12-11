@@ -5,7 +5,6 @@ package gemini
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -48,7 +47,6 @@ type Config struct {
 // Provider implements llm.Provider on top of google.golang.org/genai.
 type Provider struct {
 	name      string
-	headers   map[string]*string
 	client    *genai.Client
 	initError error
 }
@@ -93,7 +91,6 @@ func New(cfg Config) *Provider {
 	client, err := genai.NewClient(context.Background(), cc)
 	return &Provider{
 		name:      name,
-		headers:   maps.Clone(cfg.Headers),
 		client:    client,
 		initError: err,
 	}
@@ -105,7 +102,7 @@ func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Respons
 	if p.initError != nil {
 		return nil, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: p.initError.Error(), Err: p.initError}
 	}
-	model, contents, cfg, err := buildParams(req, p.headers)
+	model, contents, cfg, err := buildParams(req)
 	if err != nil {
 		return nil, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: err.Error(), Err: err}
 	}
@@ -157,7 +154,7 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 			yield(llm.StreamEvent{}, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: p.initError.Error(), Err: p.initError})
 			return
 		}
-		model, contents, cfg, err := buildParams(req, p.headers)
+		model, contents, cfg, err := buildParams(req)
 		if err != nil {
 			yield(llm.StreamEvent{}, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: err.Error(), Err: err})
 			return
@@ -397,14 +394,7 @@ func mapError(providerName string, err error, statusFallback int, retryAfter tim
 		status = statusFallback
 	}
 
-	rawJSON, _ := json.Marshal(map[string]any{
-		"error": map[string]any{
-			"code":    status,
-			"message": apiErr.Message,
-			"status":  apiErr.Status,
-		},
-	})
-	kind := llm.ClassifyHTTPStatus(status, string(rawJSON))
+	kind := llm.ClassifyHTTPStatus(status, apiErr.Message)
 	if kind == llm.ErrUnknown && apiErr.Status == "RESOURCE_EXHAUSTED" {
 		kind = llm.ErrRateLimit
 	}
@@ -484,16 +474,6 @@ func parseGeminiBaseURL(raw string) (rootURL, apiVersion string, query url.Value
 		apiVersion = "v1beta"
 	}
 	return u.String(), apiVersion, query
-}
-
-func httpHeaderFromConfig(headers map[string]*string) http.Header {
-	out := http.Header{}
-	for k, v := range headers {
-		if v != nil {
-			out.Set(k, *v)
-		}
-	}
-	return out
 }
 
 func cloneHTTPClient(base *http.Client, cfg Config, baseQuery url.Values) *http.Client {

@@ -21,12 +21,20 @@ var reservedExtraKeys = map[string]struct{}{
 	"placeholder_thought_signatures": {},
 }
 
-// BuildContents converts neutral IR messages into Gemini Content items.
-func BuildContents(messages []llm.Message) []*genai.Content {
-	return toGeminiContents(messages)
+// ContentTurn pairs a Gemini Content item with the source IR messages that
+// produced it, preserving exact turn boundaries for prefix caching.
+type ContentTurn struct {
+	Messages []llm.Message
+	Content  *genai.Content
 }
 
-func buildParams(req *llm.Request, baseHeaders map[string]*string) (string, []*genai.Content, *genai.GenerateContentConfig, error) {
+// BuildTurns converts neutral IR messages into Gemini Content turns paired
+// with their originating messages.
+func BuildTurns(messages []llm.Message) []ContentTurn {
+	return toGeminiTurns(messages)
+}
+
+func buildParams(req *llm.Request) (string, []*genai.Content, *genai.GenerateContentConfig, error) {
 	if req == nil {
 		return "", nil, nil, fmt.Errorf("gemini: request is nil")
 	}
@@ -94,13 +102,6 @@ func buildParams(req *llm.Request, baseHeaders map[string]*string) (string, []*g
 		}
 	}
 
-	if len(baseHeaders) > 0 {
-		hdr := httpHeaderFromConfig(baseHeaders)
-		if len(hdr) > 0 {
-			httpOpts.Headers = hdr
-		}
-	}
-
 	extraBody := make(map[string]any)
 	for _, k := range adapterutil.SortedExtraKeys(req.Extra) {
 		if _, reserved := reservedExtraKeys[k]; reserved {
@@ -126,8 +127,17 @@ func buildParams(req *llm.Request, baseHeaders map[string]*string) (string, []*g
 }
 
 func toGeminiContents(messages []llm.Message) []*genai.Content {
+	turns := toGeminiTurns(messages)
+	out := make([]*genai.Content, len(turns))
+	for i, t := range turns {
+		out[i] = t.Content
+	}
+	return out
+}
+
+func toGeminiTurns(messages []llm.Message) []ContentTurn {
 	callNames := make(map[string]string)
-	out := make([]*genai.Content, 0, len(messages))
+	out := make([]ContentTurn, 0, len(messages))
 
 	for _, m := range messages {
 		if m.Role == llm.RoleAssistant {
@@ -165,7 +175,10 @@ func toGeminiContents(messages []llm.Message) []*genai.Content {
 				}
 			}
 			if len(parts) > 0 {
-				out = append(out, &genai.Content{Role: "model", Parts: parts})
+				out = append(out, ContentTurn{
+					Messages: []llm.Message{m},
+					Content:  &genai.Content{Role: "model", Parts: parts},
+				})
 			}
 			continue
 		}
@@ -222,10 +235,15 @@ func toGeminiContents(messages []llm.Message) []*genai.Content {
 		if len(parts) == 0 {
 			continue
 		}
-		if len(out) > 0 && out[len(out)-1].Role == "user" {
-			out[len(out)-1].Parts = append(out[len(out)-1].Parts, parts...)
+		if len(out) > 0 && out[len(out)-1].Content.Role == "user" {
+			last := len(out) - 1
+			out[last].Content.Parts = append(out[last].Content.Parts, parts...)
+			out[last].Messages = append(out[last].Messages, m)
 		} else {
-			out = append(out, &genai.Content{Role: "user", Parts: parts})
+			out = append(out, ContentTurn{
+				Messages: []llm.Message{m},
+				Content:  &genai.Content{Role: "user", Parts: parts},
+			})
 		}
 	}
 

@@ -290,3 +290,67 @@ func TestGeminiEmptyTextSignaturePartBlockedGenerateAndSnakeCaseThinkingConfig(t
 		}
 	})
 }
+
+func TestGeminiTransportHeadersContextOverflowAndBuildTurns(t *testing.T) {
+	t.Run("Config.Headers applies custom headers and nil deletions via transport, and 400 overflow maps directly", func(t *testing.T) {
+		var gotCustom, gotUserAgent, gotDeleted string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotCustom = r.Header.Get("X-Custom")
+			gotUserAgent = r.Header.Get("User-Agent")
+			gotDeleted = r.Header.Get("X-Goog-Api-Client")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":400,"message":"The input token count (250000) exceeds the maximum number of tokens allowed (200000).","status":"INVALID_ARGUMENT"}}`)
+		}))
+		defer srv.Close()
+
+		custom := "yes"
+		p := New(Config{
+			APIKey:    "gkey",
+			BaseURL:   srv.URL + "/v1beta",
+			UserAgent: "test-ua/1.0",
+			Headers: map[string]*string{
+				"X-Custom":          &custom,
+				"X-Goog-Api-Client": nil,
+			},
+		})
+		_, err := p.Generate(context.Background(), &llm.Request{
+			Model:    "gemini-2.5-pro",
+			Messages: []llm.Message{{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "hi"}}}},
+		})
+		if gotCustom != "yes" || gotUserAgent != "test-ua/1.0" || gotDeleted != "" {
+			t.Fatalf("unexpected headers: custom=%q ua=%q deleted=%q", gotCustom, gotUserAgent, gotDeleted)
+		}
+		if llmErr, ok := errors.AsType[*llm.Error](err); !ok || llmErr.Kind != llm.ErrContextLength || llmErr.Status != 400 {
+			t.Fatalf("expected ErrContextLength(400), got %v", err)
+		}
+	})
+
+	t.Run("BuildTurns coalesces user/tool turns, skips empty assistant, and resolves ToolName", func(t *testing.T) {
+		turns := BuildTurns([]llm.Message{
+			{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "start"}}},
+			{Role: llm.RoleAssistant, Parts: nil},
+			{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "cont"}}},
+			{Role: llm.RoleAssistant, Parts: []llm.Part{
+				{Kind: llm.PartToolCall, ToolCallID: "call_1", ToolName: "read_file", ToolArgs: json.RawMessage(`{"path":"a"}`)},
+			}},
+			{Role: llm.RoleTool, Parts: []llm.Part{{Kind: llm.PartToolResult, ToolCallID: "call_1", ToolOutput: "ok"}}},
+			{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "follow up"}}},
+		})
+		if len(turns) != 3 {
+			t.Fatalf("expected 3 turns (coalesced user, model call, coalesced tool+user), got %d: %+v", len(turns), turns)
+		}
+		if len(turns[0].Messages) != 2 || turns[0].Content.Role != "user" || len(turns[0].Content.Parts) != 2 {
+			t.Fatalf("empty assistant between users should keep 1 coalesced user turn: %+v", turns[0])
+		}
+		if len(turns[1].Messages) != 1 || turns[1].Content.Role != "model" {
+			t.Fatalf("expected model turn at index 1: %+v", turns[1])
+		}
+		if len(turns[2].Messages) != 2 || turns[2].Content.Role != "user" || len(turns[2].Content.Parts) != 2 {
+			t.Fatalf("expected tool+user coalesced into turn 2: %+v", turns[2])
+		}
+		fnResp := turns[2].Content.Parts[0].FunctionResponse
+		if fnResp == nil || fnResp.Name != "read_file" || fnResp.ID != "call_1" {
+			t.Fatalf("expected ToolName resolved from prior tool_call, got %+v", fnResp)
+		}
+	})
+}
