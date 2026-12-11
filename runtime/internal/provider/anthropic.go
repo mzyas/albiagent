@@ -117,8 +117,6 @@ func NewAnthropicProvider(opts AnthropicOptions) *AnthropicProvider {
 		BaseURL:          baseURL,
 		DefaultMaxTokens: anthropicDefaultMaxTokens,
 		HTTPClient:       bridgeHTTPClient(opts.HTTPClient),
-		Headers:          mergeHeaders(baseHeaders),
-		UserAgent:        UserAgent(),
 	})
 	if opts.Retry != nil {
 		prov = llm.WithRetry(prov, *opts.Retry)

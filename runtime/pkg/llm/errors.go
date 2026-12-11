@@ -67,9 +67,10 @@ var overflowMarkers = []string{
 	"input is too long",
 }
 
-// OverflowMessage reports whether a lowercase error message describes a prompt
-// that exceeds the model's context window.
-func OverflowMessage(lower string) bool {
+// OverflowMessage reports whether an error message describes a prompt that
+// exceeds the model's context window (case-insensitive).
+func OverflowMessage(msg string) bool {
+	lower := strings.ToLower(msg)
 	for _, marker := range overflowMarkers {
 		if strings.Contains(lower, marker) {
 			return true
@@ -105,7 +106,7 @@ func IsContextOverflow(status int, body string) bool {
 			text = msg
 		}
 	}
-	return OverflowMessage(strings.ToLower(text))
+	return OverflowMessage(text)
 }
 
 // ClassifyHTTPStatus maps an HTTP response status code and body into an ErrorKind.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/mzyas/albiagent/runtime/pkg/llm"
 )
@@ -232,5 +233,26 @@ func TestAnthropicStreamEmitsContentBlockStartInitialChunksAndSignature(t *testi
 	}
 	if got := done.Message.Parts[1]; got.Kind != llm.PartText || got.Text != "hello world" {
 		t.Fatalf("unexpected text part: %+v", got)
+	}
+}
+
+func TestAnthropicNonStreamingTimeout(t *testing.T) {
+	ctxLong, cancelLong := context.WithTimeout(context.Background(), 25*time.Minute)
+	defer cancelLong()
+	if got := nonStreamingTimeout(ctxLong, 5*time.Minute); got <= 20*time.Minute {
+		t.Fatalf("caller context deadline should win over default/client timeout, got %v", got)
+	}
+
+	ctxExpired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	if got := nonStreamingTimeout(ctxExpired, 20*time.Minute); got != time.Millisecond {
+		t.Fatalf("expired context timeout = %v, want 1ms", got)
+	}
+
+	if got := nonStreamingTimeout(context.Background(), 20*time.Minute); got != 20*time.Minute {
+		t.Fatalf("clientTimeout = %v, want 20m", got)
+	}
+	if got := nonStreamingTimeout(context.Background(), 0); got != defaultGenerateTimeout {
+		t.Fatalf("fallback timeout = %v, want %v", got, defaultGenerateTimeout)
 	}
 }

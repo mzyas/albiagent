@@ -51,7 +51,7 @@ func newStatusError(label string, status int, body string) error {
 
 // newStreamError is the error for a failure a provider reports in the middle of a stream.
 func newStreamError(message, code string) error {
-	return &statusError{text: message, overflow: code == "context_length_exceeded" || overflowMessage(strings.ToLower(message))}
+	return &statusError{text: message, overflow: code == "context_length_exceeded" || overflowMessage(message)}
 }
 
 // isContextOverflow reports whether an answer with this status and body says the prompt is too large for the
@@ -61,7 +61,7 @@ func isContextOverflow(status int, body string) bool {
 	return llm.IsContextOverflow(status, body)
 }
 
-// overflowMessage matches the ways providers word a prompt that is too large. s is lower case.
+// overflowMessage matches the ways providers word a prompt that is too large.
 func overflowMessage(s string) bool {
 	return llm.OverflowMessage(s)
 }

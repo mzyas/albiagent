@@ -325,6 +325,9 @@ func withBridgeCallOverride(ctx context.Context, overrideURL string, headers map
 	})
 }
 
+// bridgeHTTPClient wraps base so bridgeTransport is the single layer applying
+// per-provider/per-model headers, User-Agent, and per-call endpoint overrides
+// after any inner SDK adapter transport runs.
 func bridgeHTTPClient(base *http.Client) *http.Client {
 	src := httpClientOrDefault(base)
 	cp := *src

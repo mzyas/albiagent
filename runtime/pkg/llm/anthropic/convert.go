@@ -85,6 +85,7 @@ func buildParams(req *llm.Request, defaultMaxTokens int) (sdk.MessageNewParams, 
 
 	var opts []option.RequestOption
 	if req.Temperature != nil {
+		// anthropic-sdk-go/v2 removed Temperature from MessageNewParams; pass via raw JSON.
 		opts = append(opts, option.WithJSONSet("temperature", *req.Temperature))
 	}
 	if beta := adapterutil.ExtraString(req.Extra, "anthropic_beta"); beta != "" {

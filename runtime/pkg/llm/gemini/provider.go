@@ -54,7 +54,9 @@ type Provider struct {
 var _ llm.Provider = (*Provider)(nil)
 
 // New constructs a Google Gemini Provider with internal SDK retries disabled and
-// environment-variable fallbacks neutralized.
+// environment-variable fallbacks neutralized. Any genai.NewClient initialization error
+// is deferred and returned on the first Generate or Stream call so all adapters
+// share a uniform New(Config) *Provider constructor signature.
 func New(cfg Config) *Provider {
 	name := cmp.Or(cfg.Name, "gemini")
 	rawBase := cmp.Or(cfg.BaseURL, defaultBaseURL)

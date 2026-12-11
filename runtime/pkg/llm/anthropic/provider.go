@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	defaultBaseURL   = "https://api.anthropic.com"
-	defaultMaxTokens = 64000
+	defaultBaseURL         = "https://api.anthropic.com"
+	defaultMaxTokens       = 64000
+	defaultGenerateTimeout = 10 * time.Minute
 )
 
 // Config configures an Anthropic Messages Provider.
@@ -41,6 +42,7 @@ type Config struct {
 type Provider struct {
 	name             string
 	defaultMaxTokens int
+	httpTimeout      time.Duration
 	client           sdk.Client
 }
 
@@ -103,14 +105,33 @@ func New(cfg Config) *Provider {
 		}
 	}
 
+	var httpTimeout time.Duration
+	if cfg.HTTPClient != nil {
+		httpTimeout = cfg.HTTPClient.Timeout
+	}
+
 	return &Provider{
 		name:             name,
 		defaultMaxTokens: maxTokens,
+		httpTimeout:      httpTimeout,
 		client:           sdk.NewClient(opts...),
 	}
 }
 
 func (p *Provider) Name() string { return p.name }
+
+func nonStreamingTimeout(ctx context.Context, clientTimeout time.Duration) time.Duration {
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl); rem > 0 {
+			return rem
+		}
+		return time.Millisecond
+	}
+	if clientTimeout > 0 {
+		return clientTimeout
+	}
+	return defaultGenerateTimeout
+}
 
 func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Response, error) {
 	params, reqOpts, err := buildParams(req, p.defaultMaxTokens)
@@ -118,8 +139,9 @@ func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Respons
 		return nil, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: err.Error(), Err: err}
 	}
 	// Supply an explicit request timeout so the SDK's non-streaming safety guard
-	// does not reject large defaultMaxTokens (e.g. 64000).
-	callOpts := append([]option.RequestOption{option.WithRequestTimeout(10 * time.Minute)}, reqOpts...)
+	// accepts large defaultMaxTokens (e.g. 64000) while honoring caller deadlines
+	// and configured HTTPClient.Timeout values.
+	callOpts := append([]option.RequestOption{option.WithRequestTimeout(nonStreamingTimeout(ctx, p.httpTimeout))}, reqOpts...)
 
 	msg, err := p.client.Messages.New(ctx, params, callOpts...)
 	if err != nil {

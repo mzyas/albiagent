@@ -88,8 +88,6 @@ func NewGoogleProvider(opts GoogleOptions) *GoogleProvider {
 		Name:       id,
 		BaseURL:    baseURL,
 		HTTPClient: bridgeHTTPClient(httpClient),
-		Headers:    mergeHeaders(baseHeaders),
-		UserAgent:  UserAgent(),
 	}
 	switch auth {
 	case types.AuthModeNone:

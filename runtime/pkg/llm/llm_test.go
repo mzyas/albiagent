@@ -64,6 +64,12 @@ func TestClassifyHTTPStatusAndStreamError(t *testing.T) {
 	if got := ClassifyStreamError("Rate limit reached", ""); got != ErrRateLimit {
 		t.Fatalf("got %q, want rate_limit", got)
 	}
+	if !OverflowMessage("Prompt Is Too Long") || !OverflowMessage("Input Token Count Exceeds The Maximum") {
+		t.Fatal("OverflowMessage must normalize case internally")
+	}
+	if OverflowMessage("unrelated error") {
+		t.Fatal("OverflowMessage matched unrelated error")
+	}
 }
 
 func TestWithRetryGenerate(t *testing.T) {
