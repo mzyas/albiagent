@@ -60,7 +60,7 @@ bin/albiagent --help       # 全部参数
 - **工具结果里只有图片会作为结构化内容转发**，其余部分模型看到的只有工具结果的文本。
 - **推理内容只在生成时流式显示**，不写进历史，重新打开保存的会话看不到。
 
-这张表只描述内核做了什么，不保证第三方兼容端点（DeepSeek、OpenRouter、Ollama、LiteLLM 等）实现了对应字段。以源码和测试为准：规则在 `runtime/internal/types` 的历史重建和 `runtime/internal/provider/`，表里的每一行都有 `runtime/internal/provider/compat_matrix_test.go` 对着 `runtime/testdata/golden/compat-matrix.json` 守着。改了适配器的行为，要同时改这张表。
+这张表只描述内核做了什么，不保证第三方兼容端点（DeepSeek、OpenRouter、Ollama、LiteLLM 等）实现了对应字段。以源码和测试为准：规则在 `runtime/internal/types` 的历史重建、`runtime/internal/provider/` 和 `runtime/pkg/llm/`。这张表没有自动校验，改了适配器的行为要手动同步它。
 
 ## 开发
 
