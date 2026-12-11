@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mzyas/albiagent/runtime/internal/types"
+	"github.com/mzyas/albiagent/runtime/pkg/llm"
 )
 
 // Gemini streams text in small parts that are merged back into one for native replay. Rebuilding the
@@ -40,9 +42,21 @@ func TestGoogleMergingStreamedTextIsLinear(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := `[{"text":"` + strings.Repeat(piece, parts) + `"},{"text":"why","thought":true}]`
-	if res.Message.Native == nil || string(res.Message.Native.Payload) != want {
-		t.Fatal("the native payload should hold the merged text, then the thought")
+	wantText := strings.Repeat(piece, parts)
+	if len(res.Message.Content) != 1 || res.Message.Content[0].Text != wantText {
+		t.Fatalf("unexpected merged text length: got %+v", res.Message.Content)
+	}
+	if res.Message.Native == nil {
+		t.Fatal("expected Native payload to be populated")
+	}
+	var nativeParts []llm.Part
+	if err := json.Unmarshal(res.Message.Native.Payload, &nativeParts); err != nil {
+		t.Fatalf("unmarshal native payload: %v", err)
+	}
+	if len(nativeParts) != 2 ||
+		nativeParts[0].Kind != llm.PartText || nativeParts[0].Text != wantText ||
+		nativeParts[1].Kind != llm.PartThinking || nativeParts[1].Text != "why" {
+		t.Fatalf("native payload should hold merged text then thought, got %+v", nativeParts)
 	}
 	if allocated, limit := after.TotalAlloc-before.TotalAlloc, uint64(512<<20); allocated > limit {
 		t.Fatalf("streaming %d parts allocated %d MB, want < %d MB", parts, allocated>>20, limit>>20)

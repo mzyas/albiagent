@@ -116,14 +116,14 @@ func TestAnthropicCacheTTLIsOnTheSystemBreakpointOnly(t *testing.T) {
 	req := types.TurnRequest{Model: "claude-x", System: "sys", Messages: []types.Message{userText("hi"), assistantText("hello"), userText("more")}}
 
 	t.Run("default leaves the breakpoints as they were", func(t *testing.T) {
-		raw, _ := json.Marshal(wireOf(t, req, BuildAnthropicParamsOptions{}))
+		raw, _ := json.Marshal(captureAnthropicWire(t, AnthropicCompat{}, req))
 		if strings.Contains(string(raw), `"ttl"`) {
 			t.Fatalf("a ttl appeared without being asked for: %s", raw)
 		}
 	})
 
 	t.Run("one hour on the system prompt", func(t *testing.T) {
-		wire := wireOf(t, req, BuildAnthropicParamsOptions{Compat: AnthropicCompat{CacheTTL: "1h"}})
+		wire := captureAnthropicWire(t, AnthropicCompat{CacheTTL: "1h"}, req)
 		system := wire["system"].([]any)[0].(map[string]any)["cache_control"].(map[string]any)
 		if system["type"] != "ephemeral" || system["ttl"] != "1h" {
 			t.Fatalf("system breakpoint = %v", system)
@@ -138,12 +138,12 @@ func TestAnthropicCacheTTLIsOnTheSystemBreakpointOnly(t *testing.T) {
 		}
 	})
 
-	t.Run("an empty system prompt stays plain", func(t *testing.T) {
+	t.Run("an empty system prompt omits system", func(t *testing.T) {
 		noSystem := req
 		noSystem.System = ""
-		wire := wireOf(t, noSystem, BuildAnthropicParamsOptions{Compat: AnthropicCompat{CacheTTL: "1h"}})
-		if wire["system"] != "" {
-			t.Fatalf("system = %#v", wire["system"])
+		wire := captureAnthropicWire(t, AnthropicCompat{CacheTTL: "1h"}, noSystem)
+		if _, has := wire["system"]; has {
+			t.Fatalf("expected omitted system, got %#v", wire["system"])
 		}
 	})
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/types"
+	"google.golang.org/genai"
 )
 
 type recordedGoogleCall struct {
@@ -683,10 +684,9 @@ func TestGoogleCacheNameValidation(t *testing.T) {
 }
 
 func TestGoogleCacheImageTokenEstimate(t *testing.T) {
-	largeB64 := strings.Repeat("A", 80_000)
-	largeContent := GoogleContent{
+	largeContent := &genai.Content{
 		Role:  "user",
-		Parts: []map[string]any{{"inlineData": map[string]any{"mimeType": "image/png", "data": largeB64}}},
+		Parts: []*genai.Part{{InlineData: &genai.Blob{MIMEType: "image/png", Data: make([]byte, 60_000)}}},
 	}
 	largeEnc, err := fsutil.MarshalJSONNoEscape(largeContent)
 	if err != nil {
@@ -697,9 +697,9 @@ func TestGoogleCacheImageTokenEstimate(t *testing.T) {
 		t.Fatalf("large image estimate = %d, want near %d (not base64 byte count %d)", largeEst, googleImageTokens, len(largeEnc)/4)
 	}
 
-	smallContent := GoogleContent{
+	smallContent := &genai.Content{
 		Role:  "user",
-		Parts: []map[string]any{{"inlineData": map[string]any{"mimeType": "image/png", "data": "AAAA"}}},
+		Parts: []*genai.Part{{InlineData: &genai.Blob{MIMEType: "image/png", Data: []byte{1, 2, 3}}}},
 	}
 	smallEnc, err := fsutil.MarshalJSONNoEscape(smallContent)
 	if err != nil {

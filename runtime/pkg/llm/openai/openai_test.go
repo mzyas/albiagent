@@ -1,0 +1,165 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/mzyas/albiagent/runtime/pkg/llm"
+)
+
+func TestOpenAIGenerateAndEscapeHatch(t *testing.T) {
+	var seenBody map[string]any
+	var seenAuth string
+	var seenUA string
+	var seenCustom string
+	var seenDeleted string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		seenUA = r.UserAgent()
+		seenCustom = r.Header.Get("X-Custom")
+		seenDeleted = r.Header.Get("X-Remove")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &seenBody)
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"id":"cmpl_1",
+			"choices":[{
+				"index":0,
+				"finish_reason":"tool_calls",
+				"message":{
+					"role":"assistant",
+					"content":"checking",
+					"reasoning_content":"need ls",
+					"tool_calls":[{"id":"call_1","type":"function","function":{"name":"ls","arguments":"{\"dir\":\".\"}"}}]
+				}
+			}],
+			"usage":{"prompt_tokens":100,"completion_tokens":15,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":5}}
+		}`)
+	}))
+	defer srv.Close()
+
+	custom := "yes"
+	p := New(Config{
+		APIKey:    "sk-test",
+		BaseURL:   srv.URL + "/v1?api-version=2026-01",
+		UserAgent: "albiagent/test",
+		Headers: map[string]*string{
+			"X-Custom": &custom,
+			"X-Remove": nil,
+		},
+	})
+
+	temp := 0.2
+	resp, err := p.Generate(context.Background(), &llm.Request{
+		Model:       "gpt-5",
+		System:      "be helpful",
+		Temperature: &temp,
+		MaxTokens:   200,
+		Tools: []llm.ToolDef{{
+			Name:        "ls",
+			Description: "list",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"dir":{"type":"string"}}}`),
+		}},
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "hi"}}},
+		},
+		Extra: map[string]any{
+			"system_role":      "developer",
+			"max_tokens_field": "max_tokens",
+			"seed":             42,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenAuth != "Bearer sk-test" || seenUA != "albiagent/test" || seenCustom != "yes" || seenDeleted != "" {
+		t.Fatalf("unexpected headers: auth=%q ua=%q custom=%q del=%q", seenAuth, seenUA, seenCustom, seenDeleted)
+	}
+	if seenBody["seed"] != float64(42) || seenBody["max_tokens"] != float64(200) {
+		t.Fatalf("escape hatch fields missing: %#v", seenBody)
+	}
+	if msgs, ok := seenBody["messages"].([]any); !ok || msgs[0].(map[string]any)["role"] != "developer" {
+		t.Fatalf("expected developer role: %#v", seenBody["messages"])
+	}
+	if resp.StopReason != llm.StopToolUse || resp.Usage.InputTokens != 60 || resp.Usage.CachedTokens == nil || *resp.Usage.CachedTokens != 40 || resp.Usage.ReasoningTokens != 5 {
+		t.Fatalf("unexpected response metadata: %+v", resp)
+	}
+	if len(resp.Message.Parts) != 3 || resp.Message.Parts[0].Kind != llm.PartThinking || resp.Message.Parts[1].Text != "checking" || resp.Message.Parts[2].ToolName != "ls" {
+		t.Fatalf("unexpected parts: %+v", resp.Message.Parts)
+	}
+}
+
+func TestOpenAIStreamMultiToolAggregationAndErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\",\"content\":\"hi\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"b\",\"arguments\":\"{\\\"x\\\":\"}},{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"a\",\"arguments\":\"{}\"}}]}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"2}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":8,\"prompt_cache_hit_tokens\":70}}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	p := New(Config{NoAuth: true, BaseURL: srv.URL + "/v1"})
+	var events []llm.StreamEvent
+	for ev, err := range p.Stream(context.Background(), &llm.Request{
+		Model:    "deepseek-chat",
+		Messages: []llm.Message{{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "go"}}}},
+	}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, ev)
+	}
+	if len(events) != 5 {
+		t.Fatalf("expected 5 events (text, thinking, 2 tool calls, done), got %d: %+v", len(events), events)
+	}
+	if events[2].Type != llm.EventToolCall || events[2].ToolCall.ToolCallID != "c1" {
+		t.Fatalf("expected index 0 tool call first, got %+v", events[2])
+	}
+	if events[3].Type != llm.EventToolCall || events[3].ToolCall.ToolCallID != "c2" || string(events[3].ToolCall.ToolArgs) != `{"x":2}` {
+		t.Fatalf("expected index 1 aggregated tool call, got %+v", events[3])
+	}
+	done := events[4]
+	if done.Type != llm.EventDone || done.Usage.InputTokens != 30 || done.Usage.CachedTokens == nil || *done.Usage.CachedTokens != 70 {
+		t.Fatalf("unexpected done event: %+v", done)
+	}
+}
+
+func TestOpenAINoEnvLeakAndErrorClassification(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "sk-env-leak-secret")
+	t.Setenv("OPENAI_ORG_ID", "org-leak")
+	t.Setenv("OPENAI_PROJECT_ID", "proj-leak")
+
+	var sawAuth, sawOrg, sawProj string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuth = r.Header.Get("Authorization")
+		sawOrg = r.Header.Get("OpenAI-Organization")
+		sawProj = r.Header.Get("OpenAI-Project")
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"message":"rate limited"}}`)
+	}))
+	defer srv.Close()
+
+	p := New(Config{NoAuth: true, BaseURL: srv.URL + "/v1"})
+	_, err := p.Generate(context.Background(), &llm.Request{
+		Model:    "gpt-5",
+		Messages: []llm.Message{{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "hi"}}}},
+	})
+	if sawAuth != "" || sawOrg != "" || sawProj != "" {
+		t.Fatalf("env leaked into request headers: auth=%q org=%q proj=%q", sawAuth, sawOrg, sawProj)
+	}
+	if llmErr, ok := errors.AsType[*llm.Error](err); !ok || llmErr.Kind != llm.ErrRateLimit || llmErr.Status != 429 || llmErr.RetryAfter.Seconds() != 7 {
+		t.Fatalf("unexpected llm.Error: %+v", err)
+	} else if !strings.Contains(llmErr.Error(), "rate_limit") {
+		t.Fatalf("unexpected error string: %s", llmErr.Error())
+	}
+}

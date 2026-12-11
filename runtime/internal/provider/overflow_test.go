@@ -134,7 +134,7 @@ func TestStreamedErrorsReportContextOverflow(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = w.Write([]byte("data: " + c.event + "\n\n"))
+				_, _ = w.Write([]byte(formatAnthropicSSE(c.event)))
 			}))
 			defer srv.Close()
 			_, err := c.build(srv.URL).RunTurn(context.Background(), req, func(types.StreamEvent) {})
