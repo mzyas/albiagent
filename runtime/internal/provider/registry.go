@@ -11,7 +11,6 @@ import (
 
 	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
-	"github.com/mzyas/albiagent/runtime/pkg/llm"
 )
 
 // ProviderFactory constructs a Provider from a resolved vault configuration.
@@ -284,7 +283,6 @@ func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.P
 
 // CreateProviderFromConfig constructs one of the built-in wire adapters.
 func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
-	retryCfg := llm.DefaultRetryConfig()
 	switch cfg.API {
 	case types.WireAPIAnthropicMessages:
 		overrides := make(map[string]AnthropicModelOverride)
@@ -310,7 +308,6 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         anthropicCompatFromVault(cfg.Compat),
 			ModelOverrides: overrides,
-			Retry:          &retryCfg,
 		}
 		if cfg.Auth == types.AuthModeBearer {
 			opts.AuthToken = cfg.APIKey
@@ -373,7 +370,6 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         googleCompatFromVault(cfg.Compat),
 			ModelOverrides: overrides,
-			Retry:          &retryCfg,
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
@@ -404,7 +400,6 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         openAICompatFromVault(cfg.Compat),
 			ModelOverrides: overrides,
-			Retry:          &retryCfg,
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey

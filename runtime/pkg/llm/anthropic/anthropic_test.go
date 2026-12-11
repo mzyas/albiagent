@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -254,5 +255,229 @@ func TestAnthropicNonStreamingTimeout(t *testing.T) {
 	}
 	if got := nonStreamingTimeout(context.Background(), 0); got != defaultGenerateTimeout {
 		t.Fatalf("fallback timeout = %v, want %v", got, defaultGenerateTimeout)
+	}
+}
+
+type sseEvent = struct{ event, data string }
+
+// replayServer answers the first request with first and every later one with a
+// short text reply, keeping the decoded body of the latest request.
+func replayServer(t *testing.T, first []sseEvent, lastBody *map[string]any) *httptest.Server {
+	t.Helper()
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*lastBody = nil
+		_ = json.NewDecoder(r.Body).Decode(lastBody)
+		w.Header().Set("Content-Type", "text/event-stream")
+		calls++
+		if calls == 1 {
+			writeAnthropicSSE(w, first...)
+			return
+		}
+		writeAnthropicSSE(w,
+			sseEvent{"message_start", `{"type":"message_start","message":{"usage":{"input_tokens":1}}}`},
+			sseEvent{"message_stop", `{"type":"message_stop"}`},
+		)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func collect(t *testing.T, p *Provider, msgs ...llm.Message) (llm.Message, []llm.Part) {
+	t.Helper()
+	var done llm.Message
+	var calls []llm.Part
+	for ev, err := range p.Stream(context.Background(), &llm.Request{Model: "claude-x", Messages: msgs}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch ev.Type {
+		case llm.EventToolCall:
+			calls = append(calls, *ev.ToolCall)
+		case llm.EventDone:
+			done = *ev.Message
+		}
+	}
+	return done, calls
+}
+
+func wireContent(t *testing.T, body map[string]any, msg int) []map[string]any {
+	t.Helper()
+	msgs, _ := body["messages"].([]any)
+	if len(msgs) <= msg {
+		t.Fatalf("request has %d messages, want index %d: %#v", len(msgs), msg, body)
+	}
+	var out []map[string]any
+	for _, b := range msgs[msg].(map[string]any)["content"].([]any) {
+		out = append(out, b.(map[string]any))
+	}
+	return out
+}
+
+func wireTypes(blocks []map[string]any) string {
+	var types []string
+	for _, b := range blocks {
+		types = append(types, b["type"].(string))
+	}
+	return strings.Join(types, ",")
+}
+
+var askUser = llm.Message{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "go"}}}
+
+func TestAnthropicReplaysRedactedThinkingUnchanged(t *testing.T) {
+	var body map[string]any
+	srv := replayServer(t, []sseEvent{
+		{"message_start", `{"type":"message_start","message":{"usage":{"input_tokens":1}}}`},
+		{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"OPAQUE=="}}`},
+		{"content_block_stop", `{"type":"content_block_stop","index":0}`},
+		{"content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_1","name":"ls","input":{}}}`},
+		{"content_block_stop", `{"type":"content_block_stop","index":1}`},
+		{"message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`},
+		{"message_stop", `{"type":"message_stop"}`},
+	}, &body)
+	p := New(Config{APIKey: "k", BaseURL: srv.URL})
+
+	reply, calls := collect(t, p, askUser)
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %+v, want 1", calls)
+	}
+	collect(t, p, askUser, reply, llm.Message{Role: llm.RoleTool, Parts: []llm.Part{{Kind: llm.PartToolResult, ToolCallID: "tu_1", ToolOutput: "a.go"}}})
+
+	got := wireContent(t, body, 1)
+	if wireTypes(got) != "redacted_thinking,tool_use" || got[0]["data"] != "OPAQUE==" {
+		t.Fatalf("replayed assistant content = %#v", got)
+	}
+}
+
+// A mid-output fallback leaves the declined model's blocks in front of the
+// fallback block. Its thinking is not sent back and its tool call is not run.
+func TestAnthropicDropsDeclinedAttemptBeforeFallback(t *testing.T) {
+	var body map[string]any
+	srv := replayServer(t, []sseEvent{
+		{"message_start", `{"type":"message_start","message":{"usage":{"input_tokens":1}}}`},
+		{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"declined","signature":"s0"}}`},
+		{"content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"declined"}}`},
+		{"content_block_start", `{"type":"content_block_start","index":2,"content_block":{"type":"text","text":"partial "}}`},
+		{"content_block_start", `{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"tu_declined","name":"ls","input":{}}}`},
+		{"content_block_delta", `{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"p\":"}}`},
+		{"content_block_stop", `{"type":"content_block_stop","index":3}`},
+		{"content_block_start", `{"type":"content_block_start","index":4,"content_block":{"type":"fallback","from":{"model":"a"},"to":{"model":"b"},"trigger":{"type":"refusal","category":null}}}`},
+		{"content_block_stop", `{"type":"content_block_stop","index":4}`},
+		{"content_block_start", `{"type":"content_block_start","index":5,"content_block":{"type":"thinking","thinking":"kept","signature":"s5"}}`},
+		{"content_block_start", `{"type":"content_block_start","index":6,"content_block":{"type":"text","text":"done"}}`},
+		{"message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`},
+		{"message_stop", `{"type":"message_stop"}`},
+	}, &body)
+	p := New(Config{APIKey: "k", BaseURL: srv.URL})
+
+	reply, calls := collect(t, p, askUser)
+	if len(calls) != 0 {
+		t.Fatalf("a declined tool call was emitted: %+v", calls)
+	}
+	collect(t, p, askUser, reply, askUser)
+
+	got := wireContent(t, body, 1)
+	if wireTypes(got) != "text,fallback,thinking,text" {
+		t.Fatalf("replayed block types = %s", wireTypes(got))
+	}
+	if from, _ := got[1]["from"].(map[string]any); from["model"] != "a" || got[2]["thinking"] != "kept" {
+		t.Fatalf("replayed assistant content = %#v", got)
+	}
+}
+
+func TestAnthropicGenerateKeepsOpaqueBlocks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"b","stop_reason":"end_turn","content":[
+			{"type":"tool_use","id":"tu_declined","name":"ls","input":{}},
+			{"type":"fallback","from":{"model":"a"},"to":{"model":"b"}},
+			{"type":"redacted_thinking","data":"OPAQUE=="},
+			{"type":"text","text":"done"}
+		],"usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer srv.Close()
+
+	resp, err := New(Config{APIKey: "k", BaseURL: srv.URL}).Generate(context.Background(), &llm.Request{
+		Model: "a", Messages: []llm.Message{askUser},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := resp.Message.Parts
+	if len(parts) != 3 || parts[0].Kind != llm.PartOpaque || parts[1].Kind != llm.PartOpaque || parts[2].Text != "done" {
+		t.Fatalf("parts = %+v", parts)
+	}
+	if !strings.Contains(string(parts[1].Raw), "OPAQUE==") {
+		t.Fatalf("raw block lost: %s", parts[1].Raw)
+	}
+}
+
+// The API rejects an empty text block, so a tool with no output sends no
+// content. A failed one still has to say something.
+func TestAnthropicEmptyToolResult(t *testing.T) {
+	var body map[string]any
+	srv := replayServer(t, []sseEvent{
+		{"message_start", `{"type":"message_start","message":{"usage":{"input_tokens":1}}}`},
+		{"message_stop", `{"type":"message_stop"}`},
+	}, &body)
+	p := New(Config{APIKey: "k", BaseURL: srv.URL})
+
+	collect(t, p, askUser,
+		llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{
+			{Kind: llm.PartToolCall, ToolCallID: "t1", ToolName: "a", ToolArgs: json.RawMessage(`{}`)},
+			{Kind: llm.PartToolCall, ToolCallID: "t2", ToolName: "a", ToolArgs: json.RawMessage(`{}`)},
+		}},
+		llm.Message{Role: llm.RoleTool, Parts: []llm.Part{
+			{Kind: llm.PartToolResult, ToolCallID: "t1"},
+			{Kind: llm.PartToolResult, ToolCallID: "t2", IsError: true},
+		}},
+	)
+
+	got := wireContent(t, body, 2)
+	if len(got) != 2 || got[1]["is_error"] != true {
+		t.Fatalf("tool results = %#v", got)
+	}
+	if content, ok := got[0]["content"]; ok {
+		t.Errorf("successful empty result carries content %#v, want none", content)
+	}
+	failed, _ := json.Marshal(got[1]["content"])
+	if want := `[{"text":"(no output)","type":"text"}]`; string(failed) != want {
+		t.Errorf("failed empty result content = %s, want %s", failed, want)
+	}
+}
+
+// Replayed tool arguments go out as the model wrote them: re-encoding them would
+// round large integers and reorder keys.
+func TestAnthropicReplaysToolArgsUnchanged(t *testing.T) {
+	var raw string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		raw = string(b)
+		writeAnthropicSSE(w,
+			sseEvent{"message_start", `{"type":"message_start","message":{"usage":{"input_tokens":1}}}`},
+			sseEvent{"message_stop", `{"type":"message_stop"}`},
+		)
+	}))
+	defer srv.Close()
+
+	call := func(id, args string) llm.Part {
+		return llm.Part{Kind: llm.PartToolCall, ToolCallID: id, ToolName: "a", ToolArgs: json.RawMessage(args)}
+	}
+	collect(t, New(Config{APIKey: "k", BaseURL: srv.URL}), askUser,
+		llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{
+			call("t1", `{"z":9007199254740993,"a":1.50}`),
+			call("t2", `null`),
+			call("t3", `{"broken`),
+		}},
+	)
+
+	for _, want := range []string{
+		`"input":{"z":9007199254740993,"a":1.50}`,
+		`"id":"t2","input":{}`,
+		`"id":"t3","input":{}`,
+	} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("request lacks %s\nbody: %s", want, raw)
+		}
 	}
 }

@@ -1148,3 +1148,49 @@ func TestGoogleVertexCacheNameValidation(t *testing.T) {
 		})
 	}
 }
+
+// Gemini 3 wants a thoughtSignature on the first function call of each model
+// turn. History another vendor wrote has none, and the turns that go into an
+// explicit cache need the placeholder as much as the ones sent directly.
+func TestGoogleCachePrefixHasPlaceholderSignatures(t *testing.T) {
+	srv := newGoogleCacheFakeServer(t)
+	on := true
+	p := NewGoogleProvider(GoogleOptions{
+		APIKey:  "k",
+		BaseURL: srv.srv.URL + "/v1beta",
+		Compat:  GoogleCompat{ExplicitCaching: &on},
+	})
+	call := func(id string) types.ContentPart {
+		return types.ContentPart{Type: "tool_call", ID: id, Name: "ls", Input: json.RawMessage(`{"n":9007199254740993}`)}
+	}
+	runGoogleCacheTurn(t, p, types.TurnRequest{
+		Model: "gemini-3.8-flash",
+		Messages: []types.Message{
+			userText(strings.Repeat("x", 20_000)),
+			{Role: "assistant", Content: []types.ContentPart{call("a"), call("b")}},
+			{Role: "user", Content: []types.ContentPart{
+				{Type: "tool_result", CallID: "a", Content: "ok"},
+				{Type: "tool_result", CallID: "b", Content: "ok"},
+			}},
+			assistantText("done"),
+			userText("latest question"),
+		},
+	})
+
+	created := googleCacheCallsOf(srv.takeCalls(), "/cachedContents", http.MethodPost)
+	if len(created) != 1 {
+		t.Fatalf("cache creations = %d, want 1", len(created))
+	}
+	var signed []any
+	for _, c := range created[0].body["contents"].([]any) {
+		for _, raw := range c.(map[string]any)["parts"].([]any) {
+			if part := raw.(map[string]any); part["functionCall"] != nil {
+				signed = append(signed, part["thoughtSignature"])
+			}
+		}
+	}
+	// Only the first of two parallel calls carries one.
+	if len(signed) != 2 || signed[0] != "skip_thought_signature_validator" || signed[1] != nil {
+		t.Fatalf("cached function call signatures = %v", signed)
+	}
+}

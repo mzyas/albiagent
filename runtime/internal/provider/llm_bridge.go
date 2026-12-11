@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
@@ -163,6 +164,13 @@ func mapLLMStopReason(r llm.StopReason) types.StopReason {
 	}
 }
 
+// isIRPayload reports whether a decoded native payload came from this bridge.
+// A payload saved in a vendor's own block format decodes without an error, but
+// with no Kind set.
+func isIRPayload(parts []llm.Part) bool {
+	return len(parts) > 0 && !slices.ContainsFunc(parts, func(p llm.Part) bool { return p.Kind == "" })
+}
+
 func typesMessagesToLLM(messages []types.Message, target HistoryTarget, maxToolID int) []llm.Message {
 	history := NormalizeHistory(messages, target, maxToolID)
 	callNames := make(map[string]string)
@@ -172,7 +180,7 @@ func typesMessagesToLLM(messages []types.Message, target HistoryTarget, maxToolI
 		if m.Role == "assistant" {
 			if ReplaysNatively(m, target) && len(m.Native.Payload) > 0 {
 				var nativeParts []llm.Part
-				if err := json.Unmarshal(m.Native.Payload, &nativeParts); err == nil && len(nativeParts) > 0 {
+				if err := json.Unmarshal(m.Native.Payload, &nativeParts); err == nil && isIRPayload(nativeParts) {
 					for _, np := range nativeParts {
 						if np.Kind == llm.PartToolCall && np.ToolCallID != "" && np.ToolName != "" {
 							callNames[np.ToolCallID] = np.ToolName

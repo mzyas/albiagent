@@ -5,6 +5,7 @@ package anthropic
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"maps"
@@ -148,8 +149,18 @@ func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Respons
 		return nil, mapError(p.name, err)
 	}
 
+	boundary := 0
+	for i, blk := range msg.Content {
+		if blk.Type == "fallback" {
+			boundary = i
+		}
+	}
+
 	parts := make([]llm.Part, 0, len(msg.Content))
-	for _, blk := range msg.Content {
+	for i, blk := range msg.Content {
+		if i < boundary && declinedByFallback(blk.Type) {
+			continue
+		}
 		switch blk.Type {
 		case "text":
 			tb := blk.AsText()
@@ -165,6 +176,8 @@ func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Respons
 				ToolName:   tu.Name,
 				ToolArgs:   adapterutil.ParseToolArgs(string(tu.Input)),
 			})
+		default:
+			parts = append(parts, llm.Part{Kind: llm.PartOpaque, Raw: json.RawMessage(blk.RawJSON())})
 		}
 	}
 
@@ -204,7 +217,10 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 			thinking  strings.Builder
 			signature strings.Builder
 			inputJSON strings.Builder
-			emitted   bool
+			// raw is the block as content_block_start sent it, replayed for
+			// types this adapter does not interpret. redacted_thinking and
+			// fallback arrive whole there, with no deltas.
+			raw string
 		}
 
 		blocks := make(map[int64]*accBlock)
@@ -254,6 +270,7 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 					return
 				}
 				blk.typ = v.ContentBlock.Type
+				blk.raw = v.ContentBlock.RawJSON()
 				blk.id = v.ContentBlock.ID
 				blk.name = v.ContentBlock.Name
 				if v.ContentBlock.Signature != "" {
@@ -299,20 +316,6 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 					blk.inputJSON.WriteString(d.PartialJSON)
 				}
 
-			case sdk.ContentBlockStopEvent:
-				if blk, ok := blocks[v.Index]; ok && blk.typ == "tool_use" && !blk.emitted {
-					blk.emitted = true
-					callPart := llm.Part{
-						Kind:       llm.PartToolCall,
-						ToolCallID: blk.id,
-						ToolName:   blk.name,
-						ToolArgs:   adapterutil.ParseToolArgs(blk.inputJSON.String()),
-					}
-					if !yield(llm.StreamEvent{Type: llm.EventToolCall, ToolCall: &callPart}, nil) {
-						return
-					}
-				}
-
 			case sdk.MessageDeltaEvent:
 				if v.Delta.StopReason != "" {
 					stopReason = string(v.Delta.StopReason)
@@ -354,10 +357,21 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 		}
 
 		slices.Sort(blockOrder)
-		parts := make([]llm.Part, 0, len(blockOrder))
+		boundary := 0
+		for i, idx := range blockOrder {
+			if blocks[idx].typ == "fallback" {
+				boundary = i
+			}
+		}
 
-		for _, idx := range blockOrder {
+		// Tool calls are reported only now: a mid-output fallback closes the
+		// declined model's tool_use block before the fallback block arrives.
+		parts := make([]llm.Part, 0, len(blockOrder))
+		for i, idx := range blockOrder {
 			blk := blocks[idx]
+			if i < boundary && declinedByFallback(blk.typ) {
+				continue
+			}
 			switch blk.typ {
 			case "text":
 				parts = append(parts, llm.Part{Kind: llm.PartText, Text: blk.text.String()})
@@ -375,12 +389,12 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 					ToolArgs:   adapterutil.ParseToolArgs(blk.inputJSON.String()),
 				}
 				parts = append(parts, callPart)
-				if !blk.emitted {
-					blk.emitted = true
-					cp := callPart
-					if !yield(llm.StreamEvent{Type: llm.EventToolCall, ToolCall: &cp}, nil) {
-						return
-					}
+				if !yield(llm.StreamEvent{Type: llm.EventToolCall, ToolCall: &callPart}, nil) {
+					return
+				}
+			default:
+				if blk.raw != "" {
+					parts = append(parts, llm.Part{Kind: llm.PartOpaque, Raw: json.RawMessage(blk.raw)})
 				}
 			}
 		}
@@ -398,6 +412,21 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 			Message:    &finalMsg,
 		}, nil)
 	}
+}
+
+// declinedByFallback reports whether a block that precedes the last "fallback"
+// block must be neither run nor sent back. After a mid-output server-side
+// fallback it belongs to the model that declined; text and the fallback block
+// itself are kept where they are.
+//
+// Server tool blocks have their own pairing rule and are not handled, since this
+// project declares no server tools.
+func declinedByFallback(blockType string) bool {
+	switch blockType {
+	case "thinking", "redacted_thinking", "connector_text", "tool_use":
+		return true
+	}
+	return false
 }
 
 func mapError(providerName string, err error) error {

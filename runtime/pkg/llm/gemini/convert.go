@@ -113,14 +113,16 @@ func buildParams(req *llm.Request) (string, []*genai.Content, *genai.GenerateCon
 		httpOpts.ExtraBody = extraBody
 	}
 
-	if placeholderSigs, _ := adapterutil.ExtraBool(req.Extra, "placeholder_thought_signatures"); placeholderSigs {
-		httpOpts.ExtrasRequestProvider = func(body map[string]any) map[string]any {
-			if body == nil {
-				body = make(map[string]any)
-			}
-			injectPlaceholderThoughtSignatures(body)
-			return body
+	placeholderSigs, _ := adapterutil.ExtraBool(req.Extra, "placeholder_thought_signatures")
+	httpOpts.ExtrasRequestProvider = func(body map[string]any) map[string]any {
+		if body == nil {
+			body = make(map[string]any)
 		}
+		restoreFunctionCallArgs(body, contents)
+		if placeholderSigs {
+			AddPlaceholderThoughtSignatures(body)
+		}
+		return body
 	}
 
 	return model, contents, cfg, nil
@@ -299,7 +301,10 @@ func parseThinkingConfig(extra map[string]any) *genai.ThinkingConfig {
 	return tc
 }
 
-func injectPlaceholderThoughtSignatures(body map[string]any) {
+// AddPlaceholderThoughtSignatures gives the first function call of each model
+// turn in body["contents"] a placeholder signature if it has none. Gemini 3
+// rejects such a turn otherwise.
+func AddPlaceholderThoughtSignatures(body map[string]any) {
 	for _, c := range asObjectSlice(body["contents"]) {
 		if c["role"] != "model" {
 			continue
@@ -312,6 +317,30 @@ func injectPlaceholderThoughtSignatures(body map[string]any) {
 				p["thoughtSignature"] = skipThoughtSignature
 			}
 			break
+		}
+	}
+}
+
+// restoreFunctionCallArgs puts the arguments of contents back into body. The SDK
+// builds body by passing the request through untyped maps, which rounds large
+// integers to float64; contents still holds every number as written.
+func restoreFunctionCallArgs(body map[string]any, contents []*genai.Content) {
+	turns := asObjectSlice(body["contents"])
+	if len(turns) != len(contents) {
+		return
+	}
+	for i, content := range contents {
+		parts := asObjectSlice(turns[i]["parts"])
+		if len(parts) != len(content.Parts) {
+			continue
+		}
+		for j, part := range content.Parts {
+			if part.FunctionCall == nil || len(part.FunctionCall.Args) == 0 {
+				continue
+			}
+			if call, ok := parts[j]["functionCall"].(map[string]any); ok {
+				call["args"] = part.FunctionCall.Args
+			}
 		}
 	}
 }

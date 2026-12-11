@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
 	"github.com/mzyas/albiagent/runtime/pkg/llm"
 	"github.com/mzyas/albiagent/runtime/pkg/llm/internal/adapterutil"
 )
@@ -160,14 +162,19 @@ func toAnthropicMessages(msgs []llm.Message, cacheControl bool) []sdk.MessagePar
 						blocks = append(blocks, sdk.NewTextBlock(p.Text))
 					}
 				case llm.PartToolCall:
-					var inputAny any = map[string]any{}
-					if len(p.ToolArgs) > 0 {
-						var decoded any
-						if err := json.Unmarshal(p.ToolArgs, &decoded); err == nil && decoded != nil {
-							inputAny = decoded
-						}
+					// Raw bytes, not a decoded value: re-encoding would round large
+					// integers and reorder keys.
+					input := p.ToolArgs
+					if !json.Valid(input) || string(bytes.TrimSpace(input)) == "null" {
+						input = json.RawMessage(`{}`)
 					}
-					blocks = append(blocks, sdk.NewToolUseBlock(p.ToolCallID, inputAny, p.ToolName))
+					blocks = append(blocks, sdk.NewToolUseBlock(p.ToolCallID, input, p.ToolName))
+				case llm.PartOpaque:
+					if len(p.Raw) > 0 {
+						var block sdk.ContentBlockParamUnion
+						param.SetJSON(p.Raw, &block)
+						blocks = append(blocks, block)
+					}
 				}
 			}
 			if len(blocks) > 0 {
@@ -207,16 +214,22 @@ func toAnthropicMessages(msgs []llm.Message, cacheControl bool) []sdk.MessagePar
 }
 
 func toToolResultBlock(p llm.Part) sdk.ContentBlockParamUnion {
+	// content is optional, except that a failed tool should not leave it empty.
+	if p.IsError && p.ToolOutput == "" {
+		p.ToolOutput = "(no output)"
+	}
 	var images []llm.Part
 	for _, sub := range p.Parts {
 		if sub.Kind == llm.PartImage && len(sub.Data) > 0 {
 			images = append(images, sub)
 		}
 	}
-	if len(images) == 0 {
+	if len(images) == 0 && p.ToolOutput != "" {
 		return sdk.NewToolResultBlock(p.ToolCallID, p.ToolOutput, p.IsError)
 	}
-	subBlocks := make([]sdk.ToolResultBlockParamContentUnion, 0, 1+len(images))
+	// Left nil for a tool with no output and no image, so that content is
+	// omitted: NewToolResultBlock would send an empty text block.
+	var subBlocks []sdk.ToolResultBlockParamContentUnion
 	if p.ToolOutput != "" {
 		subBlocks = append(subBlocks, sdk.ToolResultBlockParamContentUnion{
 			OfText: &sdk.TextBlockParam{Text: p.ToolOutput},

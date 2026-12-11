@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -379,6 +380,15 @@ func (p *GoogleProvider) createGoogleCache(ctx context.Context, model string, ov
 	if toolsPayload != nil {
 		payload["tools"] = toolsPayload
 	}
+	if geminiNeedsThoughtSignatures(model) {
+		// The cached turns need the same placeholders as turns sent directly.
+		contents, err := genericGoogleContents(prefix)
+		if err != nil {
+			return googleCacheEntry{}, err
+		}
+		payload["contents"] = contents
+		llmgemini.AddPlaceholderThoughtSignatures(payload)
+	}
 	var out struct {
 		Name string `json:"name"`
 	}
@@ -389,6 +399,20 @@ func (p *GoogleProvider) createGoogleCache(ctx context.Context, model string, ov
 		return googleCacheEntry{}, fmt.Errorf("Google API named a cache %q", out.Name)
 	}
 	return googleCacheEntry{name: out.Name, expires: p.cache.now().Add(googleCacheTTL)}, nil
+}
+
+// genericGoogleContents turns contents into untyped maps, keeping numbers as
+// written: function call arguments may hold large integers.
+func genericGoogleContents(contents []*genai.Content) ([]any, error) {
+	raw, err := fsutil.MarshalJSONNoEscape(contents)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out []any
+	err = dec.Decode(&out)
+	return out, err
 }
 
 // renewGoogleCache asks for the cache to live another googleCacheTTL.

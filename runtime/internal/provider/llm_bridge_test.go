@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 	"github.com/mzyas/albiagent/runtime/pkg/llm"
@@ -216,5 +218,112 @@ func TestBridgeAuthModeNoneEnvIsolation(t *testing.T) {
 				t.Fatalf("expected no auth headers under AuthModeNone, got auth=%q x-api-key=%q x-goog-api-key=%q", auth, xAPI, xGoog)
 			}
 		})
+	}
+}
+
+// A redacted_thinking block has to survive the session file, so that a resumed
+// session replays it.
+func TestBridgeOpaqueBlockSurvivesPersistence(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, data := range []string{
+			`{"type":"message_start","message":{"usage":{"input_tokens":1}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"OPAQUE+/=="}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"ok"}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+			`{"type":"message_stop"}`,
+		} {
+			var head struct{ Type string }
+			_ = json.Unmarshal([]byte(data), &head)
+			_, _ = io.WriteString(w, "event: "+head.Type+"\ndata: "+data+"\n\n")
+		}
+	}))
+	defer srv.Close()
+
+	p := NewAnthropicProvider(AnthropicOptions{APIKey: "k", BaseURL: srv.URL})
+	user := types.Message{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "go"}}}
+	turn := func(history ...types.Message) types.TurnResult {
+		t.Helper()
+		res, err := p.RunTurn(context.Background(), types.TurnRequest{Model: "claude-x", Messages: history}, func(types.StreamEvent) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	first := turn(user)
+	stored, err := fsutil.MarshalJSONNoEscape(first.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resumed types.Message
+	if err := json.Unmarshal(stored, &resumed); err != nil {
+		t.Fatal(err)
+	}
+	turn(user, resumed, user)
+
+	if want := `{"type":"redacted_thinking","data":"OPAQUE+/=="}`; !strings.Contains(bodies[1], want) {
+		t.Fatalf("resumed request lost the block %s:\n%s", want, bodies[1])
+	}
+}
+
+// A session saved before pkg/llm holds the vendor's own blocks in
+// native.payload. They decode into parts with no Kind, so the message has to be
+// rebuilt from its neutral content.
+func TestBridgeOldNativePayloadFallsBackToContent(t *testing.T) {
+	for _, tc := range []struct {
+		api     types.WireAPI
+		payload string
+	}{
+		{types.WireAPIAnthropicMessages, `[{"type":"thinking","thinking":"t","signature":"s"},{"type":"tool_use","id":"tu_1","name":"ls","input":{}}]`},
+		{types.WireAPIGoogleGenerativeAI, `[{"text":"hi"},{"functionCall":{"name":"ls","args":{}}}]`},
+	} {
+		target := HistoryTarget{Provider: "p", Model: "m", API: string(tc.api)}
+		out := typesMessagesToLLM([]types.Message{
+			{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "go"}}},
+			{
+				Role:    "assistant",
+				Content: []types.ContentPart{{Type: "tool_call", ID: "tu_1", Name: "ls", Input: json.RawMessage(`{}`)}},
+				Native:  &types.NativePayload{Provider: "p", Model: "m", API: string(tc.api), Payload: json.RawMessage(tc.payload)},
+			},
+			{Role: "user", Content: []types.ContentPart{{Type: "tool_result", CallID: "tu_1", Content: "a.go"}}},
+		}, target, 64)
+
+		if len(out) != 3 || len(out[1].Parts) != 1 || out[1].Parts[0].Kind != llm.PartToolCall || out[1].Parts[0].ToolCallID != "tu_1" {
+			t.Errorf("%s: history = %+v", tc.api, out)
+		}
+	}
+}
+
+// A provider built from the vault reports a rate limit at once: nothing on
+// screen would say that a request is being retried.
+func TestConfiguredProviderDoesNotRetryByItself(t *testing.T) {
+	for _, api := range []types.WireAPI{
+		types.WireAPIOpenAICompletions,
+		types.WireAPIAnthropicMessages,
+		types.WireAPIGoogleGenerativeAI,
+	} {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+
+		p := CreateProviderFromConfig(ResolvedProviderConfig{ID: "p", API: api, APIKey: "k", BaseURL: srv.URL, Model: "m"})
+		_, err := p.RunTurn(context.Background(), types.TurnRequest{
+			Model:    "m",
+			Messages: []types.Message{userText("go")},
+		}, func(types.StreamEvent) {})
+		srv.Close()
+
+		if err == nil || requests.Load() != 1 {
+			t.Errorf("%s: err = %v after %d requests, want an error after 1", api, err, requests.Load())
+		}
 	}
 }

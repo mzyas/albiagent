@@ -41,6 +41,9 @@ const (
 	PartToolCall   PartKind = "tool_call"
 	PartToolResult PartKind = "tool_result"
 	PartImage      PartKind = "image"
+	// PartOpaque is a vendor content block the adapter does not interpret but
+	// must send back unchanged, such as Anthropic redacted_thinking or fallback.
+	PartOpaque PartKind = "opaque"
 )
 
 // Part is a flat polymorphic content block using Kind as its discriminator.
@@ -64,6 +67,10 @@ type Part struct {
 
 	// Optional multimodal sub-parts attached to a PartToolResult (e.g., images).
 	Parts []Part `json:"parts,omitempty"`
+
+	// PartOpaque: the whole block as the vendor sent it. Adapters of other
+	// vendors skip these parts.
+	Raw json.RawMessage `json:"raw,omitempty"`
 }
 
 // ToolDef declares a callable tool using standard JSON Schema.

@@ -354,3 +354,36 @@ func TestGeminiTransportHeadersContextOverflowAndBuildTurns(t *testing.T) {
 		}
 	})
 }
+
+// The SDK passes requests through untyped maps, which would round large integers
+// in replayed tool arguments.
+func TestGeminiReplaysLargeIntegerToolArgs(t *testing.T) {
+	var raw string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		raw = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`)
+	}))
+	defer srv.Close()
+
+	_, err := New(Config{APIKey: "k", BaseURL: srv.URL}).Generate(context.Background(), &llm.Request{
+		Model: "gemini-2.5-pro",
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "go"}}},
+			{Role: llm.RoleAssistant, Parts: []llm.Part{
+				{Kind: llm.PartText, Text: "calling"},
+				{Kind: llm.PartToolCall, ToolCallID: "t1", ToolName: "a", ToolArgs: json.RawMessage(`{"id":9007199254740993,"ratio":1.50}`)},
+				{Kind: llm.PartToolCall, ToolCallID: "t2", ToolName: "a", ToolArgs: json.RawMessage(`{"nested":{"n":[12345678901234567890]}}`)},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"id":9007199254740993`, `"ratio":1.50`, `"n":[12345678901234567890]`} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("request lacks %s\nbody: %s", want, raw)
+		}
+	}
+}
