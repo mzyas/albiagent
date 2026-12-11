@@ -26,6 +26,10 @@ import (
 
 const defaultBaseURL = "https://api.openai.com/v1"
 
+// responseHeaderTimeout matches the bound of the HTTP client sdk.NewClient would
+// supply, so a server that never answers cannot hang a request forever.
+const responseHeaderTimeout = 10 * time.Minute
+
 // Config configures an OpenAI Chat Completions Provider.
 type Config struct {
 	Name       string
@@ -39,30 +43,31 @@ type Config struct {
 
 // Provider implements llm.Provider on top of github.com/openai/openai-go/v3.
 type Provider struct {
-	name   string
-	client sdk.Client
+	name string
+	chat sdk.ChatCompletionService
 }
 
 var _ llm.Provider = (*Provider)(nil)
 
-// New constructs an OpenAI Provider with internal SDK retries disabled and
-// environment-variable credential fallbacks neutralized.
+// New constructs an OpenAI Provider with internal SDK retries disabled. It builds
+// the Chat Completions service directly: sdk.NewClient would also read OPENAI_*
+// environment variables, custom headers among them, and this SDK has no switch
+// to turn that off.
 func New(cfg Config) *Provider {
 	name := cmp.Or(cfg.Name, "openai")
 	baseURL := cmp.Or(cfg.BaseURL, defaultBaseURL)
 
 	cleanBaseURL, baseQuery := adapterutil.SplitBaseURLQuery(baseURL)
 
-	httpClient := cloneHTTPClient(cfg.HTTPClient, cfg)
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = defaultHTTPClient()
+	}
 
 	opts := []option.RequestOption{
 		option.WithBaseURL(cleanBaseURL),
 		option.WithMaxRetries(0),
-		option.WithHeaderDel("OpenAI-Organization"),
-		option.WithHeaderDel("OpenAI-Project"),
-	}
-	if httpClient != nil {
-		opts = append(opts, option.WithHTTPClient(httpClient))
+		option.WithHTTPClient(cloneHTTPClient(httpClient, cfg)),
 	}
 	if cfg.NoAuth || cfg.APIKey == "" {
 		opts = append(opts, option.WithAPIKey(""), option.WithHeaderDel("Authorization"))
@@ -95,9 +100,19 @@ func New(cfg Config) *Provider {
 	}
 
 	return &Provider{
-		name:   name,
-		client: sdk.NewClient(opts...),
+		name: name,
+		chat: sdk.NewChatCompletionService(opts...),
 	}
+}
+
+func defaultHTTPClient() *http.Client {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultClient
+	}
+	transport := base.Clone()
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
+	return &http.Client{Transport: transport}
 }
 
 func (p *Provider) Name() string { return p.name }
@@ -108,7 +123,7 @@ func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Respons
 		return nil, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: err.Error(), Err: err}
 	}
 
-	comp, err := p.client.Chat.Completions.New(ctx, params, reqOpts...)
+	comp, err := p.chat.New(ctx, params, reqOpts...)
 	if err != nil {
 		return nil, mapError(p.name, err)
 	}
@@ -153,7 +168,7 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 			return
 		}
 
-		stream := p.client.Chat.Completions.NewStreaming(ctx, params, reqOpts...)
+		stream := p.chat.NewStreaming(ctx, params, reqOpts...)
 		defer func() { _ = stream.Close() }()
 
 		type accCall struct {
@@ -407,11 +422,7 @@ func cloneHTTPClient(base *http.Client, cfg Config) *http.Client {
 	if (!cfg.NoAuth && cfg.APIKey != "") || adapterutil.HasHeader(cfg.Headers, "authorization") {
 		return base
 	}
-	src := base
-	if src == nil {
-		src = http.DefaultClient
-	}
-	cp := *src
+	cp := *base
 	baseTransport := cp.Transport
 	if baseTransport == nil {
 		baseTransport = http.DefaultTransport

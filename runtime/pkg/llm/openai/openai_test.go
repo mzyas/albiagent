@@ -163,3 +163,47 @@ func TestOpenAINoEnvLeakAndErrorClassification(t *testing.T) {
 		t.Fatalf("unexpected error string: %s", llmErr.Error())
 	}
 }
+
+// sdk.NewClient reads OPENAI_* variables, OPENAI_CUSTOM_HEADERS included, so the
+// adapter must not build its requests through it.
+func TestOpenAIIgnoresEnvCustomHeaders(t *testing.T) {
+	t.Setenv("OPENAI_CUSTOM_HEADERS", "X-From-Env: leaked\nAuthorization: Bearer from-env")
+	t.Setenv("OPENAI_ADMIN_KEY", "env-admin-key")
+
+	var seen []http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Clone())
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"stop here"}}`)
+	}))
+	defer srv.Close()
+
+	req := &llm.Request{
+		Model:    "gpt-5",
+		Messages: []llm.Message{{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "hi"}}}},
+	}
+	for _, tc := range []struct {
+		cfg      Config
+		wantAuth string
+	}{
+		{Config{APIKey: "vault-key", BaseURL: srv.URL + "/v1"}, "Bearer vault-key"},
+		{Config{NoAuth: true, BaseURL: srv.URL + "/v1"}, ""},
+	} {
+		seen = nil
+		p := New(tc.cfg)
+		_, _ = p.Generate(context.Background(), req)
+		for range p.Stream(context.Background(), req) {
+		}
+		if len(seen) != 2 {
+			t.Fatalf("want one Generate and one Stream request, got %d", len(seen))
+		}
+		for _, h := range seen {
+			if got := h.Get("X-From-Env"); got != "" {
+				t.Errorf("OPENAI_CUSTOM_HEADERS reached the request: X-From-Env=%q", got)
+			}
+			if got := h.Get("Authorization"); got != tc.wantAuth {
+				t.Errorf("Authorization = %q, want %q", got, tc.wantAuth)
+			}
+		}
+	}
+}
