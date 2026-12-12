@@ -3,15 +3,20 @@ import {
   addProviderBlock,
   availablePresets,
   buildPresetProviderPayload,
+  fetchModelsBlock,
   formsUsable,
   PROVIDER_ID_PATTERN,
+  probeModelNote,
+  selectableModels,
   thinkingEffortOptions,
   validateProviderKeySave,
 } from "../lib/vault.ts";
 import type { ProviderPreset, SecretsStatus, ThinkingEffort } from "../protocol.ts";
+import { createModelProbe } from "../state/models.ts";
 import { addProvider, createSecretSignal, keysMsg, presets } from "../state/secrets.ts";
 import { Button, Field, Select } from "../ui/index.ts";
 import { CustomProviderForm } from "./CustomProviderForm.tsx";
+import { ModelSelect } from "./ModelSelect.tsx";
 
 /** The picker's last entry: a provider that fits no preset, set up by hand. */
 const CUSTOM = "custom";
@@ -28,7 +33,35 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
   const blocked = () => addProviderBlock(props.status);
   const vaultUsable = () => formsUsable(props.status);
   const keyRowHidden = () => props.preset.auth === "none" || !vaultUsable();
-  const modelList = () => `ap-models-${props.preset.id}`;
+
+  const probe = createModelProbe(() => `${props.preset.id}|${baseURL().trim()}|${key().trim()}`);
+  const fallbackModels = () => [props.preset.defaultModel, ...props.preset.models.map((m) => m.id)];
+  const modelOptions = () => selectableModels(fallbackModels(), probe.current()?.models);
+  const fetchBlock = () =>
+    fetchModelsBlock({
+      auth: props.preset.auth,
+      hasKey: key().trim() !== "",
+      hasBaseURL: baseURL().trim() !== "",
+    });
+  const note = () =>
+    probeModelNote(probe.current(), {
+      canFetch: fetchBlock() === "",
+      hasFallback: fallbackModels().length > 0,
+      selected: model().trim(),
+    });
+
+  async function fetchModels() {
+    if (fetchBlock() !== "") return;
+    const fetched = await probe.run({
+      api: props.preset.api,
+      auth: props.preset.auth,
+      baseURL: baseURL().trim(),
+      ...(key().trim() ? { apiKey: key().trim() } : {}),
+    });
+    if (fetched && fetched.length > 0 && !fetched.some((m) => m.id === model().trim())) {
+      setModel("");
+    }
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -55,7 +88,7 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
   return (
     <form class="stack" onSubmit={submit}>
       <p class="muted">
-        Speaks {props.preset.api}. The models listed are suggestions: any model ID the provider accepts works.
+        Speaks {props.preset.api}. Fetch models after entering your key to pick directly from the provider's live list.
       </p>
       <Field
         id="ap-base"
@@ -66,12 +99,34 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
         hint="Change it for a proxy or another region."
         required
       />
-      <div class="grid2">
-        <Field id="ap-model" label="Default model" value={model()} onInput={setModel} list={modelList()} required />
+      <Field
+        id="ap-key"
+        label="API key (optional — saved encrypted in vault)"
+        type="password"
+        value={key()}
+        onInput={setKey}
+        placeholder="leave blank to set later"
+        hidden={keyRowHidden()}
+      />
+      <div class="model-effort-row" data-single={!vaultUsable() ? "true" : undefined}>
+        <ModelSelect
+          id="ap-model"
+          value={model()}
+          onChange={setModel}
+          models={modelOptions()}
+          manualPlaceholder={props.preset.defaultModel}
+          hint={note().hint}
+          error={note().error}
+          required
+          onFetch={() => void fetchModels()}
+          fetching={probe.current()?.status === "loading"}
+          fetchDisabled={fetchBlock() !== ""}
+          fetchTitle={fetchBlock() || "Queries the provider's /models endpoint using the Base URL and API key above."}
+        />
         <Field id="ap-effort" label="Thinking effort" hidden={!vaultUsable()}>
           <Select id="ap-effort" value={thinkingEffort()} onChange={(e) => setThinkingEffort(e.currentTarget.value)}>
             <option value="" selected={thinkingEffort() === ""}>
-              Select thinking effort…
+              Select effort…
             </option>
             <For each={thinkingEffortOptions(props.preset.api)}>
               {(opt) => (
@@ -91,18 +146,6 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
         pattern={PROVIDER_ID_PATTERN}
         hint="Only needs changing to add the same one twice."
         required
-      />
-      <datalist id={modelList()}>
-        <For each={props.preset.models}>{(m) => <option value={m.id} />}</For>
-      </datalist>
-      <Field
-        id="ap-key"
-        label="API key (optional — saved encrypted in vault)"
-        type="password"
-        value={key()}
-        onInput={setKey}
-        placeholder="leave blank to set later"
-        hidden={keyRowHidden()}
       />
       <div class="actions">
         <Button type="submit" variant="primary" disabled={blocked() !== ""} title={blocked()}>

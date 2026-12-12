@@ -939,6 +939,10 @@ func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, esca
 		replyJSON(w, http.StatusOK, status)
 		return
 
+	case "/providers/models":
+		s.handleProbeProviderModels(w, r, body)
+		return
+
 	case "/providers":
 		if _, fromPreset := body["preset"]; fromPreset {
 			status, err := secrets.AddPresetProvider(r.Context(), body)

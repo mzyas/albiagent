@@ -643,6 +643,18 @@
     grid-template-columns: 1fr 1fr;
     gap: var(--al-space-2);
   }
+  .model-effort-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(132px, 168px);
+    gap: var(--al-space-2);
+    align-items: start;
+  }
+  .model-effort-row[data-single="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .model-effort-row > * {
+    min-width: 0;
+  }
   .keys-msg {
     min-height: 1.5em;
     margin: var(--al-space-2) 0 0;
@@ -1687,7 +1699,8 @@
   }
 
   @media (max-width: 560px) {
-    .grid2 {
+    .grid2,
+    .model-effort-row {
       grid-template-columns: 1fr;
     }
     .chip-model,

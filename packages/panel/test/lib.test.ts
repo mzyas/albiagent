@@ -12,13 +12,16 @@ import {
   buildPresetProviderPayload,
   type CustomProviderInput,
   connectionNote,
+  fetchModelsBlock,
   formatContextUsage,
   formsUsable,
   type LiveModelsState,
   liveModelsStamp,
   modelListNote,
   modelSuggestions,
+  probeModelNote,
   providerBadge,
+  selectableModels,
   testConnectionBlock,
   thinkingEffortOptions,
   validateProviderKeySave,
@@ -432,4 +435,45 @@ test("validateProviderKeySave requires default model and thinking effort when sa
   assert.ok(thinkingEffortOptions("anthropic-messages").some((o) => o.value === "xhigh"));
   assert.ok(!thinkingEffortOptions("google-generative-ai").some((o) => o.value === "xhigh"));
   assert.ok(thinkingEffortOptions("openai-completions").some((o) => o.value === "minimal"));
+});
+
+test("selectableModels prefers fetched live models over static fallback", () => {
+  assert.deepEqual(selectableModels(["gpt-5", "gpt-5-mini", "gpt-5"], undefined), ["gpt-5", "gpt-5-mini"]);
+  assert.deepEqual(selectableModels(["gpt-5"], []), ["gpt-5"]);
+  assert.deepEqual(selectableModels(["gpt-5"], [{ id: "qwen-max" }, { id: "deepseek-v3" }]), [
+    "qwen-max",
+    "deepseek-v3",
+  ]);
+});
+
+test("fetchModelsBlock and probeModelNote reflect form readiness and fetch state", () => {
+  assert.match(fetchModelsBlock({ auth: "api-key", hasKey: true, hasBaseURL: false }), /Base URL/i);
+  assert.match(fetchModelsBlock({ auth: "api-key", hasKey: false, hasBaseURL: true }), /API key/i);
+  assert.equal(fetchModelsBlock({ auth: "none", hasKey: false, hasBaseURL: true }), "");
+  assert.equal(fetchModelsBlock({ auth: "api-key", hasKey: true, hasBaseURL: true }), "");
+
+  assert.match(probeModelNote(undefined, { canFetch: true, hasFallback: false }).hint ?? "", /Fetch models/);
+  assert.match(
+    probeModelNote({ status: "loading", models: [], error: "" }, { canFetch: true, hasFallback: true }).hint ?? "",
+    /Fetching/,
+  );
+  assert.match(
+    probeModelNote({ status: "failed", models: [], error: "HTTP 401" }, { canFetch: true, hasFallback: true }).error ??
+      "",
+    /HTTP 401/,
+  );
+  assert.deepEqual(
+    probeModelNote(
+      { status: "ready", models: [{ id: "m1" }, { id: "m2" }], error: "" },
+      { canFetch: true, hasFallback: false, selected: "m1" },
+    ),
+    { hint: "2 models fetched from the provider." },
+  );
+  assert.match(
+    probeModelNote(
+      { status: "ready", models: [{ id: "m1" }], error: "" },
+      { canFetch: true, hasFallback: true, selected: "stale" },
+    ).error ?? "",
+    /stale is not in the fetched model list/,
+  );
 });

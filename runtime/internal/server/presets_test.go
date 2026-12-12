@@ -106,6 +106,82 @@ func TestProviderModelsHTTPRoute(t *testing.T) {
 	}
 }
 
+func TestProbeProviderModelsHTTPRoute(t *testing.T) {
+	const unsavedKey = "sk-probe-unsaved-0123456789abcdef"
+
+	var upstreamAuth atomic.Value
+	var upstreamFail atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamAuth.Store(r.Header.Get("authorization"))
+		if upstreamFail.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"bad key ` + unsavedKey + `"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"probed-1","context_length":128000},{"id":"probed-2"}]}`))
+	}))
+	defer upstream.Close()
+
+	srv, base, _ := startSecretsPanel(t)
+
+	// Unauthenticated requests are rejected.
+	if code, _, _ := httpJSON(t, base, http.MethodPost, "/providers/models", "", map[string]any{
+		"api": "openai-completions", "baseURL": upstream.URL + "/v1", "apiKey": unsavedKey,
+	}); code != 401 {
+		t.Fatalf("expected 401 without token, got %d", code)
+	}
+
+	// Probing an existing unconfigured builtin provider with unsaved baseURL + apiKey works without saving the key.
+	code, _, body := httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"provider": "openai",
+		"baseURL":  upstream.URL + "/v1",
+		"apiKey":   unsavedKey,
+	})
+	if code != 200 || !strings.Contains(body, `"probed-1"`) || !strings.Contains(body, `"contextWindow":128000`) || strings.Contains(body, unsavedKey) {
+		t.Fatalf("probe existing provider: %d %s", code, body)
+	}
+	if got, _ := upstreamAuth.Load().(string); got != "Bearer "+unsavedKey {
+		t.Fatalf("expected upstream auth Bearer %s, got %q", unsavedKey, got)
+	}
+	// Vault must remain untouched (no key stored).
+	code, _, secretsBody := httpReq(t, base, http.MethodGet, "/secrets", srv.Token, "", nil)
+	if code != 200 || strings.Contains(secretsBody, `"hasKey":true`) {
+		t.Fatalf("probe must not persist keys: %d %s", code, secretsBody)
+	}
+
+	// Probing an unsaved custom provider (auth: none, no key) succeeds.
+	upstreamAuth.Store("")
+	code, _, body = httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"api":     "openai-completions",
+		"auth":    "none",
+		"baseURL": upstream.URL + "/v1",
+	})
+	if code != 200 || !strings.Contains(body, `"probed-2"`) {
+		t.Fatalf("probe auth=none custom provider: %d %s", code, body)
+	}
+
+	// Missing API key for api-key auth fails with 400.
+	code, _, body = httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"api":     "openai-completions",
+		"auth":    "api-key",
+		"baseURL": upstream.URL + "/v1",
+	})
+	if code != 400 || !strings.Contains(body, "API key") {
+		t.Fatalf("expected 400 missing key, got %d %s", code, body)
+	}
+
+	// Upstream errors must redact the unsaved key.
+	upstreamFail.Store(true)
+	code, _, body = httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"api":     "openai-completions",
+		"baseURL": upstream.URL + "/v1",
+		"apiKey":  unsavedKey,
+	})
+	if code != 502 || strings.Contains(body, unsavedKey) || !strings.Contains(body, "401") {
+		t.Fatalf("expected redacted 502, got %d %s", code, body)
+	}
+}
+
 func TestProviderPresetsHTTPRoutes(t *testing.T) {
 	srv, base, cfg := startSecretsPanel(t)
 

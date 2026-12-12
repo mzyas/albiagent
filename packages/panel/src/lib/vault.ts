@@ -1,6 +1,7 @@
 import type {
   LiveModel,
   PresetProviderBody,
+  ProviderAuthMode,
   ProviderPreset,
   ProviderSecretView,
   SecretsStatus,
@@ -114,6 +115,67 @@ export function providerBadge(view: ProviderSecretView): { text: string; ok: boo
   if (view.problem) return { text: "unusable", ok: false };
   if (view.auth === "none") return { text: "no key needed", ok: true };
   return { text: view.hasKey ? "encrypted" : "not configured", ok: view.hasKey };
+}
+
+/**
+ * Model IDs available to choose from in provider forms. When the provider's live model list has been fetched
+ * (non-empty), it replaces the static fallback list so stale built-in defaults do not clutter proxy lists.
+ */
+export function selectableModels(fallback: readonly string[], live?: readonly LiveModel[]): string[] {
+  const source = live && live.length > 0 ? live.map((m) => m.id) : fallback;
+  const ids = new Set<string>();
+  for (const id of source) {
+    const trimmed = id.trim();
+    if (trimmed) ids.add(trimmed);
+  }
+  return [...ids];
+}
+
+/** Why "Fetch models" is disabled for a provider form, or "" when it can probe right now. */
+export function fetchModelsBlock(input: { auth: ProviderAuthMode; hasKey: boolean; hasBaseURL: boolean }): string {
+  if (!input.hasBaseURL) return "Enter a Base URL first";
+  if (input.auth !== "none" && !input.hasKey) return "Enter or save an API key first";
+  return "";
+}
+
+/** Hint or error shown under the Default model picker based on live fetch status. */
+export function probeModelNote(
+  live: LiveModelsState | undefined,
+  opts: { canFetch: boolean; hasFallback: boolean; selected?: string },
+): { hint?: string; error?: string } {
+  if (live?.status === "loading") return { hint: "Fetching models from the provider…" };
+  if (live?.status === "failed") {
+    return {
+      error: opts.hasFallback
+        ? `Could not fetch models (${live.error}). Showing built-in list.`
+        : `Could not fetch models (${live.error}).`,
+    };
+  }
+  if (live?.status === "ready") {
+    if (live.models.length === 0) {
+      return {
+        hint: opts.hasFallback
+          ? "Provider returned an empty model list. Showing built-in list."
+          : "Provider returned an empty model list. Enter a model ID.",
+      };
+    }
+    if (opts.selected && !live.models.some((m) => m.id === opts.selected)) {
+      return { error: `${opts.selected} is not in the fetched model list. Pick a model from the list.` };
+    }
+    return { hint: `${live.models.length} models fetched from the provider.` };
+  }
+  if (opts.canFetch) {
+    return {
+      hint: opts.hasFallback
+        ? "Click Fetch models to load the provider's live model list."
+        : "Click Fetch models to load available models from this endpoint.",
+    };
+  }
+  return {
+    hint: opts.hasFallback
+      ? "Enter an API key and click Fetch models to load the provider's live list."
+      : "Enter Base URL and API key, then click Fetch models.",
+  };
 }
 
 /**
