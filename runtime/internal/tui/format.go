@@ -525,8 +525,31 @@ func FormatCompletionMenu(items []CompletionDisplayItem, selectedIndex, width in
 	return out
 }
 
+// FormatProviderModel formats a provider/model pair or "No model" when unset.
+func FormatProviderModel(provider, model string) string {
+	if provider == "" {
+		return "No model"
+	}
+	if model == "" {
+		return provider
+	}
+	return provider + " · " + model
+}
+
 // FormatVaultAttention returns an actionable warning when the active provider cannot run turns.
 func FormatVaultAttention(status vault.SecretsStatus, currentProvider string) string {
+	if currentProvider == "" {
+		if status.ConfigError != "" {
+			return status.ConfigError
+		}
+		if status.Error != "" {
+			return status.Error
+		}
+		if status.State == vault.StateLocked {
+			return "Vault is locked. Run `albiagent --web` or unlock keys via CLI (`albiagent keys`)."
+		}
+		return "No provider configured. Run `albiagent keys set <provider>` or use `--web`."
+	}
 	current, hasCurrent := status.Providers[currentProvider]
 	needsVault := !hasCurrent || current.Auth != types.AuthModeNone
 	needed := status.Error != "" ||
@@ -587,8 +610,16 @@ func FormatStatusBar(info StatusBarInfo, width int, style Style) []string {
 		stateLabel = style.Blue("● running")
 	}
 
+	modelBadge := style.Gold("No model")
+	if info.Provider != "" {
+		if info.Model != "" {
+			modelBadge = style.Bold(SanitizeInlineText(info.Provider)) + " · " + SanitizeInlineText(info.Model)
+		} else {
+			modelBadge = style.Bold(SanitizeInlineText(info.Provider))
+		}
+	}
 	badges := []string{
-		style.Bold(SanitizeInlineText(info.Provider)) + " · " + SanitizeInlineText(info.Model),
+		modelBadge,
 		SanitizeInlineText(folder),
 		stateLabel,
 	}
@@ -658,7 +689,7 @@ func FormatContextSummary(state *TuiChatState, secretsStatus *vault.SecretsStatu
 	}
 
 	lines := []string{
-		fmt.Sprintf("Provider: %s · %s", state.Provider, state.Model),
+		fmt.Sprintf("Provider: %s", FormatProviderModel(state.Provider, state.Model)),
 		fmt.Sprintf("Workspace: %s", cwdLabel),
 		fmt.Sprintf(
 			"Context: %s (total in %s, out %s, cached %s)",

@@ -782,3 +782,58 @@ func TestConfigureWorkspaceRejectsWhileRunningAndRollsBackConflict(t *testing.T)
 		t.Fatalf("expected full rollback on conflict, got mode=%q cwd=%q hasTool=%v", sess.WorkspaceMode(), sess.Cwd(), sess.toolRegistry.Has("good_tool"))
 	}
 }
+
+func TestUnsetModelSessionLifecycle(t *testing.T) {
+	ctx := context.Background()
+	sp := provider.NewScriptedProvider([]provider.ScriptStep{{Text: "ok"}})
+	reg := makeTestRegistry(sp)
+
+	if _, err := NewSession(SessionOptions{
+		Providers:     reg,
+		Provider:      "",
+		Model:         "some-model",
+		WorkspaceMode: types.WorkspaceModeNone,
+	}); err == nil {
+		t.Fatal("expected error when Model is set without Provider")
+	}
+
+	sess, err := NewSession(SessionOptions{
+		Providers:     reg,
+		Provider:      "",
+		WorkspaceMode: types.WorkspaceModeNone,
+	})
+	if err != nil {
+		t.Fatalf("NewSession without provider failed: %v", err)
+	}
+	if sess.ProviderID() != "" || sess.Model() != "" {
+		t.Fatalf("expected empty provider/model, got %q / %q", sess.ProviderID(), sess.Model())
+	}
+	if err := sess.RefreshProvider(); err != nil {
+		t.Fatalf("RefreshProvider on unset session should succeed, got %v", err)
+	}
+	if _, err := sess.SpawnSubagent(SubagentOptions{SubagentRequest: SubagentRequest{Label: "sub", Prompt: "hi"}}); err == nil || !strings.Contains(err.Error(), "No model configured") {
+		t.Fatalf("expected No model configured error from SpawnSubagent, got %v", err)
+	}
+
+	var errEvents []string
+	off := sess.On(func(ev LoggedEvent) {
+		if ev.Type == EventError {
+			errEvents = append(errEvents, ev.Message)
+		}
+	})
+	defer off()
+
+	if err := sess.Send(ctx, "hello"); err != nil {
+		t.Fatalf("unexpected error from Send: %v", err)
+	}
+	if len(errEvents) == 0 || !strings.Contains(errEvents[0], "No model configured") {
+		t.Fatalf("expected EventError mentioning No model configured, got %v", errEvents)
+	}
+
+	if err := sess.SwitchProvider("scripted"); err != nil {
+		t.Fatalf("SwitchProvider from unset failed: %v", err)
+	}
+	if sess.ProviderID() != "scripted" || sess.Model() == "" {
+		t.Fatalf("expected bound provider/model after switch, got %q / %q", sess.ProviderID(), sess.Model())
+	}
+}

@@ -18,15 +18,16 @@ type ProviderFactory func(cfg ResolvedProviderConfig) types.Provider
 
 // ResolvedProviderConfig holds the explicit endpoint, auth, model, and compat config used to build a Provider.
 type ResolvedProviderConfig struct {
-	ID      string
-	API     types.WireAPI
-	Auth    types.ProviderAuthMode
-	APIKey  string
-	BaseURL string
-	Model   string
-	Headers types.ProviderHeaders
-	Compat  vault.ProviderCompat
-	Models  []vault.ProviderModelConfig
+	ID             string
+	API            types.WireAPI
+	Auth           types.ProviderAuthMode
+	APIKey         string
+	BaseURL        string
+	Model          string
+	ThinkingEffort string
+	Headers        types.ProviderHeaders
+	Compat         vault.ProviderCompat
+	Models         []vault.ProviderModelConfig
 }
 
 // UnconfiguredProvider acts as a stand-in when a provider lacks a valid key or baseURL.
@@ -257,6 +258,7 @@ func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.P
 	model := def.DefaultModel
 	baseURL := def.BaseURL
 	apiKey := ""
+	thinkingEffort := ""
 	if secret != nil {
 		if secret.Model != "" {
 			model = secret.Model
@@ -264,20 +266,24 @@ func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.P
 		if secret.BaseURL != "" {
 			baseURL = secret.BaseURL
 		}
+		if secret.ThinkingEffort != "" {
+			thinkingEffort = secret.ThinkingEffort
+		}
 		if def.Auth != types.AuthModeNone {
 			apiKey = secret.APIKey
 		}
 	}
 	return ResolvedProviderConfig{
-		ID:      def.ID,
-		API:     def.API,
-		Auth:    def.Auth,
-		APIKey:  apiKey,
-		BaseURL: baseURL,
-		Model:   model,
-		Headers: types.CloneHeaders(def.Headers),
-		Compat:  def.Compat,
-		Models:  def.Models,
+		ID:             def.ID,
+		API:            def.API,
+		Auth:           def.Auth,
+		APIKey:         apiKey,
+		BaseURL:        baseURL,
+		Model:          model,
+		ThinkingEffort: thinkingEffort,
+		Headers:        types.CloneHeaders(def.Headers),
+		Compat:         def.Compat,
+		Models:         def.Models,
 	}
 }
 
@@ -309,6 +315,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         anthropicCompatFromVault(cfg.Compat),
 			ModelOverrides: overrides,
 		}
+		applyAnthropicThinkingEffort(&opts, cfg.ThinkingEffort)
 		if cfg.Auth == types.AuthModeBearer {
 			opts.AuthToken = cfg.APIKey
 		} else if cfg.Auth == types.AuthModeAPIKey {
@@ -341,6 +348,9 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         openAIResponsesCompatFromVault(cfg.Compat),
 			ModelOverrides: overrides,
 		}
+		if cfg.ThinkingEffort != "" {
+			opts.Compat.ReasoningEffort = cfg.ThinkingEffort
+		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
 		}
@@ -371,6 +381,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         googleCompatFromVault(cfg.Compat),
 			ModelOverrides: overrides,
 		}
+		applyGoogleThinkingEffort(&opts.Compat, cfg.ThinkingEffort)
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
 		}
@@ -401,9 +412,53 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         openAICompatFromVault(cfg.Compat),
 			ModelOverrides: overrides,
 		}
+		if cfg.ThinkingEffort != "" {
+			opts.Compat.ReasoningEffort = cfg.ThinkingEffort
+		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
 		}
 		return NewOpenAIProvider(opts)
+	}
+}
+
+func applyAnthropicThinkingEffort(opts *AnthropicOptions, effort string) {
+	switch effort {
+	case "":
+		return
+	case "none":
+		opts.Compat.ThinkingMode = "none"
+	case "minimal":
+		opts.Compat.ThinkingMode = "adaptive"
+		opts.Effort = "low"
+	case "low", "medium", "high":
+		opts.Compat.ThinkingMode = "adaptive"
+		opts.Effort = effort
+	case "xhigh":
+		opts.Compat.ThinkingMode = "adaptive"
+		opts.Effort = "max"
+	}
+}
+
+func applyGoogleThinkingEffort(compat *GoogleCompat, effort string) {
+	switch effort {
+	case "":
+		return
+	case "none":
+		off := false
+		zero := 0
+		compat.IncludeThoughts = &off
+		compat.ThinkingBudget = &zero
+		compat.ThinkingLevel = ""
+	case "minimal", "low", "medium", "high":
+		on := true
+		compat.IncludeThoughts = &on
+		compat.ThinkingBudget = nil
+		compat.ThinkingLevel = effort
+	case "xhigh":
+		on := true
+		compat.IncludeThoughts = &on
+		compat.ThinkingBudget = nil
+		compat.ThinkingLevel = "high"
 	}
 }

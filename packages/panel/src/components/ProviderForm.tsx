@@ -1,14 +1,23 @@
-import { For, Show } from "solid-js";
+import { createEffect, For, Show } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
-import { connectionNote, liveModelsStamp, modelSuggestions, providerBadge, testConnectionBlock } from "../lib/vault.ts";
-import type { ProviderPatchBody, ProviderSecretView, SecretsStatus } from "../protocol.ts";
+import {
+  fetchModelsBlock,
+  liveModelsStamp,
+  probeModelNote,
+  providerBadge,
+  selectableModels,
+  thinkingEffortOptions,
+  validateProviderKeySave,
+} from "../lib/vault.ts";
+import type { ProviderPatchBody, ProviderSecretView, SecretsStatus, ThinkingEffort } from "../protocol.ts";
 import { clearDraft, getDraft, setDraft } from "../state/drafts.ts";
-import { liveModelsAsked, loadLiveModels } from "../state/models.ts";
+import { createModelProbe, liveModelsAsked, loadLiveModels, seedLiveModels } from "../state/models.ts";
 import { createSecretSignal, keysMsg, setSecrets } from "../state/secrets.ts";
-import { Badge, Button, Field } from "../ui/index.ts";
+import { Badge, Button, Field, Select } from "../ui/index.ts";
+import { ModelSelect } from "./ModelSelect.tsx";
 
-type Editable = "baseURL" | "model";
+type Editable = "baseURL" | "model" | "thinkingEffort";
 
 export function ProviderForm(props: {
   id: string;
@@ -36,25 +45,70 @@ export function ProviderForm(props: {
       : props.needsUnlock
         ? "Unlock the vault before deleting, so the stored key is deleted too"
         : "";
-  // What the provider itself listed for the saved key and address, when it was asked ("Test connection", or the
-  // model switcher and Context tab).
-  const stamp = () => liveModelsStamp(props.view);
-  const live = () => liveModelsAsked(props.id, stamp());
-  const modelIds = () => modelSuggestions(props.view, live()?.models);
-  const note = () => connectionNote(props.view, live());
-  const testing = () => live()?.status === "loading";
-  const testBlock = () =>
-    testConnectionBlock(props.view, { key: key().trim() !== "", baseURL: getDraft(props.id)?.baseURL !== undefined });
+
+  const savedStamp = () => liveModelsStamp(props.view);
+  const hasUnsavedConn = () => key().trim() !== "" || getDraft(props.id)?.baseURL !== undefined;
+  const effectiveBaseURL = () => shown("baseURL").trim() || props.view.defaultBaseURL;
+  const probe = createModelProbe(() => `${props.id}|${key().trim()}|${effectiveBaseURL()}`);
+
+  // When already configured (and no unsaved key/URL overrides are being typed), fetch the live model list
+  // automatically so the Default model dropdown shows what the provider actually serves.
+  createEffect(() => {
+    if (props.usable && props.view.configured && !hasUnsavedConn()) {
+      loadLiveModels(props.id, savedStamp());
+    }
+  });
+
+  const live = () => (hasUnsavedConn() ? probe.current() : liveModelsAsked(props.id, savedStamp()));
+  const fallbackModels = () => {
+    const ids: string[] = [];
+    if (props.view.model) ids.push(props.view.model);
+    if (props.view.defaultModel) ids.push(props.view.defaultModel);
+    for (const m of props.view.models ?? []) ids.push(m.id);
+    return ids;
+  };
+  const modelOptions = () => selectableModels(fallbackModels(), live()?.models);
+  const fetchBlock = () =>
+    fetchModelsBlock({
+      auth: props.view.auth,
+      hasKey: key().trim() !== "" || props.view.hasKey,
+      hasBaseURL: effectiveBaseURL() !== "",
+    });
+  const note = () =>
+    probeModelNote(live(), {
+      canFetch: fetchBlock() === "",
+      hasFallback: fallbackModels().length > 0,
+      selected: shown("model").trim() || (props.view.hasKey ? props.view.defaultModel : ""),
+    });
+  const fetching = () => live()?.status === "loading";
+
+  function fetchModels() {
+    if (fetchBlock() !== "") return;
+    if (!hasUnsavedConn() && props.view.configured) {
+      loadLiveModels(props.id, savedStamp(), true);
+      return;
+    }
+    const baseDraft = getDraft(props.id)?.baseURL;
+    void probe.run({
+      provider: props.id,
+      ...(key().trim() ? { apiKey: key().trim() } : {}),
+      ...(baseDraft !== undefined ? { baseURL: baseDraft.trim() } : {}),
+    });
+  }
 
   async function save(patch: Omit<ProviderPatchBody, "provider">) {
     keysMsg("Saving…");
+    const probed = probe.current();
     try {
       const next = await api<SecretsStatus>("/secrets/provider", { provider: props.id, ...patch });
       setSecrets(next);
       setKey("");
+      if (probed?.status === "ready" && probed.models.length > 0) {
+        seedLiveModels(props.id, liveModelsStamp(next.providers[props.id]), probed.models);
+      }
       // Only a field that was sent and is unchanged since becomes clean: "Clear key", saving another
       // field, or edits typed while the save was in flight keep their unsaved edits.
-      for (const field of ["baseURL", "model"] as const) {
+      for (const field of ["baseURL", "model", "thinkingEffort"] as const) {
         const sent = patch[field];
         if (sent !== undefined && getDraft(props.id)?.[field]?.trim() === sent) setDraft(props.id, field, undefined);
       }
@@ -77,13 +131,31 @@ export function ProviderForm(props: {
 
   function submit(e: SubmitEvent) {
     e.preventDefault();
+    const apiKey = key().trim();
+    const effectiveModel = shown("model").trim();
+    const effectiveEffort = shown("thinkingEffort").trim();
+    const validationErr = validateProviderKeySave({
+      apiKey,
+      model: effectiveModel,
+      thinkingEffort: effectiveEffort,
+    });
+    if (validationErr) {
+      keysMsg(validationErr, true);
+      return;
+    }
     // Only send what the user changed, so saving a key or a model never rewrites an untouched
-    // (and possibly masked) base URL.
+    // (and possibly masked) base URL. When saving an API key, also persist the chosen default
+    // model and thinking effort for this provider.
     const patch: Omit<ProviderPatchBody, "provider"> = {};
     const d = getDraft(props.id);
     if (d?.baseURL !== undefined) patch.baseURL = d.baseURL.trim();
     if (d?.model !== undefined) patch.model = d.model.trim();
-    if (key().trim()) patch.apiKey = key().trim();
+    if (d?.thinkingEffort !== undefined) patch.thinkingEffort = d.thinkingEffort.trim() as ThinkingEffort | "";
+    if (apiKey) {
+      patch.apiKey = apiKey;
+      patch.model = effectiveModel;
+      patch.thinkingEffort = effectiveEffort as ThinkingEffort;
+    }
     if (Object.keys(patch).length === 0) {
       keysMsg("Nothing to save.");
       return;
@@ -136,32 +208,47 @@ export function ProviderForm(props: {
             onInput={(v) => edit("baseURL", v)}
             placeholder={props.view.defaultBaseURL}
           />
-          <Field
-            id={`prov-${props.id}-model`}
-            label="Model override (optional)"
-            value={shown("model")}
-            onInput={(v) => edit("model", v)}
-            placeholder={props.view.defaultModel}
-            list={`prov-${props.id}-models`}
-            hint={note().hint}
-            error={note().error}
-          />
-          <datalist id={`prov-${props.id}-models`}>
-            <For each={modelIds()}>{(m) => <option value={m} />}</For>
-          </datalist>
+          <div class="model-effort-row">
+            <ModelSelect
+              id={`prov-${props.id}-model`}
+              value={shown("model")}
+              onChange={(v) => edit("model", v)}
+              models={modelOptions()}
+              placeholder={
+                props.view.hasKey && !key().trim() && props.view.defaultModel
+                  ? `Default (${props.view.defaultModel})`
+                  : "Select model…"
+              }
+              manualPlaceholder={props.view.defaultModel}
+              hint={note().hint}
+              error={note().error}
+              onFetch={fetchModels}
+              fetching={fetching()}
+              fetchDisabled={fetchBlock() !== ""}
+              fetchTitle={fetchBlock() || "Queries the provider's /models endpoint using the current key and Base URL."}
+            />
+            <Field id={`prov-${props.id}-effort`} label="Thinking effort">
+              <Select
+                id={`prov-${props.id}-effort`}
+                value={shown("thinkingEffort")}
+                onChange={(e) => edit("thinkingEffort", e.currentTarget.value)}
+              >
+                <option value="" selected={shown("thinkingEffort") === ""}>
+                  Select effort…
+                </option>
+                <For each={thinkingEffortOptions(props.view.api)}>
+                  {(opt) => (
+                    <option value={opt.value} selected={opt.value === shown("thinkingEffort")}>
+                      {opt.label}
+                    </option>
+                  )}
+                </For>
+              </Select>
+            </Field>
+          </div>
           <div class="actions">
             <Button type="submit" variant="primary">
               Save
-            </Button>
-            <Button
-              disabled={testBlock() !== "" || testing()}
-              title={
-                testBlock() ||
-                "Asks the provider for its model list with the saved key. A provider without a list endpoint fails this even if chat works."
-              }
-              onClick={() => loadLiveModels(props.id, stamp(), true)}
-            >
-              {testing() ? "Testing…" : "Test connection"}
             </Button>
             <Show when={!noAuth() && props.view.hasKey}>
               <Button onClick={() => void save({ clearApiKey: true })}>Clear key</Button>

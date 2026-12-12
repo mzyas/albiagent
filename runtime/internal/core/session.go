@@ -138,6 +138,15 @@ type Session struct {
 	workspaceMode types.WorkspaceMode
 }
 
+// unsetProvider is used when a session starts with no configured provider/model.
+type unsetProvider struct{}
+
+func (unsetProvider) ID() string           { return "" }
+func (unsetProvider) DefaultModel() string { return "" }
+func (unsetProvider) RunTurn(context.Context, types.TurnRequest, func(types.StreamEvent)) (types.TurnResult, error) {
+	return types.TurnResult{}, errors.New("No model configured. Configure a provider in Settings or with `albiagent keys set <provider>`.")
+}
+
 // NewSession constructs and initializes a Session, optionally restoring history/tree without emitting HistoryEvents.
 func NewSession(opts SessionOptions) (*Session, error) {
 	if opts.Policy != nil && opts.AutoApprove != nil {
@@ -154,14 +163,25 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	if wsMode == types.WorkspaceModeNone {
 		cwd = ""
 	}
-	prov, err := opts.Providers.Get(opts.Provider)
-	if err != nil {
-		return nil, err
-	}
-	model := opts.Model
-	modelPinned := opts.Model != ""
-	if model == "" {
-		model = prov.DefaultModel()
+	var prov types.Provider
+	var model string
+	var modelPinned bool
+	if opts.Provider == "" {
+		if opts.Model != "" {
+			return nil, errors.New("Model cannot be set without a provider.")
+		}
+		prov = unsetProvider{}
+	} else {
+		var getErr error
+		prov, getErr = opts.Providers.Get(opts.Provider)
+		if getErr != nil {
+			return nil, getErr
+		}
+		model = opts.Model
+		modelPinned = opts.Model != ""
+		if model == "" {
+			model = prov.DefaultModel()
+		}
 	}
 
 	toolReg, err := NewToolRegistry(opts.Tools, opts.Packs)
@@ -833,6 +853,9 @@ func (s *Session) RefreshProvider() error {
 		if err != nil {
 			return err
 		}
+		if provID == "" {
+			return nil
+		}
 
 		prov, err := s.registry.Get(provID)
 		if err != nil {
@@ -967,6 +990,9 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 	providerID := opts.Provider
 	if providerID == "" {
 		providerID = curProviderID
+	}
+	if providerID == "" {
+		return types.BackgroundTaskState{}, errors.New("No model configured.")
 	}
 	resolvedProv, err := registry.Get(providerID)
 	if err != nil {

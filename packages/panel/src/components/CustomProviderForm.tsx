@@ -1,14 +1,21 @@
-import { createSignal, Match, Switch } from "solid-js";
+import { createSignal, For, Match, Switch } from "solid-js";
 import {
   addProviderBlock,
   buildCustomProviderPayload,
   type CustomProviderInput,
+  fetchModelsBlock,
   formsUsable,
   PROVIDER_ID_PATTERN,
+  probeModelNote,
+  selectableModels,
+  thinkingEffortOptions,
+  validateProviderKeySave,
 } from "../lib/vault.ts";
-import type { SecretsStatus } from "../protocol.ts";
-import { addProvider, createSecretSignal } from "../state/secrets.ts";
+import type { SecretsStatus, ThinkingEffort } from "../protocol.ts";
+import { createModelProbe } from "../state/models.ts";
+import { addProvider, createSecretSignal, keysMsg } from "../state/secrets.ts";
 import { Button, Checkbox, Field, Select } from "../ui/index.ts";
+import { ModelSelect } from "./ModelSelect.tsx";
 
 /**
  * The form for a provider that fits no preset: the wire API, endpoint and compat toggles by hand. It lives in
@@ -39,15 +46,69 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
   const [googleThoughts, setGoogleThoughts] = createSignal(true);
   const [googleThinkingLevel, setGoogleThinkingLevel] = createSignal("");
   const [googleExplicitCaching, setGoogleExplicitCaching] = createSignal(false);
+  const [thinkingEffort, setThinkingEffort] = createSignal("");
   const [key, setKey] = createSecretSignal();
 
   const blocked = () => addProviderBlock(props.status);
+  const vaultUsable = () => formsUsable(props.status);
   // The server refuses new providers while the vault is locked or can't be opened: a key stored under
   // the same ID before could not be cleared.
-  const keyRowHidden = () => auth() === "none" || !formsUsable(props.status);
+  const keyRowHidden = () => auth() === "none" || !vaultUsable();
+
+  const effectiveKey = () => (auth() === "none" ? "" : key().trim());
+  const probe = createModelProbe(() => `${wire()}|${auth()}|${baseURL().trim()}|${effectiveKey()}`);
+  const modelOptions = () => selectableModels([], probe.current()?.models);
+  const fetchBlock = () =>
+    fetchModelsBlock({
+      auth: auth(),
+      hasKey: effectiveKey() !== "",
+      hasBaseURL: baseURL().trim() !== "",
+    });
+  const modelNote = () =>
+    probeModelNote(probe.current(), {
+      canFetch: fetchBlock() === "",
+      hasFallback: false,
+      selected: defaultModel().trim(),
+    });
+
+  async function fetchModels() {
+    if (fetchBlock() !== "") return;
+    const fetched = await probe.run({
+      api: wire(),
+      auth: auth(),
+      baseURL: baseURL().trim(),
+      ...(effectiveKey() ? { apiKey: effectiveKey() } : {}),
+    });
+    if (
+      fetched &&
+      fetched.length > 0 &&
+      defaultModel().trim() &&
+      !fetched.some((m) => m.id === defaultModel().trim())
+    ) {
+      setDefaultModel("");
+    }
+  }
+
+  function onWireChange(nextWire: CustomProviderInput["api"]) {
+    setWire(nextWire);
+    if (thinkingEffort() && !thinkingEffortOptions(nextWire).some((o) => o.value === thinkingEffort())) {
+      setThinkingEffort("");
+    }
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
+    const apiKey = effectiveKey();
+    const effectiveEffort = vaultUsable() ? thinkingEffort().trim() : "";
+    const validationErr = validateProviderKeySave({
+      apiKey,
+      model: defaultModel(),
+      thinkingEffort: effectiveEffort,
+    });
+    if (validationErr) {
+      keysMsg(validationErr, true);
+      return;
+    }
     const payload = buildCustomProviderPayload({
       id: id(),
       name: name(),
@@ -84,7 +145,10 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
     });
     // A key typed before switching the authentication to "none" is not sent.
     const savedId = String(payload.id);
-    const saved = await addProvider(payload, savedId, auth() === "none" ? "" : key());
+    const saved = await addProvider(payload, savedId, apiKey, {
+      model: defaultModel().trim(),
+      thinkingEffort: effectiveEffort as ThinkingEffort | "",
+    });
     if (saved) props.onSaved(savedId);
   }
 
@@ -113,7 +177,7 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
           <Select
             id="cp-api"
             value={wire()}
-            onChange={(e) => setWire(e.currentTarget.value as CustomProviderInput["api"])}
+            onChange={(e) => onWireChange(e.currentTarget.value as CustomProviderInput["api"])}
           >
             <option value="openai-completions">openai-completions</option>
             <option value="openai-responses">openai-responses</option>
@@ -142,15 +206,46 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
         placeholder="https://api.deepseek.com/v1"
         required
       />
-      <div class="grid2">
-        <Field
+      <Field
+        id="cp-key"
+        label="API key (optional — saved encrypted in vault)"
+        type="password"
+        value={key()}
+        onInput={setKey}
+        placeholder="leave blank to set later"
+        hidden={keyRowHidden()}
+      />
+      <div class="model-effort-row" data-single={!vaultUsable() ? "true" : undefined}>
+        <ModelSelect
           id="cp-model"
-          label="Default model"
           value={defaultModel()}
-          onInput={setDefaultModel}
-          placeholder="e.g. deepseek-v4-flash"
+          onChange={setDefaultModel}
+          models={modelOptions()}
+          manualPlaceholder="Fetch models or enter model ID…"
+          hint={modelNote().hint}
+          error={modelNote().error}
           required
+          onFetch={() => void fetchModels()}
+          fetching={probe.current()?.status === "loading"}
+          fetchDisabled={fetchBlock() !== ""}
+          fetchTitle={fetchBlock() || "Queries the endpoint's /models list using the Base URL and API key above."}
         />
+        <Field id="cp-effort" label="Thinking effort" hidden={!vaultUsable()}>
+          <Select id="cp-effort" value={thinkingEffort()} onChange={(e) => setThinkingEffort(e.currentTarget.value)}>
+            <option value="" selected={thinkingEffort() === ""}>
+              Select effort…
+            </option>
+            <For each={thinkingEffortOptions(wire())}>
+              {(opt) => (
+                <option value={opt.value} selected={opt.value === thinkingEffort()}>
+                  {opt.label}
+                </option>
+              )}
+            </For>
+          </Select>
+        </Field>
+      </div>
+      <div class="grid2">
         <Field
           id="cp-models"
           label="Extra models (comma-separated)"
@@ -158,15 +253,15 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
           onInput={setExtraModels}
           placeholder="e.g. deepseek-v4-pro"
         />
+        <Field
+          id="cp-context-window"
+          label="Context window (optional tokens)"
+          value={contextWindow()}
+          onInput={setContextWindow}
+          placeholder="e.g. 200000"
+          pattern="[1-9][0-9]*"
+        />
       </div>
-      <Field
-        id="cp-context-window"
-        label="Context window (optional tokens)"
-        value={contextWindow()}
-        onInput={setContextWindow}
-        placeholder="e.g. 200000"
-        pattern="[1-9][0-9]*"
-      />
       <Switch>
         <Match when={wire() === "anthropic-messages"}>
           <div class="stack">
@@ -262,15 +357,6 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
           </div>
         </Match>
       </Switch>
-      <Field
-        id="cp-key"
-        label="API key (optional — saved encrypted in vault)"
-        type="password"
-        value={key()}
-        onInput={setKey}
-        placeholder="leave blank to set later"
-        hidden={keyRowHidden()}
-      />
       <div class="actions">
         <Button type="submit" variant="primary" disabled={blocked() !== ""} title={blocked()}>
           Save custom provider

@@ -15,6 +15,7 @@ const openAIMaxToolID = 40
 // OpenAICompletionsCompat configures OpenAI Chat Completions wire behavior.
 type OpenAICompletionsCompat struct {
 	MaxTokensField                  string // "max_completion_tokens" (default) | "max_tokens"
+	ReasoningEffort                 string
 	SupportsUsageInStreaming        *bool
 	SupportsDeveloperRole           *bool
 	RequiresNonNullAssistantContent *bool
@@ -104,6 +105,9 @@ func (p *OpenAIProvider) effectiveCompat(model string) (OpenAICompletionsCompat,
 			if m.Compat.MaxTokensField != "" {
 				compat.MaxTokensField = m.Compat.MaxTokensField
 			}
+			if m.Compat.ReasoningEffort != "" {
+				compat.ReasoningEffort = m.Compat.ReasoningEffort
+			}
 			if m.Compat.SupportsUsageInStreaming != nil {
 				compat.SupportsUsageInStreaming = m.Compat.SupportsUsageInStreaming
 			}
@@ -145,6 +149,9 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	}
 	if compat.MaxTokensField != "" {
 		extra["max_tokens_field"] = compat.MaxTokensField
+	}
+	if compat.ReasoningEffort != "" {
+		extra["reasoning_effort"] = compat.ReasoningEffort
 	}
 	if compat.SupportsDeveloperRole != nil && *compat.SupportsDeveloperRole {
 		extra["system_role"] = "developer"

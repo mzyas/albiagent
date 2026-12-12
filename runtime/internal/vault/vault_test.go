@@ -503,3 +503,76 @@ func TestRedactErrorKeepsTheKindOfError(t *testing.T) {
 		t.Fatal("an error without the secret should come back as it was")
 	}
 }
+
+func TestFirstConfiguredProviderAndThinkingEffort(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := OpenProviderConfig(ProviderConfigStoreOptions{Dir: dir})
+	vs, err := Open(ctx, VaultStoreOptions{Dir: dir, DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Uninitialized vault has no configured builtin providers.
+	if got := FirstConfiguredProvider(vs, cfg); got != "" {
+		t.Fatalf("uninitialized vault: got %q, want empty", got)
+	}
+
+	pass := "test-passphrase-123"
+	if err := vs.Initialize(ctx, &pass); err != nil {
+		t.Fatal(err)
+	}
+	if got := FirstConfiguredProvider(vs, cfg); got != "" {
+		t.Fatalf("empty unlocked vault: got %q, want empty", got)
+	}
+
+	// Invalid thinking effort is rejected.
+	badEffort := "turbo"
+	if err := vs.UpdateProvider(ctx, "openai", ProviderPatch{ThinkingEffort: &badEffort}); !IsCode(err, ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for bad thinkingEffort, got %v", err)
+	}
+
+	// Configuring openai with model and thinkingEffort selects openai first.
+	key := "sk-openai-key"
+	model := "gpt-5-mini"
+	effort := "high"
+	mgr := NewSecretManager(SecretManagerOptions{Vault: vs, Config: cfg})
+	defer mgr.Dispose()
+	st, err := mgr.SetProvider(ctx, ProviderUpdate{
+		Provider:       "openai",
+		APIKey:         &key,
+		Model:          &model,
+		ThinkingEffort: &effort,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FirstConfiguredProvider(vs, cfg); got != "openai" {
+		t.Fatalf("openai configured: got %q, want openai", got)
+	}
+	if view := st.Providers["openai"]; view.Model != "gpt-5-mini" || view.ThinkingEffort != "high" {
+		t.Fatalf("expected model=gpt-5-mini thinkingEffort=high, got %+v", view)
+	}
+
+	// Locking the vault hides key-authenticated providers, unless an auth:none custom provider exists.
+	vs.Lock()
+	if got := FirstConfiguredProvider(vs, cfg); got != "" {
+		t.Fatalf("locked vault: got %q, want empty", got)
+	}
+	// Re-unlocking from disk must preserve thinkingEffort alongside model and key.
+	if err := vs.Unlock(ctx, &pass); err != nil {
+		t.Fatal(err)
+	}
+	if sec := vs.ProviderSecret("openai"); sec == nil || sec.Model != "gpt-5-mini" || sec.ThinkingEffort != "high" {
+		t.Fatalf("after unlock from disk: got %+v, want model=gpt-5-mini thinkingEffort=high", sec)
+	}
+	vs.Lock()
+	rawCfg := `{"providers":{"local":{"name":"Local","api":"openai-completions","baseURL":"http://127.0.0.1:11434/v1","auth":"none","defaultModel":"llama3"}}}`
+	if err := os.WriteFile(filepath.Join(dir, ProvidersFile), []byte(rawCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Reload()
+	if got := FirstConfiguredProvider(vs, cfg); got != "local" {
+		t.Fatalf("auth:none custom provider with locked vault: got %q, want local", got)
+	}
+}

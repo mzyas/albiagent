@@ -21,6 +21,7 @@ import type {
   LiveToolState,
   LoggedEvent,
   PresetProviderBody,
+  ProbeModelsBody,
   ProviderModelsResponse,
   ProviderPreset,
   ProviderPresetsResponse,
@@ -42,6 +43,7 @@ import type {
   SkillInfo,
   Snapshot,
   SnapshotBackendKind,
+  ThinkingEffort,
   UpdateWorkspaceBody,
   WorkspaceFailure,
   WorkspaceMode,
@@ -67,6 +69,7 @@ export type {
   LiveModel,
   LiveToolState,
   PresetProviderBody,
+  ProbeModelsBody,
   ProviderModelsResponse,
   ProviderPreset,
   ProviderPresetsResponse,
@@ -87,6 +90,7 @@ export type {
   SessionsResponse,
   SkillInfo,
   SnapshotBackendKind,
+  ThinkingEffort,
   UpdateWorkspaceBody,
   WorkspaceFailure,
   WorkspaceMode,
@@ -123,4 +127,5 @@ export interface ProviderPatchBody {
   clearApiKey?: boolean;
   baseURL?: string;
   model?: string;
+  thinkingEffort?: ThinkingEffort | "";
 }

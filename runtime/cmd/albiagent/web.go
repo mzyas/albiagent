@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -148,25 +147,9 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		}
 	}
 
-	providerID := args.provider
-	if providerID == "" {
-		providerID = defaultProviderID
-	}
-	modelID := args.model
-	if resumed != nil {
-		var rNote string
-		providerID, modelID, rNote = ResumeChoice(resumed.Meta, reg, defaultProviderID, args.provider, args.model)
-		if rNote != "" {
-			note(rNote)
-		}
-	}
-
-	if !cfg.Has(providerID) {
-		extra := ""
-		if cfgErr := cfg.Error(); cfgErr != "" {
-			extra = fmt.Sprintf(" (%s)", cfgErr)
-		}
-		return fail(fmt.Sprintf("unknown provider %q. Available: %s%s", providerID, strings.Join(cfg.IDs(), ", "), extra), 1)
+	providerID, modelID, provErr := resolveInteractiveProvider(args, resumed, reg, vstore, cfg, note)
+	if provErr != "" {
+		return fail(provErr, 1)
 	}
 
 	autoApprove := []core.Risk{core.RiskRead}
@@ -187,7 +170,8 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		Store:                ss,
 		Save:                 &saveEnabled,
 		AutoCompact:          autoCompactFor(args),
-		Provider:             providerID,
+		Provider:             args.provider,
+		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
 		Cwd:                  cwd,
 		DefaultWorkspaceMode: wsMode,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
@@ -288,10 +272,18 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		sessionLine = fmt.Sprintf("Session: %s (saved from your first message)", managed.ID)
 	}
 
+	modelHeader := "no model configured"
+	if sess.ProviderID() != "" {
+		if sess.Model() != "" {
+			modelHeader = fmt.Sprintf("%s · %s", sess.ProviderID(), sess.Model())
+		} else {
+			modelHeader = sess.ProviderID()
+		}
+	}
 	_, _ = fmt.Fprintf(
 		wio.Stdout,
-		"Albiagent kernel running (%s · %s)\n%s\n%s%s\nGUI panel: %s\nPress Ctrl+C to stop.\n",
-		sess.ProviderID(), sess.Model(), vaultLine, configLine, sessionLine, panel.URL,
+		"Albiagent kernel running (%s)\n%s\n%s%s\nGUI panel: %s\nPress Ctrl+C to stop.\n",
+		modelHeader, vaultLine, configLine, sessionLine, panel.URL,
 	)
 	if wio.OnReady != nil {
 		wio.OnReady(panel.URL)
@@ -329,6 +321,8 @@ func formatWebVaultLine(v *vault.VaultStore, cfg *vault.ProviderConfigStore, pro
 			}
 			return fmt.Sprintf("Vault: no %s key — add it in the panel", providerID)
 		}
+	} else if providerID == "" {
+		return fmt.Sprintf(`Vault: unlocked (%s) — no provider configured; add API keys under "API Keys" in the panel`, v.Protection())
 	}
 	return fmt.Sprintf("Vault: unlocked (%s)", v.Protection())
 }

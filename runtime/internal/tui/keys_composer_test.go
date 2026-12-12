@@ -2,9 +2,12 @@ package tui
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
 func TestKeyParserSplitChunksPasteAndLoneEsc(t *testing.T) {
@@ -209,5 +212,37 @@ func TestCommandsParseMatchAndResolveModelArgs(t *testing.T) {
 	}
 	if req := ResolveModelArgs([]string{"claude-custom"}, []string{"anthropic", "openai"}, "anthropic"); req.Provider != "anthropic" || req.Model != "claude-custom" {
 		t.Fatalf("expected model under current provider, got %+v", req)
+	}
+	if req := ResolveModelArgs([]string{"claude-custom"}, []string{"anthropic", "openai"}, ""); req.Error == "" {
+		t.Fatalf("expected error when no provider is selected and bare model given, got %+v", req)
+	}
+	if req := ResolveModelArgs([]string{"openai"}, []string{"anthropic", "openai"}, ""); req.Provider != "openai" || req.Model != "" || req.Error != "" {
+		t.Fatalf("expected provider selection even when current is empty, got %+v", req)
+	}
+}
+
+func TestNoModelFormattingAndVaultAttention(t *testing.T) {
+	if got := FormatProviderModel("", ""); got != "No model" {
+		t.Fatalf("FormatProviderModel empty: got %q", got)
+	}
+	if got := FormatProviderModel("openai", "gpt-5"); got != "openai · gpt-5" {
+		t.Fatalf("FormatProviderModel set: got %q", got)
+	}
+
+	bar := FormatStatusBar(StatusBarInfo{Status: "idle"}, 80, CreateStyle(false))
+	if !strings.Contains(bar[1], "No model") || strings.Contains(bar[1], " · ") {
+		t.Fatalf("expected No model badge without stray separator, got %q", bar[1])
+	}
+
+	ctxSummary := FormatContextSummary(NewChatState(), nil)
+	if !strings.Contains(ctxSummary, "Provider: No model") {
+		t.Fatalf("expected Provider: No model in context summary, got %q", ctxSummary)
+	}
+
+	if msg := FormatVaultAttention(vault.SecretsStatus{State: vault.StateUninitialized}, ""); !strings.Contains(msg, "No provider configured") {
+		t.Fatalf("expected no provider configured attention, got %q", msg)
+	}
+	if msg := FormatVaultAttention(vault.SecretsStatus{State: vault.StateLocked}, ""); !strings.Contains(msg, "Vault is locked") {
+		t.Fatalf("expected locked vault attention, got %q", msg)
 	}
 }

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/mzyas/albiagent/runtime/internal/server"
 	"github.com/mzyas/albiagent/runtime/internal/store"
 	"github.com/mzyas/albiagent/runtime/internal/types"
+	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
 // ChooseSession resolves --resume <id> or --continue against SessionStore.
@@ -59,4 +63,39 @@ func ResumeChoice(
 	explicitModel string,
 ) (provider, model, note string) {
 	return server.ResumeChoice(meta, registry, fallback, explicitProvider, explicitModel)
+}
+
+// resolveInteractiveProvider picks and validates the initial provider/model for TUI and Web modes.
+func resolveInteractiveProvider(
+	args rootCLIArgs,
+	resumed *store.LoadedSession,
+	reg types.ProviderLookup,
+	vstore *vault.VaultStore,
+	cfg *vault.ProviderConfigStore,
+	note func(string),
+) (providerID, modelID, errMsg string) {
+	fallbackProvider := vault.FirstConfiguredProvider(vstore, cfg)
+	providerID = args.provider
+	if providerID == "" {
+		providerID = fallbackProvider
+	}
+	modelID = args.model
+	if resumed != nil {
+		var rNote string
+		providerID, modelID, rNote = ResumeChoice(resumed.Meta, reg, fallbackProvider, args.provider, args.model)
+		if rNote != "" && note != nil {
+			note(rNote)
+		}
+	}
+	if providerID != "" && !cfg.Has(providerID) {
+		extra := ""
+		if cfgErr := cfg.Error(); cfgErr != "" {
+			extra = fmt.Sprintf(" (%s)", cfgErr)
+		}
+		return "", "", fmt.Sprintf("unknown provider %q. Available: %s%s", providerID, strings.Join(cfg.IDs(), ", "), extra)
+	}
+	if providerID == "" && modelID != "" {
+		return "", "", "cannot set --model without a configured provider; pass --provider <id> or configure a provider first"
+	}
+	return providerID, modelID, ""
 }

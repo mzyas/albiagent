@@ -2,7 +2,7 @@ import { createSignal, untrack } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import type { LiveModelsState } from "../lib/vault.ts";
-import type { ProviderModelsResponse } from "../protocol.ts";
+import type { LiveModel, ProbeModelsBody, ProviderModelsResponse } from "../protocol.ts";
 
 /** How long an answer is reused. The list changes when a vendor ships a model, not from one minute to the next. */
 const FRESH_MS = 10 * 60 * 1000;
@@ -63,4 +63,50 @@ export function loadLiveModels(providerId: string, stamp: string, force = false)
   api<ProviderModelsResponse>(`/providers/${encodeURIComponent(providerId)}/models`)
     .then((res) => settle({ status: "ready", models: res.models, error: "", at: Date.now() }))
     .catch((err) => settle({ status: "failed", models: kept, error: errorMessage(err), at: 0 }));
+}
+
+/** Seeds the per-provider live models cache after an ephemeral probe whose credentials were then saved. */
+export function seedLiveModels(providerId: string, stamp: string, models: LiveModel[]): void {
+  if (!providerId || !stamp) return;
+  put(providerId, { status: "ready", models, error: "", stamp, at: Date.now() });
+}
+
+/** Queries `POST /providers/models` with unsaved form values without persisting anything. */
+export async function probeProviderModels(body: ProbeModelsBody): Promise<LiveModel[]> {
+  const res = await api<ProviderModelsResponse>("/providers/models", body);
+  return res.models;
+}
+
+/**
+ * Reactive state for probing `POST /providers/models` in a form. Automatically invalidates stale results
+ * whenever `stamp()` changes (e.g. when the user edits the API key, Base URL, wire API, or auth mode).
+ */
+export function createModelProbe(stamp: () => string) {
+  const [state, setState] = createSignal<(LiveModelsState & { stamp: string }) | undefined>(undefined);
+
+  const current = (): LiveModelsState | undefined => {
+    const s = state();
+    return s && s.stamp === stamp() ? s : undefined;
+  };
+
+  async function run(body: ProbeModelsBody): Promise<LiveModel[] | undefined> {
+    const targetStamp = stamp();
+    const prev = state();
+    const kept = prev?.stamp === targetStamp ? prev.models : [];
+    setState({ status: "loading", models: kept, error: "", stamp: targetStamp });
+    try {
+      const models = await probeProviderModels(body);
+      if (stamp() === targetStamp) {
+        setState({ status: "ready", models, error: "", stamp: targetStamp });
+      }
+      return models;
+    } catch (err) {
+      if (stamp() === targetStamp) {
+        setState({ status: "failed", models: kept, error: errorMessage(err), stamp: targetStamp });
+      }
+      return undefined;
+    }
+  }
+
+  return { current, run };
 }
