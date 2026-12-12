@@ -3,7 +3,7 @@
 [![CI](https://github.com/mzyas/albiagent/actions/workflows/ci.yml/badge.svg)](https://github.com/mzyas/albiagent/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/mzyas/albiagent)](LICENSE)
 
-一个与厂商无关的编码 Agent：**无头内核 + 终端界面（TUI）和 GUI 面板**，内核用 Go 写成，面板是 TypeScript（Vite + SolidJS）。会话中途可以切换 provider 和模型：对话历史以中立格式保存，换厂商时按目标协议重建。**这不是无损的**：文本和工具调用会带过去，思考内容等不会，哪些保留、哪些变形、哪些丢失见[兼容矩阵](#兼容矩阵)。
+一个用 Go 编写的本地 AI Agent：**单一无头内核**，提供终端界面（TUI）、Web 面板（TypeScript / Vite + SolidJS）和无头命令行三种入口。支持在**同一会话中途跨协议切换 provider 和模型**：对话历史以中立格式保存，切换时按目标协议重建。**这不是无损的**——文本和工具调用会带过去，思考内容等不会，哪些保留、哪些变形、哪些丢失见[兼容矩阵](#兼容矩阵)。
 
 > 名字里的 Albi 取自天鹅座的双星 Albireo：一颗金黄、一颗湛蓝，肉眼看是一个点，望远镜里是两颗。
 
@@ -20,7 +20,7 @@ cd runtime
 go build -o bin/albiagent ./cmd/albiagent
 ```
 
-API 密钥在面板的 **API Keys** 里填写，或者在终端里用 `keys` 子命令填写。密钥加密保存在用户配置目录（不在工作区里），主密钥由系统凭据库保管，没有系统凭据库时用你设置的口令保护。Albiagent 不从环境变量读取密钥。
+API 密钥在面板的 **Settings → Providers** 里填写，或者在终端里用 `keys` 子命令填写。密钥加密保存在用户配置目录（不在工作区里），主密钥由系统凭据库保管，没有系统凭据库时用你设置的口令保护。Albiagent 不从环境变量读取密钥。
 
 ```bash
 bin/albiagent              # 在交互终端启动 TUI；非 TTY 时打印面板地址
@@ -30,7 +30,7 @@ bin/albiagent keys set anthropic  # 在终端里保存 API 密钥（输入不回
 bin/albiagent --help       # 全部参数
 ```
 
-内置的 provider 是 Anthropic（Anthropic Messages）和 OpenAI（Chat Completions）。常见的其它厂商有预设（目录在 `runtime/internal/vault/presets.go`）：在面板的 **API Keys** → **Add provider** 里选一个，填上密钥就能用。模型选择器会向厂商自己的模型列表接口要最新的清单，随厂商更新；预设里自带的清单只是要不到时的备选，别的模型 ID 也能手填。不在预设里的端点选 **Custom API (compatible mode)** 添加，或者写进用户配置目录（和加密 vault 同目录）的 `providers.json`，线协议可以选 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Generative AI；DeepSeek、OpenRouter、Ollama、LiteLLM、自建网关这类兼容端点，按它们兼容的协议选。可用字段以 `runtime/internal/vault` 里 `providers.json` 的校验逻辑为准。这个文件只放非敏感配置，key 一律存进加密 vault。
+内置的 provider 是 Anthropic（Anthropic Messages）和 OpenAI（Chat Completions）。常见的其它厂商有预设（目录在 `runtime/internal/vault/presets.go`）：在面板的 **Settings → Providers → + Add** 里选一个，填上密钥就能用。模型选择器会向厂商自己的模型列表接口要最新的清单，随厂商更新；预设里自带的清单只是要不到时的备选，别的模型 ID 也能手填。不在预设里的端点选 **Custom API (compatible mode)** 添加，或者写进用户配置目录（和加密 vault 同目录）的 `providers.json`，线协议可以选 Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 或 Google Generative AI；DeepSeek、OpenRouter、Ollama、LiteLLM、自建网关这类兼容端点，按它们兼容的协议选。可用字段以 `runtime/internal/vault` 里 `providers.json` 的校验逻辑为准。这个文件只放非敏感配置，key 一律存进加密 vault。
 
 面板服务只监听本机回环地址，每次启动都会生成新的访问 token。需要写文件或执行命令的工具调用默认要先在 TUI 或面板里批准。
 
