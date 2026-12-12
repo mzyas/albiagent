@@ -1,13 +1,15 @@
-import { createSignal, Match, Switch } from "solid-js";
+import { createSignal, For, Match, Switch } from "solid-js";
 import {
   addProviderBlock,
   buildCustomProviderPayload,
   type CustomProviderInput,
   formsUsable,
   PROVIDER_ID_PATTERN,
+  thinkingEffortOptions,
+  validateProviderKeySave,
 } from "../lib/vault.ts";
-import type { SecretsStatus } from "../protocol.ts";
-import { addProvider, createSecretSignal } from "../state/secrets.ts";
+import type { SecretsStatus, ThinkingEffort } from "../protocol.ts";
+import { addProvider, createSecretSignal, keysMsg } from "../state/secrets.ts";
 import { Button, Checkbox, Field, Select } from "../ui/index.ts";
 
 /**
@@ -39,15 +41,35 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
   const [googleThoughts, setGoogleThoughts] = createSignal(true);
   const [googleThinkingLevel, setGoogleThinkingLevel] = createSignal("");
   const [googleExplicitCaching, setGoogleExplicitCaching] = createSignal(false);
+  const [thinkingEffort, setThinkingEffort] = createSignal("");
   const [key, setKey] = createSecretSignal();
 
   const blocked = () => addProviderBlock(props.status);
+  const vaultUsable = () => formsUsable(props.status);
   // The server refuses new providers while the vault is locked or can't be opened: a key stored under
   // the same ID before could not be cleared.
-  const keyRowHidden = () => auth() === "none" || !formsUsable(props.status);
+  const keyRowHidden = () => auth() === "none" || !vaultUsable();
+
+  function onWireChange(nextWire: CustomProviderInput["api"]) {
+    setWire(nextWire);
+    if (thinkingEffort() && !thinkingEffortOptions(nextWire).some((o) => o.value === thinkingEffort())) {
+      setThinkingEffort("");
+    }
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
+    const effectiveKey = auth() === "none" ? "" : key();
+    const effectiveEffort = vaultUsable() ? thinkingEffort().trim() : "";
+    const validationErr = validateProviderKeySave({
+      apiKey: effectiveKey,
+      model: defaultModel(),
+      thinkingEffort: effectiveEffort,
+    });
+    if (validationErr) {
+      keysMsg(validationErr, true);
+      return;
+    }
     const payload = buildCustomProviderPayload({
       id: id(),
       name: name(),
@@ -84,7 +106,10 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
     });
     // A key typed before switching the authentication to "none" is not sent.
     const savedId = String(payload.id);
-    const saved = await addProvider(payload, savedId, auth() === "none" ? "" : key());
+    const saved = await addProvider(payload, savedId, effectiveKey, {
+      model: defaultModel().trim(),
+      thinkingEffort: effectiveEffort as ThinkingEffort | "",
+    });
     if (saved) props.onSaved(savedId);
   }
 
@@ -113,7 +138,7 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
           <Select
             id="cp-api"
             value={wire()}
-            onChange={(e) => setWire(e.currentTarget.value as CustomProviderInput["api"])}
+            onChange={(e) => onWireChange(e.currentTarget.value as CustomProviderInput["api"])}
           >
             <option value="openai-completions">openai-completions</option>
             <option value="openai-responses">openai-responses</option>
@@ -262,6 +287,20 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
           </div>
         </Match>
       </Switch>
+      <Field id="cp-effort" label="Thinking effort" hidden={!vaultUsable()}>
+        <Select id="cp-effort" value={thinkingEffort()} onChange={(e) => setThinkingEffort(e.currentTarget.value)}>
+          <option value="" selected={thinkingEffort() === ""}>
+            Select thinking effort…
+          </option>
+          <For each={thinkingEffortOptions(wire())}>
+            {(opt) => (
+              <option value={opt.value} selected={opt.value === thinkingEffort()}>
+                {opt.label}
+              </option>
+            )}
+          </For>
+        </Select>
+      </Field>
       <Field
         id="cp-key"
         label="API key (optional — saved encrypted in vault)"

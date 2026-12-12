@@ -23,7 +23,8 @@ Usage:
   albiagent keys set <provider>      store the API key for %s or any custom provider in providers.json
       --base-url <url>             custom endpoint ("" goes back to the default)
       --model <id>                 default model ("" goes back to the provider default)
-      --keep-key                   leave the key alone; change only --base-url / --model
+      --thinking-effort <level>    default thinking effort: none | minimal | low | medium | high | xhigh ("" resets)
+      --keep-key                   leave the key alone; change only --base-url / --model / --thinking-effort
   albiagent keys clear <provider>    remove the stored key (base URL and model stay)
   albiagent keys --help
 
@@ -85,11 +86,12 @@ func readLimitedStdin(limit int) (string, error) {
 }
 
 type keysArgs struct {
-	baseURL     *string
-	model       *string
-	keepKey     bool
-	help        bool
-	positionals []string
+	baseURL        *string
+	model          *string
+	thinkingEffort *string
+	keepKey        bool
+	help           bool
+	positionals    []string
 }
 
 type usageErr struct{ msg string }
@@ -124,16 +126,19 @@ func parseKeysArgs(argv []string) (keysArgs, error) {
 		if strings.HasPrefix(arg, "--keep-key=") {
 			return keysArgs{}, &usageErr{"option `--keep-key` does not take an argument"}
 		}
-		if arg == "--base-url" || arg == "--model" {
+		if arg == "--base-url" || arg == "--model" || arg == "--thinking-effort" {
 			if i+1 >= len(argv) {
 				return keysArgs{}, &usageErr{fmt.Sprintf("option `%s <value>` argument missing", arg)}
 			}
 			i++
 			val := argv[i]
-			if arg == "--base-url" {
+			switch arg {
+			case "--base-url":
 				out.baseURL = &val
-			} else {
+			case "--model":
 				out.model = &val
+			case "--thinking-effort":
+				out.thinkingEffort = &val
 			}
 			continue
 		}
@@ -145,6 +150,11 @@ func parseKeysArgs(argv []string) (keysArgs, error) {
 		if after, ok := strings.CutPrefix(arg, "--model="); ok {
 			val := after
 			out.model = &val
+			continue
+		}
+		if after, ok := strings.CutPrefix(arg, "--thinking-effort="); ok {
+			val := after
+			out.thinkingEffort = &val
 			continue
 		}
 		if strings.HasPrefix(arg, "--") {
@@ -208,9 +218,9 @@ func RunKeysCommand(
 		if len(extra) > 0 {
 			return &usageErr{"too many arguments (the API key is not taken as an argument; see --help)"}
 		}
-		setOnly := parsed.baseURL != nil || parsed.model != nil || parsed.keepKey
+		setOnly := parsed.baseURL != nil || parsed.model != nil || parsed.thinkingEffort != nil || parsed.keepKey
 		if command != "set" && setOnly {
-			return &usageErr{"--base-url, --model and --keep-key only apply to `set`"}
+			return &usageErr{"--base-url, --model, --thinking-effort and --keep-key only apply to `set`"}
 		}
 
 		if command == "status" {
@@ -232,8 +242,8 @@ func RunKeysCommand(
 		if provider == nil {
 			return &usageErr{fmt.Sprintf("`%s` needs a provider", command)}
 		}
-		if command == "set" && parsed.keepKey && parsed.baseURL == nil && parsed.model == nil {
-			return &usageErr{"--keep-key leaves nothing to change without --base-url or --model"}
+		if command == "set" && parsed.keepKey && parsed.baseURL == nil && parsed.model == nil && parsed.thinkingEffort == nil {
+			return &usageErr{"--keep-key leaves nothing to change without --base-url, --model, or --thinking-effort"}
 		}
 
 		vstore, err = openVault(ctx)
@@ -250,7 +260,7 @@ func RunKeysCommand(
 		}
 		mgr := vault.NewSecretManager(vault.SecretManagerOptions{Vault: vstore, Config: cfg})
 		if command == "set" {
-			return keysSet(ctx, mgr, io, *provider, parsed.baseURL, parsed.model, parsed.keepKey)
+			return keysSet(ctx, mgr, io, *provider, parsed.baseURL, parsed.model, parsed.thinkingEffort, parsed.keepKey)
 		}
 		return keysClear(ctx, mgr, io, *provider)
 	}()
@@ -294,6 +304,7 @@ func keysSet(
 	provider string,
 	baseURL *string,
 	model *string,
+	thinkingEffort *string,
 	keepKey bool,
 ) error {
 	if err := prepareVaultWrite(ctx, mgr, io); err != nil {
@@ -312,10 +323,11 @@ func keysSet(
 		apiKeyPtr = &trimmed
 	}
 	st, err := mgr.SetProvider(ctx, vault.ProviderUpdate{
-		Provider: provider,
-		APIKey:   apiKeyPtr,
-		BaseURL:  baseURL,
-		Model:    model,
+		Provider:       provider,
+		APIKey:         apiKeyPtr,
+		BaseURL:        baseURL,
+		Model:          model,
+		ThinkingEffort: thinkingEffort,
 	})
 	if err != nil {
 		return err
@@ -462,6 +474,9 @@ func formatProviderLine(id string, p vault.ProviderSecretView, width int) string
 	}
 	if p.Model != "" {
 		parts = append(parts, "model "+p.Model)
+	}
+	if p.ThinkingEffort != "" {
+		parts = append(parts, "thinking "+p.ThinkingEffort)
 	}
 	if p.Problem != "" {
 		parts = append(parts, "unusable: "+p.Problem)

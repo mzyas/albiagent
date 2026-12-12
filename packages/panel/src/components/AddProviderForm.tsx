@@ -5,9 +5,11 @@ import {
   buildPresetProviderPayload,
   formsUsable,
   PROVIDER_ID_PATTERN,
+  thinkingEffortOptions,
+  validateProviderKeySave,
 } from "../lib/vault.ts";
-import type { ProviderPreset, SecretsStatus } from "../protocol.ts";
-import { addProvider, createSecretSignal, presets } from "../state/secrets.ts";
+import type { ProviderPreset, SecretsStatus, ThinkingEffort } from "../protocol.ts";
+import { addProvider, createSecretSignal, keysMsg, presets } from "../state/secrets.ts";
 import { Button, Field, Select } from "../ui/index.ts";
 import { CustomProviderForm } from "./CustomProviderForm.tsx";
 
@@ -20,18 +22,33 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
   const [id, setId] = createSignal(props.preset.id);
   const [baseURL, setBaseURL] = createSignal(props.preset.baseURL);
   const [model, setModel] = createSignal(props.preset.defaultModel);
+  const [thinkingEffort, setThinkingEffort] = createSignal("");
   const [key, setKey] = createSecretSignal();
 
   const blocked = () => addProviderBlock(props.status);
-  const keyRowHidden = () => props.preset.auth === "none" || !formsUsable(props.status);
+  const vaultUsable = () => formsUsable(props.status);
+  const keyRowHidden = () => props.preset.auth === "none" || !vaultUsable();
   const modelList = () => `ap-models-${props.preset.id}`;
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
+    const effectiveEffort = vaultUsable() ? thinkingEffort().trim() : "";
+    const validationErr = validateProviderKeySave({
+      apiKey: key(),
+      model: model(),
+      thinkingEffort: effectiveEffort,
+    });
+    if (validationErr) {
+      keysMsg(validationErr, true);
+      return;
+    }
     const payload = buildPresetProviderPayload(props.preset, { id: id(), baseURL: baseURL(), defaultModel: model() });
     const savedId = payload.id ?? props.preset.id;
     // The key row is hidden for a preset that needs none, so the box is empty then.
-    const saved = await addProvider(payload, savedId, key());
+    const saved = await addProvider(payload, savedId, key(), {
+      model: model().trim(),
+      thinkingEffort: effectiveEffort as ThinkingEffort | "",
+    });
     if (saved) props.onSaved(savedId);
   }
 
@@ -50,17 +67,31 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
         required
       />
       <div class="grid2">
-        <Field id="ap-model" label="Model" value={model()} onInput={setModel} list={modelList()} required />
-        <Field
-          id="ap-id"
-          label="Provider ID"
-          value={id()}
-          onInput={setId}
-          pattern={PROVIDER_ID_PATTERN}
-          hint="Only needs changing to add the same one twice."
-          required
-        />
+        <Field id="ap-model" label="Default model" value={model()} onInput={setModel} list={modelList()} required />
+        <Field id="ap-effort" label="Thinking effort" hidden={!vaultUsable()}>
+          <Select id="ap-effort" value={thinkingEffort()} onChange={(e) => setThinkingEffort(e.currentTarget.value)}>
+            <option value="" selected={thinkingEffort() === ""}>
+              Select thinking effort…
+            </option>
+            <For each={thinkingEffortOptions(props.preset.api)}>
+              {(opt) => (
+                <option value={opt.value} selected={opt.value === thinkingEffort()}>
+                  {opt.label}
+                </option>
+              )}
+            </For>
+          </Select>
+        </Field>
       </div>
+      <Field
+        id="ap-id"
+        label="Provider ID"
+        value={id()}
+        onInput={setId}
+        pattern={PROVIDER_ID_PATTERN}
+        hint="Only needs changing to add the same one twice."
+        required
+      />
       <datalist id={modelList()}>
         <For each={props.preset.models}>{(m) => <option value={m.id} />}</For>
       </datalist>

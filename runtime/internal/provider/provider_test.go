@@ -348,3 +348,59 @@ func TestVaultRegistryUnconfiguredAndRedacting(t *testing.T) {
 		t.Fatalf("secret leaked in RedactingProvider error: %v", turnErr)
 	}
 }
+
+func TestThinkingEffortWireMapping(t *testing.T) {
+	// Anthropic: none disables adaptive thinking; xhigh maps to max; medium stays medium.
+	anthOff := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "anthropic", API: types.WireAPIAnthropicMessages, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.AnthropicDefaultBaseURL, Model: "claude-sonnet-5-5",
+		ThinkingEffort: "none",
+	}).(*AnthropicProvider)
+	if anthOff.compat.ThinkingMode != "none" {
+		t.Fatalf("anthropic none: expected ThinkingMode=none, got %q", anthOff.compat.ThinkingMode)
+	}
+	anthMax := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "anthropic", API: types.WireAPIAnthropicMessages, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.AnthropicDefaultBaseURL, Model: "claude-opus-5-5",
+		ThinkingEffort: "xhigh",
+	}).(*AnthropicProvider)
+	if anthMax.compat.ThinkingMode != "adaptive" || anthMax.effort != "max" {
+		t.Fatalf("anthropic xhigh: expected adaptive/max, got %q/%q", anthMax.compat.ThinkingMode, anthMax.effort)
+	}
+
+	// OpenAI Responses & Completions carry reasoning effort directly.
+	resp := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "oai-r", API: types.WireAPIOpenAIResponses, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.OpenAIResponsesDefaultBaseURL, Model: "gpt-5",
+		ThinkingEffort: "low",
+	}).(*OpenAIResponsesProvider)
+	if resp.compat.ReasoningEffort != "low" {
+		t.Fatalf("openai-responses low: got %q", resp.compat.ReasoningEffort)
+	}
+	chat := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "openai", API: types.WireAPIOpenAICompletions, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.OpenAIDefaultBaseURL, Model: "gpt-5",
+		ThinkingEffort: "high",
+	}).(*OpenAIProvider)
+	if chat.compat.ReasoningEffort != "high" {
+		t.Fatalf("openai-completions high: got %q", chat.compat.ReasoningEffort)
+	}
+
+	// Google: none sets includeThoughts=false and thinkingBudget=0; xhigh maps to high.
+	gOff := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.GoogleDefaultBaseURL, Model: "gemini-2.5-pro",
+		ThinkingEffort: "none",
+	}).(*GoogleProvider)
+	if gOff.compat.IncludeThoughts == nil || *gOff.compat.IncludeThoughts || gOff.compat.ThinkingBudget == nil || *gOff.compat.ThinkingBudget != 0 || gOff.compat.ThinkingLevel != "" {
+		t.Fatalf("google none: unexpected compat %+v", gOff.compat)
+	}
+	gMax := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.GoogleDefaultBaseURL, Model: "gemini-2.5-pro",
+		ThinkingEffort: "xhigh",
+	}).(*GoogleProvider)
+	if gMax.compat.ThinkingLevel != "high" || gMax.compat.IncludeThoughts == nil || !*gMax.compat.IncludeThoughts {
+		t.Fatalf("google xhigh: unexpected compat %+v", gMax.compat)
+	}
+}

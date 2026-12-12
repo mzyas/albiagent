@@ -1,4 +1,12 @@
-import type { LiveModel, PresetProviderBody, ProviderPreset, ProviderSecretView, SecretsStatus } from "../protocol.ts";
+import type {
+  LiveModel,
+  PresetProviderBody,
+  ProviderPreset,
+  ProviderSecretView,
+  SecretsStatus,
+  ThinkingEffort,
+  WireApi,
+} from "../wire.ts";
 import { formatTokens } from "./format.ts";
 
 export function describeVault(s: SecretsStatus): string {
@@ -29,6 +37,13 @@ export function addProviderBlock(s: SecretsStatus): string {
 
 /** Whether the active provider needs the user to do something, and a one-line reason. */
 export function attention(s: SecretsStatus, currentProvider: string): { needed: boolean; reason: string } {
+  if (!currentProvider) {
+    const reason =
+      s.configError ||
+      s.error ||
+      (s.state !== "unlocked" ? describeVault(s) : "No provider configured. Add an API key or provider in Settings.");
+    return { needed: true, reason };
+  }
   const current = s.providers[currentProvider];
   const needsVault = current?.auth !== "none";
   const needed =
@@ -40,6 +55,58 @@ export function attention(s: SecretsStatus, currentProvider: string): { needed: 
     current?.problem ??
     (s.state === "unlocked" ? `No ${currentProvider} key saved` : describeVault(s));
   return { needed, reason };
+}
+
+export interface ThinkingEffortOption {
+  value: ThinkingEffort;
+  label: string;
+}
+
+/** Valid thinking effort choices for a provider wire API. */
+export function thinkingEffortOptions(api: WireApi): readonly ThinkingEffortOption[] {
+  switch (api) {
+    case "anthropic-messages":
+      return [
+        { value: "none", label: "None (off)" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "Max (xhigh)" },
+      ];
+    case "google-generative-ai":
+      return [
+        { value: "none", label: "None (off)" },
+        { value: "minimal", label: "Minimal" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+      ];
+    default:
+      return [
+        { value: "none", label: "None (off)" },
+        { value: "minimal", label: "Minimal" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
+      ];
+  }
+}
+
+/**
+ * Validates provider credential save: saving an API key requires an explicit default model and thinking effort
+ * for that provider.
+ */
+export function validateProviderKeySave(input: { apiKey: string; model: string; thinkingEffort: string }): string {
+  if (!input.apiKey.trim()) return "";
+  const hasModel = input.model.trim() !== "";
+  const hasEffort = input.thinkingEffort.trim() !== "";
+  if (!hasModel && !hasEffort) {
+    return "Set a default model and thinking effort before saving the API key.";
+  }
+  if (!hasModel) return "Set a default model before saving the API key.";
+  if (!hasEffort) return "Select a thinking effort before saving the API key.";
+  return "";
 }
 
 export function providerBadge(view: ProviderSecretView): { text: string; ok: boolean } {

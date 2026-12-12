@@ -20,6 +20,8 @@ import {
   modelSuggestions,
   providerBadge,
   testConnectionBlock,
+  thinkingEffortOptions,
+  validateProviderKeySave,
 } from "../src/lib/vault.ts";
 import type { ProviderPreset, ProviderSecretView, SecretsStatus } from "../src/protocol.ts";
 
@@ -401,4 +403,33 @@ test("activeModelContextWindow and formatContextUsage show window percentage whe
   assert.equal(activeModelContextWindow(st, "gem", "unlisted", live), undefined);
   assert.equal(formatContextUsage(50_000, 200_000), "50k / 200k (25%)");
   assert.equal(formatContextUsage(50_000, undefined), "50k");
+});
+
+test("attention requires setup when no provider is selected", () => {
+  const empty = attention(status({ state: "uninitialized" }), "");
+  assert.equal(empty.needed, true);
+  assert.match(empty.reason, /No keys saved/);
+
+  const locked = attention(status({ state: "locked", protection: "passphrase", needsUnlock: true }), "");
+  assert.equal(locked.needed, true);
+  assert.match(locked.reason, /locked/i);
+
+  const unlockedNone = attention(status({ state: "unlocked" }), "");
+  assert.equal(unlockedNone.needed, true);
+  assert.match(unlockedNone.reason, /No provider configured/);
+});
+
+test("validateProviderKeySave requires default model and thinking effort when saving an API key", () => {
+  assert.equal(validateProviderKeySave({ apiKey: "", model: "", thinkingEffort: "" }), "");
+  assert.match(
+    validateProviderKeySave({ apiKey: "sk-test", model: "", thinkingEffort: "" }),
+    /default model and thinking effort/i,
+  );
+  assert.match(validateProviderKeySave({ apiKey: "sk-test", model: "", thinkingEffort: "high" }), /default model/i);
+  assert.match(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "" }), /thinking effort/i);
+  assert.equal(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "high" }), "");
+
+  assert.ok(thinkingEffortOptions("anthropic-messages").some((o) => o.value === "xhigh"));
+  assert.ok(!thinkingEffortOptions("google-generative-ai").some((o) => o.value === "xhigh"));
+  assert.ok(thinkingEffortOptions("openai-completions").some((o) => o.value === "minimal"));
 });

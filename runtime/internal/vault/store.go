@@ -72,11 +72,22 @@ func hasWhitespace(s string) bool {
 	return false
 }
 
+// IsValidThinkingEffort reports whether v is a supported provider thinking effort value (or empty to clear).
+func IsValidThinkingEffort(v string) bool {
+	switch v {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+		return true
+	default:
+		return false
+	}
+}
+
 // ProviderSecret holds encrypted provider-level overrides and API key.
 type ProviderSecret struct {
-	APIKey  string `json:"apiKey,omitempty"`
-	BaseURL string `json:"baseURL,omitempty"`
-	Model   string `json:"model,omitempty"`
+	APIKey         string `json:"apiKey,omitempty"`
+	BaseURL        string `json:"baseURL,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ThinkingEffort string `json:"thinkingEffort,omitempty"`
 }
 
 // ServiceSecrets maps secret names to values inside a single service scope.
@@ -117,10 +128,11 @@ const (
 
 // ProviderPatch describes updates to a single provider entry in the vault.
 type ProviderPatch struct {
-	APIKey      *string
-	ClearAPIKey bool
-	BaseURL     *string
-	Model       *string
+	APIKey         *string
+	ClearAPIKey    bool
+	BaseURL        *string
+	Model          *string
+	ThinkingEffort *string
 }
 
 // VaultStoreOptions configures VaultStore.Open.
@@ -437,7 +449,10 @@ func (s *VaultStore) UpdateProvider(_ context.Context, id string, patch Provider
 	if clean.Model != nil {
 		entry.Model = *clean.Model
 	}
-	if entry.APIKey == "" && entry.BaseURL == "" && entry.Model == "" {
+	if clean.ThinkingEffort != nil {
+		entry.ThinkingEffort = *clean.ThinkingEffort
+	}
+	if entry.APIKey == "" && entry.BaseURL == "" && entry.Model == "" && entry.ThinkingEffort == "" {
 		delete(next.Providers, id)
 	} else {
 		next.Providers[id] = entry
@@ -764,7 +779,10 @@ func parseSecrets(buf []byte) (VaultSecrets, error) {
 			if v, ok := entryMap["model"].(string); ok && v != "" {
 				clean.Model = v
 			}
-			if clean.APIKey != "" || clean.BaseURL != "" || clean.Model != "" {
+			if v, ok := entryMap["thinkingEffort"].(string); ok && v != "" && IsValidThinkingEffort(v) {
+				clean.ThinkingEffort = v
+			}
+			if clean.APIKey != "" || clean.BaseURL != "" || clean.Model != "" || clean.ThinkingEffort != "" {
 				out.Providers[id] = clean
 			}
 		}
@@ -849,11 +867,19 @@ func validatePatch(patch ProviderPatch) (ProviderPatch, error) {
 	if err != nil {
 		return ProviderPatch{}, err
 	}
+	thinkingEffort, err := cleanStr(patch.ThinkingEffort, "thinkingEffort", 32)
+	if err != nil {
+		return ProviderPatch{}, err
+	}
+	if thinkingEffort != nil && !IsValidThinkingEffort(*thinkingEffort) {
+		return ProviderPatch{}, NewError(ErrInvalid, "thinkingEffort must be one of: none, minimal, low, medium, high, xhigh.")
+	}
 	return ProviderPatch{
-		APIKey:      apiKey,
-		ClearAPIKey: patch.ClearAPIKey,
-		BaseURL:     baseURL,
-		Model:       model,
+		APIKey:         apiKey,
+		ClearAPIKey:    patch.ClearAPIKey,
+		BaseURL:        baseURL,
+		Model:          model,
+		ThinkingEffort: thinkingEffort,
 	}, nil
 }
 

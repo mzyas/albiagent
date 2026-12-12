@@ -91,12 +91,29 @@ func recordTestSession(t *testing.T, ss *store.SessionStore, providerID, model, 
 }
 
 func TestResolveInitialWorkspace(t *testing.T) {
+	ctx := context.Background()
 	root := t.TempDir()
 	cfgDir := filepath.Join(root, "cfg")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: cfgDir})
+	emptyVault, err := vault.Open(ctx, vault.VaultStoreOptions{Dir: filepath.Join(root, "empty-vault"), DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{Dir: cfgDir, DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := "desktop-test-pass"
+	if err := vstore.Initialize(ctx, &pass); err != nil {
+		t.Fatal(err)
+	}
+	openaiKey := "sk-openai-test"
+	if err := vstore.UpdateProvider(ctx, "openai", vault.ProviderPatch{APIKey: &openaiKey}); err != nil {
+		t.Fatal(err)
+	}
 
 	olderDir := filepath.Join(root, "older")
 	missingDir := filepath.Join(root, "missing")
@@ -113,35 +130,45 @@ func TestResolveInitialWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cwd, mode, prov := resolveInitialWorkspace(ss, cfg)
+	cwd, mode, prov := resolveInitialWorkspace(ss, vstore, cfg)
 	if cwd != olderDir || mode != types.WorkspaceModeGeneral || prov != "openai" {
 		t.Fatalf("skipping deleted newest workspace: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, olderDir, types.WorkspaceModeGeneral, "openai")
 	}
 
-	// A newer session with an unknown provider keeps its workspace and falls back to defaultProviderID.
+	// With no configured provider in the vault, even a saved session's unconfigured provider yields "".
+	cwd, mode, prov = resolveInitialWorkspace(ss, emptyVault, cfg)
+	if cwd != olderDir || mode != types.WorkspaceModeGeneral || prov != "" {
+		t.Fatalf("unconfigured vault: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, olderDir, types.WorkspaceModeGeneral, "")
+	}
+
+	// A newer session with an unknown provider keeps its workspace and falls back to the first configured provider.
 	unknownProvDir := filepath.Join(root, "unknown-prov")
 	if err := os.MkdirAll(unknownProvDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	recordTestSession(t, ss, "no-such-provider", "m", unknownProvDir, types.WorkspaceModeCoding, 3000)
 
-	cwd, mode, prov = resolveInitialWorkspace(ss, cfg)
-	if cwd != unknownProvDir || mode != types.WorkspaceModeCoding || prov != defaultProviderID {
-		t.Fatalf("unknown provider fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, unknownProvDir, types.WorkspaceModeCoding, defaultProviderID)
+	cwd, mode, prov = resolveInitialWorkspace(ss, vstore, cfg)
+	if cwd != unknownProvDir || mode != types.WorkspaceModeCoding || prov != "openai" {
+		t.Fatalf("unknown provider fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, unknownProvDir, types.WorkspaceModeCoding, "openai")
 	}
 
 	// A newer session with WorkspaceModeNone resolves cleanly to ("", none).
 	recordTestSession(t, ss, "openai", "gpt-5", "", types.WorkspaceModeNone, 4000)
-	cwd, mode, prov = resolveInitialWorkspace(ss, cfg)
+	cwd, mode, prov = resolveInitialWorkspace(ss, vstore, cfg)
 	if cwd != "" || mode != types.WorkspaceModeNone || prov != "openai" {
 		t.Fatalf("none workspace session: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, "openai")
 	}
 
-	// Empty session store falls back cleanly to WorkspaceModeNone (never $HOME).
+	// Empty session store falls back cleanly to WorkspaceModeNone and "" when no provider is configured.
 	emptySS := store.NewSessionStore(filepath.Join(root, "empty-sessions"))
-	cwd, mode, prov = resolveInitialWorkspace(emptySS, cfg)
-	if cwd != "" || mode != types.WorkspaceModeNone || prov != defaultProviderID {
-		t.Fatalf("empty store fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, defaultProviderID)
+	cwd, mode, prov = resolveInitialWorkspace(emptySS, emptyVault, cfg)
+	if cwd != "" || mode != types.WorkspaceModeNone || prov != "" {
+		t.Fatalf("empty store + empty vault fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, "")
+	}
+	cwd, mode, prov = resolveInitialWorkspace(emptySS, vstore, cfg)
+	if cwd != "" || mode != types.WorkspaceModeNone || prov != "openai" {
+		t.Fatalf("empty store + configured vault fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, "openai")
 	}
 }
 

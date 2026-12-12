@@ -29,7 +29,7 @@ live in providers.json beside it. Manage both under "API Keys" in the panel or w
 ` + "`albiagent keys`" + `. Environment variables are not read for credentials.
 Conversations are saved there too (never inside a workspace).
 
-  -p, --provider <id>         anthropic | openai | <custom> (default: anthropic, or the resumed session's)
+  -p, --provider <id>         anthropic | openai | <custom> (default: first configured provider, or the resumed session's)
   -m, --model <id>            model id                      (default: provider default, or the resumed session's)
       --cwd <dir>             workspace root                (default: current dir)
       --workspace-mode <mode> none | general | coding       (default: coding, or the resumed session's)

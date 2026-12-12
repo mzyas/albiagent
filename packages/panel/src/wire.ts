@@ -216,6 +216,8 @@ export interface ProviderModelConfig {
 
 export type ProviderId = string;
 
+export type ThinkingEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
 export type VaultState = "uninitialized" | "locked" | "unlocked";
 
 export type Protection = "os-keychain" | "passphrase";
@@ -239,6 +241,8 @@ export interface ProviderSecretView {
   baseURL?: string;
   /** Vault-level model override, if set. */
   model?: string;
+  /** Vault-level thinking effort override, if set. */
+  thinkingEffort?: ThinkingEffort;
   models: ProviderModelConfig[];
   headers?: ProviderHeaders;
   compat: ProviderCompat;

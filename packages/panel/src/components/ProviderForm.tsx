@@ -1,14 +1,22 @@
 import { For, Show } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
-import { connectionNote, liveModelsStamp, modelSuggestions, providerBadge, testConnectionBlock } from "../lib/vault.ts";
-import type { ProviderPatchBody, ProviderSecretView, SecretsStatus } from "../protocol.ts";
+import {
+  connectionNote,
+  liveModelsStamp,
+  modelSuggestions,
+  providerBadge,
+  testConnectionBlock,
+  thinkingEffortOptions,
+  validateProviderKeySave,
+} from "../lib/vault.ts";
+import type { ProviderPatchBody, ProviderSecretView, SecretsStatus, ThinkingEffort } from "../protocol.ts";
 import { clearDraft, getDraft, setDraft } from "../state/drafts.ts";
 import { liveModelsAsked, loadLiveModels } from "../state/models.ts";
 import { createSecretSignal, keysMsg, setSecrets } from "../state/secrets.ts";
-import { Badge, Button, Field } from "../ui/index.ts";
+import { Badge, Button, Field, Select } from "../ui/index.ts";
 
-type Editable = "baseURL" | "model";
+type Editable = "baseURL" | "model" | "thinkingEffort";
 
 export function ProviderForm(props: {
   id: string;
@@ -54,7 +62,7 @@ export function ProviderForm(props: {
       setKey("");
       // Only a field that was sent and is unchanged since becomes clean: "Clear key", saving another
       // field, or edits typed while the save was in flight keep their unsaved edits.
-      for (const field of ["baseURL", "model"] as const) {
+      for (const field of ["baseURL", "model", "thinkingEffort"] as const) {
         const sent = patch[field];
         if (sent !== undefined && getDraft(props.id)?.[field]?.trim() === sent) setDraft(props.id, field, undefined);
       }
@@ -77,13 +85,31 @@ export function ProviderForm(props: {
 
   function submit(e: SubmitEvent) {
     e.preventDefault();
+    const apiKey = key().trim();
+    const effectiveModel = shown("model").trim();
+    const effectiveEffort = shown("thinkingEffort").trim();
+    const validationErr = validateProviderKeySave({
+      apiKey,
+      model: effectiveModel,
+      thinkingEffort: effectiveEffort,
+    });
+    if (validationErr) {
+      keysMsg(validationErr, true);
+      return;
+    }
     // Only send what the user changed, so saving a key or a model never rewrites an untouched
-    // (and possibly masked) base URL.
+    // (and possibly masked) base URL. When saving an API key, also persist the chosen default
+    // model and thinking effort for this provider.
     const patch: Omit<ProviderPatchBody, "provider"> = {};
     const d = getDraft(props.id);
     if (d?.baseURL !== undefined) patch.baseURL = d.baseURL.trim();
     if (d?.model !== undefined) patch.model = d.model.trim();
-    if (key().trim()) patch.apiKey = key().trim();
+    if (d?.thinkingEffort !== undefined) patch.thinkingEffort = d.thinkingEffort.trim() as ThinkingEffort | "";
+    if (apiKey) {
+      patch.apiKey = apiKey;
+      patch.model = effectiveModel;
+      patch.thinkingEffort = effectiveEffort as ThinkingEffort;
+    }
     if (Object.keys(patch).length === 0) {
       keysMsg("Nothing to save.");
       return;
@@ -136,16 +162,36 @@ export function ProviderForm(props: {
             onInput={(v) => edit("baseURL", v)}
             placeholder={props.view.defaultBaseURL}
           />
-          <Field
-            id={`prov-${props.id}-model`}
-            label="Model override (optional)"
-            value={shown("model")}
-            onInput={(v) => edit("model", v)}
-            placeholder={props.view.defaultModel}
-            list={`prov-${props.id}-models`}
-            hint={note().hint}
-            error={note().error}
-          />
+          <div class="grid2">
+            <Field
+              id={`prov-${props.id}-model`}
+              label="Default model"
+              value={shown("model")}
+              onInput={(v) => edit("model", v)}
+              placeholder={props.view.defaultModel}
+              list={`prov-${props.id}-models`}
+              hint={note().hint}
+              error={note().error}
+            />
+            <Field id={`prov-${props.id}-effort`} label="Thinking effort">
+              <Select
+                id={`prov-${props.id}-effort`}
+                value={shown("thinkingEffort")}
+                onChange={(e) => edit("thinkingEffort", e.currentTarget.value)}
+              >
+                <option value="" selected={shown("thinkingEffort") === ""}>
+                  Select thinking effort…
+                </option>
+                <For each={thinkingEffortOptions(props.view.api)}>
+                  {(opt) => (
+                    <option value={opt.value} selected={opt.value === shown("thinkingEffort")}>
+                      {opt.label}
+                    </option>
+                  )}
+                </For>
+              </Select>
+            </Field>
+          </div>
           <datalist id={`prov-${props.id}-models`}>
             <For each={modelIds()}>{(m) => <option value={m} />}</For>
           </datalist>

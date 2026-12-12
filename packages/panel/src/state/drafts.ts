@@ -8,6 +8,7 @@ import { createSignal } from "solid-js";
 export interface ProviderDraft {
   baseURL?: string;
   model?: string;
+  thinkingEffort?: string;
 }
 
 const [all, setAll] = createSignal<Record<string, ProviderDraft>>({});

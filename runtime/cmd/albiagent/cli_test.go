@@ -94,6 +94,15 @@ func TestKeysSetKeepKeyClearAndStatus(t *testing.T) {
 		t.Fatalf("unexpected status: %s", st.out.String())
 	}
 
+	// --keep-key with --thinking-effort persists and displays thinking effort
+	eff := &fakeKeysHarness{}
+	if code := runKeys(dir, prot, false, []string{"set", "anthropic", "--keep-key", "--thinking-effort", "medium"}, eff); code != 0 {
+		t.Fatalf("expected --keep-key --thinking-effort exit 0, got %d stderr=%s", code, eff.err.String())
+	}
+	if !strings.Contains(eff.out.String(), "thinking medium") {
+		t.Fatalf("expected thinking medium in output, got: %s", eff.out.String())
+	}
+
 	// --keep-key with --base-url "" clears baseURL
 	if code := runKeys(dir, prot, false, []string{"set", "anthropic", "--keep-key", "--base-url", "https://example.test/v1"}, &fakeKeysHarness{}); code != 0 {
 		t.Fatalf("expected --keep-key set base-url exit 0")

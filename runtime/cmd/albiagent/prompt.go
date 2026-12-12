@@ -23,8 +23,6 @@ import (
 	"golang.org/x/term"
 )
 
-const defaultProviderID = "anthropic"
-
 type rootCLIArgs struct {
 	provider      string
 	model         string
@@ -330,17 +328,51 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		}
 	}
 
+	unlockVault := func() (int, bool) {
+		if !pio.Interactive {
+			return fail("the vault is locked and stdin is not a terminal; unlock it with `albiagent keys` or without --prompt", 1), false
+		}
+		pass, perr := pio.PromptHidden("Vault passphrase: ")
+		if perr != nil {
+			if errors.Is(perr, errCancelled) {
+				return fail("cancelled", 130), false
+			}
+			return fail(perr.Error(), 1), false
+		}
+		if uerr := vstore.Unlock(ctx, &pass); uerr != nil {
+			if ve, ok := errors.AsType[*vault.Error](uerr); ok {
+				return fail(ve.Message, 1), false
+			}
+			return fail("could not unlock the vault", 1), false
+		}
+		provider.RegisterVaultProviders(reg, vstore, nil, cfg)
+		return 0, true
+	}
+
+	fallbackProvider := vault.FirstConfiguredProvider(vstore, cfg)
+	needsEarlyUnlock := args.provider == "" && fallbackProvider == "" &&
+		(resumed == nil || resumed.Meta.Provider == "" || !reg.Has(resumed.Meta.Provider))
+	if needsEarlyUnlock && vstore.State() == vault.StateLocked && vstore.Protection() == vault.ProtectionPassphrase {
+		if code, ok := unlockVault(); !ok {
+			return code
+		}
+		fallbackProvider = vault.FirstConfiguredProvider(vstore, cfg)
+	}
+
 	providerID := args.provider
 	if providerID == "" {
-		providerID = defaultProviderID
+		providerID = fallbackProvider
 	}
 	modelID := args.model
 	if resumed != nil {
 		var rNote string
-		providerID, modelID, rNote = ResumeChoice(resumed.Meta, reg, defaultProviderID, args.provider, args.model)
+		providerID, modelID, rNote = ResumeChoice(resumed.Meta, reg, fallbackProvider, args.provider, args.model)
 		if rNote != "" {
 			note(rNote)
 		}
+	}
+	if providerID == "" {
+		return fail("no provider configured. Add an API key with `albiagent keys set <provider>` or pass `--provider <id>`.", 1)
 	}
 
 	def, ok := cfg.Get(providerID)
@@ -353,23 +385,9 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	}
 
 	if def.Auth != types.AuthModeNone && vstore.State() == vault.StateLocked && vstore.Protection() == vault.ProtectionPassphrase {
-		if !pio.Interactive {
-			return fail("the vault is locked and stdin is not a terminal; unlock it with `albiagent keys` or without --prompt", 1)
+		if code, ok := unlockVault(); !ok {
+			return code
 		}
-		pass, perr := pio.PromptHidden("Vault passphrase: ")
-		if perr != nil {
-			if errors.Is(perr, errCancelled) {
-				return fail("cancelled", 130)
-			}
-			return fail(perr.Error(), 1)
-		}
-		if uerr := vstore.Unlock(ctx, &pass); uerr != nil {
-			if ve, ok := errors.AsType[*vault.Error](uerr); ok {
-				return fail(ve.Message, 1)
-			}
-			return fail("could not unlock the vault", 1)
-		}
-		provider.RegisterVaultProviders(reg, vstore, nil, cfg)
 	}
 
 	if prob := vault.ProviderProblemFor(vstore, def); prob != nil {

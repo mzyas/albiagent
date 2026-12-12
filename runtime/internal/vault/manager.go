@@ -43,7 +43,38 @@ func (v *VaultStore) ProviderSecret(id string) *ProviderSecret {
 
 // ProviderProblemFor checks whether def is usable given the current vault state.
 func ProviderProblemFor(v *VaultStore, def ResolvedProviderDefinition) *ProviderProblem {
-	return ProblemWith(v, def, v.ProviderSecret(def.ID))
+	var entry *ProviderSecret
+	if v != nil {
+		entry = v.ProviderSecret(def.ID)
+	}
+	return ProblemWith(v, def, entry)
+}
+
+// FirstConfiguredProvider returns the first provider ID in config order that can currently run turns
+// (passes base URL checks and either uses auth "none" or has a stored API key), or "" when none is usable.
+func FirstConfiguredProvider(v *VaultStore, cfg *ProviderConfigStore) string {
+	defs := DefaultProviderDefinitions()
+	if cfg != nil {
+		defs = cfg.List()
+	}
+	var secrets *VaultSecrets
+	if v != nil && v.State() == StateUnlocked {
+		if all, err := v.Read(); err == nil {
+			secrets = &all
+		}
+	}
+	for _, def := range defs {
+		var entryPtr *ProviderSecret
+		if secrets != nil {
+			if e, ok := secrets.Providers[def.ID]; ok {
+				entryPtr = &e
+			}
+		}
+		if ProblemWith(v, def, entryPtr) == nil {
+			return def.ID
+		}
+	}
+	return ""
 }
 
 // ProblemWith evaluates usability for def and optional vault entry.
@@ -62,7 +93,9 @@ func ProblemWith(v *VaultStore, def ResolvedProviderDefinition, entry *ProviderS
 		return nil
 	}
 	var msg string
-	if verr := v.Error(); verr != "" {
+	if v == nil {
+		msg = fmt.Sprintf(`The %s API key is not configured in the Albiagent vault. Add it under "API Keys" in the panel, or with `+"`albiagent keys set %s`.", def.Name, def.ID)
+	} else if verr := v.Error(); verr != "" {
 		msg = fmt.Sprintf("The Albiagent vault could not be opened, so the %s API key is unavailable: %s", def.Name, verr)
 	} else if v.State() == StateLocked {
 		msg = fmt.Sprintf(`The Albiagent vault is locked, so the %s API key is unavailable. Unlock it under "API Keys" in the panel.`, def.Name)
@@ -87,6 +120,7 @@ type ProviderSecretView struct {
 	DefaultModel   string                 `json:"defaultModel"`
 	BaseURL        string                 `json:"baseURL,omitempty"`
 	Model          string                 `json:"model,omitempty"`
+	ThinkingEffort string                 `json:"thinkingEffort,omitempty"`
 	Models         []ProviderModelConfig  `json:"models"`
 	Headers        types.ProviderHeaders  `json:"headers,omitempty"`
 	Compat         ProviderCompat         `json:"compat"`
@@ -109,11 +143,12 @@ type SecretsStatus struct {
 
 // ProviderUpdate carries updates for SecretManager.SetProvider.
 type ProviderUpdate struct {
-	Provider    string
-	APIKey      *string
-	ClearAPIKey bool
-	BaseURL     *string
-	Model       *string
+	Provider       string
+	APIKey         *string
+	ClearAPIKey    bool
+	BaseURL        *string
+	Model          *string
+	ThinkingEffort *string
 }
 
 // ServiceSecretUpdate carries updates for SecretManager.SetServiceSecret.
@@ -307,6 +342,9 @@ func (m *SecretManager) Status() SecretsStatus {
 			if entryPtr.Model != "" {
 				view.Model = entryPtr.Model
 			}
+			if entryPtr.ThinkingEffort != "" {
+				view.ThinkingEffort = entryPtr.ThinkingEffort
+			}
 		}
 		if def.Headers != nil {
 			view.Headers = maskHeaders(def.Headers)
@@ -424,10 +462,11 @@ func (m *SecretManager) SetProvider(ctx context.Context, upd ProviderUpdate) (Se
 		}
 	}
 	if err := m.Vault.UpdateProvider(ctx, upd.Provider, ProviderPatch{
-		APIKey:      upd.APIKey,
-		ClearAPIKey: upd.ClearAPIKey,
-		BaseURL:     upd.BaseURL,
-		Model:       upd.Model,
+		APIKey:         upd.APIKey,
+		ClearAPIKey:    upd.ClearAPIKey,
+		BaseURL:        upd.BaseURL,
+		Model:          upd.Model,
+		ThinkingEffort: upd.ThinkingEffort,
 	}); err != nil {
 		return SecretsStatus{}, err
 	}

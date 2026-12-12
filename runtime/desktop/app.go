@@ -22,8 +22,6 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const defaultProviderID = "anthropic"
-
 // BootstrapInfo supplies the loopback API/SSE address and session token to the WebView.
 type BootstrapInfo struct {
 	BaseURL string `json:"baseUrl"`
@@ -143,7 +141,7 @@ func (a *App) startKernel(ctx context.Context) error {
 	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
 	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
 
-	cwd, wsMode, providerID := resolveInitialWorkspace(ss, cfg)
+	cwd, wsMode, providerID := resolveInitialWorkspace(ss, vstore, cfg)
 
 	vaultSecrets, err := vault.NewSecretResolver(vstore)
 	if err != nil {
@@ -159,7 +157,7 @@ func (a *App) startKernel(ctx context.Context) error {
 		Store:                ss,
 		Save:                 &saveEnabled,
 		AutoCompact:          core.DefaultAutoCompact(),
-		Provider:             providerID,
+		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
 		Cwd:                  cwd,
 		DefaultWorkspaceMode: types.WorkspaceModeNone,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
@@ -340,24 +338,26 @@ func (a *App) OpenExternal(rawURL string) error {
 	return nil
 }
 
-func resolveInitialWorkspace(ss *store.SessionStore, cfg *vault.ProviderConfigStore) (string, types.WorkspaceMode, string) {
-	providerID := defaultProviderID
-	if !cfg.Has(providerID) {
-		if ids := cfg.IDs(); len(ids) > 0 {
-			providerID = ids[0]
+func resolveInitialWorkspace(ss *store.SessionStore, vstore *vault.VaultStore, cfg *vault.ProviderConfigStore) (string, types.WorkspaceMode, string) {
+	providerID := vault.FirstConfiguredProvider(vstore, cfg)
+	isUsable := func(id string) bool {
+		if id == "" || cfg == nil {
+			return false
 		}
+		def, ok := cfg.Get(id)
+		return ok && vault.ProviderProblemFor(vstore, def) == nil
 	}
 
 	if metas, err := ss.List(store.ListFilter{}); err == nil {
 		for _, meta := range metas {
 			if meta.WorkspaceMode == types.WorkspaceModeNone || meta.Cwd == "" {
-				if meta.Provider != "" && cfg.Has(meta.Provider) {
+				if isUsable(meta.Provider) {
 					providerID = meta.Provider
 				}
 				return "", types.WorkspaceModeNone, providerID
 			}
 			if valid, err := server.CheckWorkspace(meta.Cwd); err == nil {
-				if meta.Provider != "" && cfg.Has(meta.Provider) {
+				if isUsable(meta.Provider) {
 					providerID = meta.Provider
 				}
 				mode := meta.WorkspaceMode
