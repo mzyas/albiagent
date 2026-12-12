@@ -281,7 +281,7 @@ func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.P
 	}
 }
 
-// CreateProviderFromConfig constructs one of the four built-in HTTP+SSE wire adapters.
+// CreateProviderFromConfig constructs one of the built-in wire adapters.
 func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 	switch cfg.API {
 	case types.WireAPIAnthropicMessages:

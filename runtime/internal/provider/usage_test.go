@@ -41,6 +41,18 @@ func serveSSE(t *testing.T, events ...string) *httptest.Server {
 	return srv
 }
 
+func serveAnthropicSSE(t *testing.T, events ...string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		for _, ev := range events {
+			_, _ = io.WriteString(w, formatAnthropicSSE(ev))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func runOnce(t *testing.T, p types.Provider, model string) types.Usage {
 	t.Helper()
 	res, err := p.RunTurn(context.Background(), types.TurnRequest{
@@ -114,7 +126,7 @@ func TestGoogleReportsCacheHitsApartFromInput(t *testing.T) {
 
 func TestAnthropicInputAlreadyExcludesCacheReads(t *testing.T) {
 	// Anthropic counts its input that way itself, so it is passed through as it is.
-	srv := serveSSE(t,
+	srv := serveAnthropicSSE(t,
 		`{"type":"message_start","message":{"usage":{"input_tokens":60,"cache_read_input_tokens":40}}}`,
 		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`,
 		`{"type":"message_stop"}`,
@@ -127,7 +139,7 @@ func TestAnthropicCacheWritesCountAsInput(t *testing.T) {
 	// A request that writes to the cache reports those tokens apart from input_tokens, which only covers what comes
 	// after the last breakpoint. They were processed afresh, so they are input; leaving them out would shrink the
 	// context size, and with it the pressure that decides when to compact.
-	srv := serveSSE(t,
+	srv := serveAnthropicSSE(t,
 		`{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_creation_input_tokens":55,"cache_read_input_tokens":40}}}`,
 		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`,
 		`{"type":"message_stop"}`,
@@ -136,7 +148,7 @@ func TestAnthropicCacheWritesCountAsInput(t *testing.T) {
 	assertUsage(t, runOnce(t, p, "claude-x"), 60, intPtr(40))
 
 	// A write count that arrives with the final usage replaces the first one, like the other counts do.
-	srv = serveSSE(t,
+	srv = serveAnthropicSSE(t,
 		`{"type":"message_start","message":{"usage":{"input_tokens":5,"cache_creation_input_tokens":10}}}`,
 		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":5,"cache_creation_input_tokens":95,"output_tokens":3}}`,
 		`{"type":"message_stop"}`,

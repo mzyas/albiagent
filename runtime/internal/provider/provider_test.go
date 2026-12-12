@@ -166,12 +166,19 @@ func TestAnthropicProviderStreamingAndAuthHeaders(t *testing.T) {
 }
 
 func TestOpenAICompletionsStreamingAndNullContent(t *testing.T) {
+	var secondWire map[string]any
+	hit := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit++
 		if r.URL.Path != "/v1/chat/completions" || r.URL.Query().Get("api-version") != "2026-01" {
 			t.Fatalf("unexpected URL: %s", r.URL.String())
 		}
 		if r.Header.Get("authorization") != "" {
 			t.Fatalf("expected no authorization for auth=none")
+		}
+		rawBody, _ := io.ReadAll(r.Body)
+		if hit == 2 {
+			_ = json.Unmarshal(rawBody, &secondWire)
 		}
 		w.Header().Set("content-type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\",\"content\":\"ok\"}}]}\n\n")
@@ -181,9 +188,11 @@ func TestOpenAICompletionsStreamingAndNullContent(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	reqNonNull := true
 	p := NewOpenAIProvider(OpenAIOptions{
 		Auth:    types.AuthModeNone,
 		BaseURL: srv.URL + "/v1?api-version=2026-01",
+		Compat:  OpenAICompletionsCompat{RequiresNonNullAssistantContent: &reqNonNull},
 	})
 	var deltas []types.StreamEvent
 	res, err := p.RunTurn(context.Background(), types.TurnRequest{
@@ -201,14 +210,25 @@ func TestOpenAICompletionsStreamingAndNullContent(t *testing.T) {
 		t.Fatalf("unexpected tool input: %s", res.Message.Content[1].Input)
 	}
 
-	// Verify content: null emitted for tool-call-only assistant message
-	wire := ToOpenAIMessages("sys", []types.Message{
-		{Role: "assistant", Content: []types.ContentPart{{Type: "tool_call", ID: "c1", Name: "ls", Input: json.RawMessage(`{}`)}}},
-		{Role: "user", Content: []types.ContentPart{{Type: "tool_result", CallID: "c1", Content: "ok"}}},
-	}, "gpt-5", ToOpenAIMessagesOptions{})
-	raw, _ := json.Marshal(wire[1])
-	if !strings.Contains(string(raw), `"content":null`) {
-		t.Fatalf("expected explicit content:null in %s", raw)
+	// Verify non-null assistant content emitted for tool-call-only assistant message on second turn.
+	_, err = p.RunTurn(context.Background(), types.TurnRequest{
+		Model:  "gpt-5",
+		System: "sys",
+		Messages: []types.Message{
+			{Role: "assistant", Content: []types.ContentPart{{Type: "tool_call", ID: "c1", Name: "ls", Input: json.RawMessage(`{}`)}}},
+			{Role: "user", Content: []types.ContentPart{{Type: "tool_result", CallID: "c1", Content: "ok"}}},
+		},
+	}, func(types.StreamEvent) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, ok := secondWire["messages"].([]any)
+	if !ok || len(msgs) < 2 {
+		t.Fatalf("unexpected second turn messages: %#v", secondWire["messages"])
+	}
+	asstMsg := msgs[1].(map[string]any)
+	if contentVal, hasContent := asstMsg["content"]; !hasContent || contentVal != "" {
+		t.Fatalf("expected non-null empty string content in tool-call-only assistant message, got %#v", asstMsg)
 	}
 }
 
@@ -236,7 +256,14 @@ func TestOpenAIResponsesAndGoogleStreaming(t *testing.T) {
 	}
 
 	// 2. Google Generative AI
+	var secondGoogleBody map[string]any
+	gHit := 0
 	googSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gHit++
+		rawBody, _ := io.ReadAll(r.Body)
+		if gHit == 2 {
+			_ = json.Unmarshal(rawBody, &secondGoogleBody)
+		}
 		if r.Header.Get("x-goog-api-key") != "gkey" {
 			t.Fatalf("missing x-goog-api-key header")
 		}
@@ -244,8 +271,12 @@ func TestOpenAIResponsesAndGoogleStreaming(t *testing.T) {
 			t.Fatalf("unexpected google URL: %s", r.URL.String())
 		}
 		w.Header().Set("content-type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"hmm\"}]}}]}\n\n")
-		_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ans\",\"thoughtSignature\":\"sig\"},{\"functionCall\":{\"name\":\"ls\",\"args\":{\"p\":\".\"}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2}}\n\n")
+		if gHit == 1 {
+			_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"hmm\"}]}}]}\n\n")
+			_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ans\",\"thoughtSignature\":\"c2ln\"},{\"functionCall\":{\"name\":\"ls\",\"args\":{\"p\":\".\"}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}]}\n\n")
 	}))
 	defer googSrv.Close()
 
@@ -262,15 +293,27 @@ func TestOpenAIResponsesAndGoogleStreaming(t *testing.T) {
 	if resG.StopReason != types.StopReasonToolUse || resG.Usage.OutputTokens != 5 || len(gDeltas) != 2 {
 		t.Fatalf("unexpected google result: res=%+v deltas=%+v", resG, gDeltas)
 	}
-	// Follow-up google conversion replays native parts and omits functionResponse.id because wire functionCall had no id
-	nextGoogle := ToGoogleContents([]types.Message{
-		{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}},
-		resG.Message,
-		{Role: "user", Content: []types.ContentPart{{Type: "tool_result", CallID: "gemini_call_1", Content: "ok"}}},
-	}, "gemini-2.5-pro", "google")
-	fnResp := nextGoogle[2].Parts[0]["functionResponse"].(map[string]any)
-	if _, hasID := fnResp["id"]; hasID {
-		t.Fatalf("expected omitted functionResponse.id when wire call had no id, got %+v", fnResp)
+	// Follow-up google turn replays native thoughtSignature and passes both ID and Name on functionResponse.
+	_, err = gp.RunTurn(context.Background(), types.TurnRequest{
+		Model:  "gemini-2.5-pro",
+		System: "sys",
+		Messages: []types.Message{
+			{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}},
+			resG.Message,
+			{Role: "user", Content: []types.ContentPart{{Type: "tool_result", CallID: "gemini_call_1", Content: "ok"}}},
+		},
+	}, func(types.StreamEvent) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := secondGoogleBody["contents"].([]any)
+	modelParts := contents[1].(map[string]any)["parts"].([]any)
+	if modelParts[1].(map[string]any)["thoughtSignature"] != "c2ln" {
+		t.Fatalf("expected thoughtSignature c2ln replayed natively, got %+v", modelParts[1])
+	}
+	fnResp := contents[2].(map[string]any)["parts"].([]any)[0].(map[string]any)["functionResponse"].(map[string]any)
+	if fnResp["name"] != "ls" || fnResp["id"] != "gemini_call_1" {
+		t.Fatalf("expected functionResponse with name and id, got %+v", fnResp)
 	}
 }
 

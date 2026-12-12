@@ -19,7 +19,7 @@ func runAgainstStream(t *testing.T, newProvider func(baseURL string) types.Provi
 		_, _ = io.ReadAll(r.Body)
 		w.Header().Set("content-type", "text/event-stream")
 		for _, chunk := range chunks {
-			_, _ = io.WriteString(w, "data: "+chunk+"\n\n")
+			_, _ = io.WriteString(w, formatAnthropicSSE(chunk))
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -135,8 +135,9 @@ func TestAbortAtTheEndOfAStreamIsReportedAsAbort(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.ReadAll(r.Body)
 				w.Header().Set("content-type", "text/event-stream")
-				// The last event has no blank line after it, so it is only dispatched once the body has ended.
-				_, _ = io.WriteString(w, "data: "+strings.Join(tc.chunks, "\n\ndata: ")+"\n")
+				for _, chunk := range tc.chunks {
+					_, _ = io.WriteString(w, formatAnthropicSSE(chunk))
+				}
 			}))
 			defer srv.Close()
 			ctx, cancel := context.WithCancel(context.Background())

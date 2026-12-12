@@ -1,12 +1,12 @@
 package provider
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/types"
+	"github.com/mzyas/albiagent/runtime/pkg/llm"
 )
 
 // statusError is an answer other than success from a provider's API, or an error the provider reported inside
@@ -51,58 +51,17 @@ func newStatusError(label string, status int, body string) error {
 
 // newStreamError is the error for a failure a provider reports in the middle of a stream.
 func newStreamError(message, code string) error {
-	return &statusError{text: message, overflow: code == "context_length_exceeded" || overflowMessage(strings.ToLower(message))}
+	return &statusError{text: message, overflow: code == "context_length_exceeded" || overflowMessage(message)}
 }
 
 // isContextOverflow reports whether an answer with this status and body says the prompt is too large for the
 // model. Only the statuses providers use for a request they refuse are considered, so an error that merely
 // repeats words from the user's own text does not count.
 func isContextOverflow(status int, body string) bool {
-	switch status {
-	case 400, 413, 422:
-	default:
-		return false
-	}
-	var env struct {
-		Error any `json:"error"`
-	}
-	text := body
-	if err := json.Unmarshal([]byte(body), &env); err == nil {
-		if obj, ok := env.Error.(map[string]any); ok {
-			if code, _ := obj["code"].(string); code == "context_length_exceeded" {
-				return true
-			}
-			if typ, _ := obj["type"].(string); typ == "context_length_exceeded" {
-				return true
-			}
-			if msg, ok := obj["message"].(string); ok {
-				text = msg
-			}
-		} else if msg, ok := env.Error.(string); ok {
-			text = msg
-		}
-	}
-	return overflowMessage(strings.ToLower(text))
+	return llm.IsContextOverflow(status, body)
 }
 
-// overflowMarkers are the ways providers word a prompt that is too large, in lower case.
-var overflowMarkers = []string{
-	"prompt is too long",
-	"exceed context limit",
-	"maximum context length",
-	"exceeds the context window",
-	"context length exceeded",
-	"context_length_exceeded",
-	"input is too long",
-}
-
-// overflowMessage matches the ways providers word a prompt that is too large. s is lower case.
+// overflowMessage matches the ways providers word a prompt that is too large.
 func overflowMessage(s string) bool {
-	for _, marker := range overflowMarkers {
-		if strings.Contains(s, marker) {
-			return true
-		}
-	}
-	// Google: "The input token count (N) exceeds the maximum number of tokens allowed (M)."
-	return strings.Contains(s, "input token count") && strings.Contains(s, "exceeds the maximum")
+	return llm.OverflowMessage(s)
 }

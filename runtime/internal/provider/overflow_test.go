@@ -134,7 +134,7 @@ func TestStreamedErrorsReportContextOverflow(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = w.Write([]byte("data: " + c.event + "\n\n"))
+				_, _ = w.Write([]byte(formatAnthropicSSE(c.event)))
 			}))
 			defer srv.Close()
 			_, err := c.build(srv.URL).RunTurn(context.Background(), req, func(types.StreamEvent) {})
@@ -146,7 +146,27 @@ func TestStreamedErrorsReportContextOverflow(t *testing.T) {
 }
 
 func TestAnthropicWindowExceededStopIsATruncatedOutput(t *testing.T) {
-	if got := mapAnthropicStop("model_context_window_exceeded"); got != types.StopReasonMaxTokens {
-		t.Fatalf("stop reason = %q, want max_tokens", got)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, ev := range []string{
+			`{"type":"message_start","message":{"usage":{"input_tokens":1}}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"model_context_window_exceeded"},"usage":{"output_tokens":1}}`,
+			`{"type":"message_stop"}`,
+		} {
+			_, _ = w.Write([]byte(formatAnthropicSSE(ev)))
+		}
+	}))
+	defer srv.Close()
+
+	p := NewAnthropicProvider(AnthropicOptions{APIKey: "k", BaseURL: srv.URL})
+	res, err := p.RunTurn(context.Background(), types.TurnRequest{
+		Model:    "claude-x",
+		Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
+	}, func(types.StreamEvent) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StopReason != types.StopReasonMaxTokens {
+		t.Fatalf("stop reason = %q, want %q", res.StopReason, types.StopReasonMaxTokens)
 	}
 }
