@@ -240,6 +240,11 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
     }
     case "secrets_changed":
       return;
+    // Model requests are tracked in `activity.ts`. `request_end` comes before the step's `assistant_end`, so it
+    // must not settle the answer that is streaming: `assistant_end` would then add it a second time.
+    case "request_start":
+    case "request_end":
+      return;
   }
 
   // Every other event ends whatever assistant message was streaming.

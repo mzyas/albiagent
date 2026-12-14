@@ -421,6 +421,17 @@ func (s *PanelServer) serveHTTP(w http.ResponseWriter, r *http.Request, allowedH
 		return
 	}
 
+	// What the session's next request to the model is made of, estimated (`ContextBreakdown` in the panel's wire.ts).
+	if r.Method == http.MethodGet && escapedPath == "/context" {
+		ms := s.targetSession(q.Get("session"))
+		if ms == nil {
+			noSuchSession(w)
+			return
+		}
+		replyJSON(w, http.StatusOK, ms.Session.ContextBreakdown())
+		return
+	}
+
 	if strings.HasPrefix(escapedPath, "/workspace/") {
 		if r.Method == http.MethodGet {
 			ms := s.targetSession(q.Get("session"))

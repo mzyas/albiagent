@@ -589,6 +589,19 @@ func TestSessionsCommandsCheckpointsTasksAndBindFailure(t *testing.T) {
 	if tc, _, tb := httpReq(t, base, http.MethodGet, "/tasks?session="+sid, srv.Token, "", nil); tc != 200 || !strings.Contains(tb, bgTask.ID) {
 		t.Fatalf("GET /tasks missing task: %d %s", tc, tb)
 	}
+
+	// GET /context: the estimated make-up of the next request; an unknown session is a 404.
+	if cc, _, cb := httpReq(t, base, http.MethodGet, "/context?session="+sid, srv.Token, "", nil); cc != 200 {
+		t.Fatalf("GET /context failed: %d %s", cc, cb)
+	} else {
+		var breakdown core.ContextBreakdown
+		if err := json.Unmarshal([]byte(cb), &breakdown); err != nil || breakdown.Estimated <= 0 || len(breakdown.Parts) == 0 {
+			t.Fatalf("GET /context returned no breakdown: %v %s", err, cb)
+		}
+	}
+	if cc, _, _ := httpReq(t, base, http.MethodGet, "/context?session=no_such_session", srv.Token, "", nil); cc != http.StatusNotFound {
+		t.Fatalf("GET /context for an unknown session must return 404, got %d", cc)
+	}
 	if cc, _, cb := httpJSON(t, base, http.MethodPost, "/command", srv.Token, map[string]any{
 		"session": sid, "type": "cancel_task", "id": bgTask.ID,
 	}); cc != 202 || !strings.Contains(cb, `"cancelled":true`) {

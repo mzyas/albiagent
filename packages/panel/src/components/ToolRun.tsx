@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { toJson } from "../lib/format.ts";
 import { toolSummary } from "../lib/tools.ts";
 import type { ToolCall } from "../state/chat.ts";
@@ -30,13 +30,38 @@ function phaseLabel(call: ToolCall, phase: Phase): string {
   return parts.length > 0 ? `running · ${parts.join(" · ")}` : PHASE_LABEL.running;
 }
 
-function ToolRow(props: { call: ToolCall }) {
+/** How long the "just finished" mark stays on a row: as long as its animation. */
+const SETTLED_MS = 900;
+
+function ToolRow(props: { call: ToolCall; enter?: boolean }) {
   const phase = () => phaseOf(props.call);
+  // A row that finishes while it is on screen gets a moment of feedback. Rows that mount already finished
+  // (history, or scrolled back into view) do not: `on` with `defer` skips the first value.
+  const [settled, setSettled] = createSignal<"done" | "failed" | undefined>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(
+    on(
+      phase,
+      (now, before) => {
+        if ((before === "running" || before === "waiting") && (now === "done" || now === "failed")) {
+          setSettled(now);
+          if (timer !== undefined) clearTimeout(timer);
+          timer = setTimeout(() => setSettled(undefined), SETTLED_MS);
+        }
+      },
+      { defer: true },
+    ),
+  );
+  onCleanup(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
   return (
     <Disclosure
       variant="card"
       class="tool"
       data-phase={phase()}
+      data-settled={settled()}
+      data-enter={props.enter ? "true" : undefined}
       unmountOnClose
       bodyClass="tool-body"
       summary={
@@ -72,14 +97,18 @@ function ToolRow(props: { call: ToolCall }) {
 }
 
 /** A block of tool calls: one call is a row; several read-only calls fold into one summary. */
-export function ToolRun(props: { calls: ToolCall[] }) {
+export function ToolRun(props: { calls: ToolCall[]; enter?: boolean }) {
   const failed = createMemo(() => props.calls.filter((c) => c.result?.isError).length);
   const active = createMemo(() => props.calls.filter((c) => !c.result).length);
   return (
-    <Show when={props.calls.length > 1} fallback={<ToolRow call={props.calls[0] as ToolCall} />}>
+    <Show
+      when={props.calls.length > 1}
+      fallback={<ToolRow call={props.calls[0] as ToolCall} {...(props.enter ? { enter: true } : {})} />}
+    >
       <Disclosure
         variant="card"
         class="tool-group"
+        data-enter={props.enter ? "true" : undefined}
         unmountOnClose
         bodyClass="tool-group-body"
         summary={

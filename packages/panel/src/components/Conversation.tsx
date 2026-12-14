@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js";
+import { createComputed, createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js";
 import { truncate } from "../lib/format.ts";
 import { forkActiveSession, retryTurn } from "../state/actions.ts";
 import type { Item } from "../state/chat.ts";
@@ -13,11 +13,22 @@ import { Welcome } from "./Welcome.tsx";
 
 type Of<K extends Item["kind"]> = Extract<Item, { kind: K }>;
 
-function UserMessage(props: { item: Of<"user">; editable: boolean }) {
+// ---- entrances -----------------------------------------------------------------------------------
+// A message slides in once, when it arrives. The list is virtual, so rows are created again whenever they
+// scroll back into view; `seen` remembers what has been shown. Whatever a snapshot brings (the history, a
+// reconnect, a compaction) is marked seen as a whole: the store replaces `items` then, and only then.
+const seen = new WeakSet<object>();
+function isNew(item: Item): boolean {
+  if (seen.has(item)) return false;
+  seen.add(item);
+  return true;
+}
+
+function UserMessage(props: { item: Of<"user">; editable: boolean; enter: boolean }) {
   const canFork = () => Boolean(props.item.nodeId && sessions()?.canCreate !== false && activeId());
   const canRollback = () => Boolean(props.item.nodeId);
   return (
-    <div class="msg-row user">
+    <div class="msg-row user" data-enter={props.enter ? "true" : undefined}>
       <div class="msg user" data-insert={props.item.insertKind === "insert" ? "true" : undefined}>
         <Show when={props.item.insertKind === "insert"}>
           <div class="insert-tag-row">
@@ -75,7 +86,7 @@ function UserMessage(props: { item: Of<"user">; editable: boolean }) {
   );
 }
 
-function AssistantMessage(props: { item: Of<"assistant"> }) {
+function AssistantMessage(props: { item: Of<"assistant">; enter: boolean }) {
   const [reasoningOpen, setReasoningOpen] = createSignal(props.item.live);
   const [copied, setCopied] = createSignal(false);
   let copyTimer: number | undefined;
@@ -107,7 +118,7 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
   }
 
   return (
-    <div class="msg-row assistant">
+    <div class="msg-row assistant" data-enter={props.enter ? "true" : undefined}>
       <div class="msg assistant">
         <Show when={props.item.reasoning}>
           <Disclosure
@@ -135,7 +146,13 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
       <Show when={canCopy() || canAct()}>
         <div class="msg-actions">
           <Show when={canCopy()}>
-            <Button variant="ghost" class="edit" title="Copy response text" onClick={copyText}>
+            <Button
+              variant="ghost"
+              class="edit"
+              title="Copy response text"
+              data-copied={copied() ? "true" : undefined}
+              onClick={copyText}
+            >
               {copied() ? "Copied" : "Copy"}
             </Button>
           </Show>
@@ -176,27 +193,34 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
 }
 
 function ItemView(props: { item: Item; editable: boolean }) {
+  // Decided once, when the row is created.
+  const enter = isNew(props.item);
+  const enterAttr = enter ? "true" : undefined;
   return (
     <Switch>
       <Match when={props.item.kind === "user" && props.item}>
-        {(i) => <UserMessage item={i() as Of<"user">} editable={props.editable} />}
+        {(i) => <UserMessage item={i() as Of<"user">} editable={props.editable} enter={enter} />}
       </Match>
       <Match when={props.item.kind === "assistant" && props.item}>
-        {(i) => <AssistantMessage item={i() as Of<"assistant">} />}
+        {(i) => <AssistantMessage item={i() as Of<"assistant">} enter={enter} />}
       </Match>
       <Match when={props.item.kind === "tools" && props.item}>
-        {(i) => <ToolRun calls={(i() as Of<"tools">).calls} />}
+        {(i) => <ToolRun calls={(i() as Of<"tools">).calls} enter={enter} />}
       </Match>
       <Match when={props.item.kind === "notice" && props.item}>
         {(i) => (
-          <div class="notice" data-lines={(i() as Of<"notice">).text.includes("\n") ? "many" : "one"}>
+          <div
+            class="notice"
+            data-enter={enterAttr}
+            data-lines={(i() as Of<"notice">).text.includes("\n") ? "many" : "one"}
+          >
             {(i() as Of<"notice">).text}
           </div>
         )}
       </Match>
       <Match when={props.item.kind === "error" && props.item}>
         {(i) => (
-          <div class="msg error" role="alert">
+          <div class="msg error" role="alert" data-enter={enterAttr}>
             {(i() as Of<"error">).text}
           </div>
         )}
@@ -211,6 +235,17 @@ export function Conversation() {
 
   /** Only the last message can be edited: nothing before it can be taken back. */
   const lastUser = createMemo(() => chat.items.findLastIndex((i) => i.kind === "user"));
+
+  // A new `items` array is a snapshot (or a reset): it is history, nothing in it slides in. Pushing to the array
+  // does not run this, so what arrives afterwards does. Computed, so it runs before the rows are created.
+  createComputed(
+    on(
+      () => chat.items,
+      (items) => {
+        for (const it of items) seen.add(it);
+      },
+    ),
+  );
 
   return (
     <main class="conversation" aria-label="Conversation" aria-live="polite">

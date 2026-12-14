@@ -11,7 +11,7 @@ export function Markdown(props: { text: string; live?: boolean }) {
   const md = createStreamingMarkdown();
   const parsed = createMemo(() => updateStreamingMarkdown(md, props.text, props.live ?? false));
   return (
-    <div class="md">
+    <div class="md" data-live={props.live ? "true" : undefined}>
       <For each={parsed().frozen}>{(t) => <Block t={t} />}</For>
       <Index each={parsed().tail}>{(t) => <Block t={t()} />}</Index>
     </div>

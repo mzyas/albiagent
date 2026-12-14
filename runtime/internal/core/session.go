@@ -1807,12 +1807,12 @@ func (s *Session) runSteps(ctx context.Context) (bool, error) {
 		s.live = &liveBuffer{}
 		s.mu.Unlock()
 
-		res, turnErr := prov.RunTurn(ctx, types.TurnRequest{
+		res, turnErr := s.trackedRunTurn(ctx, prov, types.TurnRequest{
 			Model:    model,
 			System:   system,
 			Messages: messages,
 			Tools:    tools,
-		}, func(ev types.StreamEvent) {
+		}, RequestPurposeStep, step, func(ev types.StreamEvent) {
 			s.emitApplying(func() {
 				if s.live == nil {
 					return
@@ -2663,23 +2663,39 @@ func (s *Session) commitUserMessage(text, kind, source string) string {
 	return nodeID
 }
 
-func (s *Session) buildSystemPrompt() string {
+// systemPromptParts are the pieces the system prompt is made of, in order: the session's own prompt (and the
+// workspace sentence), the capability packs' prompts, then the workspace's instruction files.
+type systemPromptParts struct {
+	base         []string
+	packs        []PackPrompt
+	instructions []InstructionFile
+}
+
+func (s *Session) systemPromptParts() systemPromptParts {
 	s.mu.Lock()
 	cwd := s.cwd
 	wsMode := s.workspaceMode
 	rawInst := append([]InstructionFile(nil), s.rawInstructions...)
 	s.mu.Unlock()
 
-	parts := []string{s.baseSystem}
+	base := []string{s.baseSystem}
 	if !s.customSystem {
 		if wsMode == types.WorkspaceModeNone {
-			parts = append(parts, "No workspace folder is attached to this session. Answer directly when no local files are needed; if the task requires reading or writing local files, or saving intermediate or final artifacts (such as Markdown, HTML, data, or code), ask the user to attach a workspace folder first.")
+			base = append(base, "No workspace folder is attached to this session. Answer directly when no local files are needed; if the task requires reading or writing local files, or saving intermediate or final artifacts (such as Markdown, HTML, data, or code), ask the user to attach a workspace folder first.")
 		} else if !s.toolRegistry.HasPack("workspace") && !s.toolRegistry.HasPack("coding") {
-			parts = append(parts, fmt.Sprintf("Workspace: %s (platform: %s). Use the provided workspace tools to inspect and change files inside this directory.", cwd, runtime.GOOS))
+			base = append(base, fmt.Sprintf("Workspace: %s (platform: %s). Use the provided workspace tools to inspect and change files inside this directory.", cwd, runtime.GOOS))
 		}
 	}
-	parts = append(parts, s.toolRegistry.Prompts()...)
-	return WithInstructions(strings.Join(parts, "\n\n"), rawInst)
+	return systemPromptParts{base: base, packs: s.toolRegistry.PackPrompts(), instructions: rawInst}
+}
+
+func (s *Session) buildSystemPrompt() string {
+	p := s.systemPromptParts()
+	parts := slices.Clone(p.base)
+	for _, pp := range p.packs {
+		parts = append(parts, pp.Prompt)
+	}
+	return WithInstructions(strings.Join(parts, "\n\n"), p.instructions)
 }
 
 // WorkspaceUpdate describes an atomic workspace attachment or one-way upgrade on an idle Session.

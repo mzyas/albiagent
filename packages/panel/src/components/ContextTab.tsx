@@ -9,6 +9,7 @@ import { chat } from "../state/store.ts";
 import { openPane, setWorkspaceDialogOpen } from "../state/ui.ts";
 import { changes, dataOf, openFile } from "../state/workspace.ts";
 import { Badge, Button } from "../ui/index.ts";
+import { ContextStack } from "./ContextStack.tsx";
 
 /** What the model is working with: the workspace, the instructions it was given, and how much it has used. */
 export function ContextTab() {
@@ -119,6 +120,11 @@ export function ContextTab() {
           </ul>
         </section>
       </Show>
+
+      <section>
+        <h3>What the next request carries</h3>
+        <ContextStack />
+      </section>
 
       <section>
         <h3>Tokens</h3>

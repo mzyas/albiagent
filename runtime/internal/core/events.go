@@ -9,7 +9,7 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
-// KernelEventType enumerates all 19 kernel event types emitted by Session.
+// KernelEventType enumerates the kernel event types emitted by Session.
 type KernelEventType string
 
 const (
@@ -32,6 +32,27 @@ const (
 	EventStatus           KernelEventType = "status"
 	EventNotice           KernelEventType = "notice"
 	EventError            KernelEventType = "error"
+	// EventRequestStart and EventRequestEnd bracket one request to the model: a step of a turn or the summary
+	// request of a compaction. The end comes before the step's assistant_end.
+	EventRequestStart KernelEventType = "request_start"
+	EventRequestEnd   KernelEventType = "request_end"
+)
+
+// RequestPurpose says why the session asked the model.
+type RequestPurpose string
+
+const (
+	RequestPurposeStep    RequestPurpose = "step"
+	RequestPurposeSummary RequestPurpose = "summary"
+)
+
+// RequestOutcome is how a model request ended.
+type RequestOutcome string
+
+const (
+	RequestOutcomeOK      RequestOutcome = "ok"
+	RequestOutcomeError   RequestOutcome = "error"
+	RequestOutcomeAborted RequestOutcome = "aborted"
 )
 
 // IsTransient reports whether t is a streaming/ephemeral event excluded from Snapshot.Log.
@@ -97,6 +118,15 @@ type KernelEvent struct {
 	WorkspaceMode types.WorkspaceMode
 	Instructions  []types.InstructionInfo
 	Skills        []types.SkillInfo
+
+	// request_start / request_end (ID, Provider, Model, Usage and StopReason above are shared). Step counts
+	// from 0 and is sent for step requests only.
+	Step         int
+	Purpose      RequestPurpose
+	At           int64 // request_start: Unix milliseconds
+	Outcome      RequestOutcome
+	DurationMs   int64
+	FirstTokenMs *int64 // request_end: nil when nothing streamed
 }
 
 func marshalEventNoEscape(v any) ([]byte, error) {
@@ -237,6 +267,30 @@ func (e KernelEvent) toWireMap() map[string]any {
 		m["state"] = e.State
 		if e.CanRetry != nil {
 			m["canRetry"] = *e.CanRetry
+		}
+	case EventRequestStart:
+		m["id"] = e.ID
+		m["purpose"] = e.Purpose
+		m["provider"] = e.Provider
+		m["model"] = e.Model
+		m["at"] = e.At
+		if e.Purpose == RequestPurposeStep {
+			m["step"] = e.Step
+		}
+	case EventRequestEnd:
+		m["id"] = e.ID
+		m["purpose"] = e.Purpose
+		m["outcome"] = e.Outcome
+		m["durationMs"] = e.DurationMs
+		if e.Purpose == RequestPurposeStep {
+			m["step"] = e.Step
+		}
+		if e.FirstTokenMs != nil {
+			m["firstTokenMs"] = *e.FirstTokenMs
+		}
+		if e.Outcome == RequestOutcomeOK {
+			m["usage"] = e.Usage
+			m["stopReason"] = e.StopReason
 		}
 	default:
 		panic(fmt.Sprintf("unknown KernelEventType %q", e.Type))

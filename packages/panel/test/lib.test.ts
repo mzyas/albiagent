@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatTokens, truncate } from "../src/lib/format.ts";
+import { contextBar } from "../src/lib/context.ts";
+import { formatDuration, formatTokens, truncate } from "../src/lib/format.ts";
 import { decodeEntities, safeHref } from "../src/lib/markdown.ts";
 import { approvalBody, toolSummary } from "../src/lib/tools.ts";
 import {
@@ -401,4 +402,45 @@ test("activeModelContextWindow and formatContextUsage show window percentage whe
   assert.equal(activeModelContextWindow(st, "gem", "unlisted", live), undefined);
   assert.equal(formatContextUsage(50_000, 200_000), "50k / 200k (25%)");
   assert.equal(formatContextUsage(50_000, undefined), "50k");
+});
+
+test("formatDuration picks the unit a person reads at a glance", () => {
+  assert.equal(formatDuration(-5), "0ms");
+  assert.equal(formatDuration(850), "850ms");
+  assert.equal(formatDuration(2140), "2.1s");
+  assert.equal(formatDuration(34_400), "34s");
+  assert.equal(formatDuration(125_000), "2m 05s");
+});
+
+test("contextBar spans the window when known, otherwise the larger of the estimate and the trigger", () => {
+  const parts = [
+    { key: "system" as const, tokens: 2000 },
+    { key: "user" as const, tokens: 8000, count: 3 },
+  ];
+  const withWindow = contextBar({ window: 100_000, trigger: 80_000, reported: 0, estimated: 10_000, parts });
+  assert.equal(withWindow.ofWindow, true);
+  assert.equal(withWindow.scale, 100_000);
+  assert.equal(withWindow.usedPercent, 10);
+  assert.equal(withWindow.triggerPercent, 80);
+  assert.deepEqual(
+    withWindow.segments.map((s) => s.percent),
+    [2, 8],
+  );
+  assert.equal(withWindow.segments[1]?.count, 3);
+
+  const noWindow = contextBar({ window: 0, trigger: 20_000, reported: 0, estimated: 10_000, parts });
+  assert.equal(noWindow.ofWindow, false);
+  assert.equal(noWindow.scale, 20_000);
+  assert.equal(noWindow.usedPercent, undefined);
+  assert.equal(noWindow.triggerPercent, 100);
+
+  const tiny = contextBar({
+    window: 1_000_000,
+    trigger: 0,
+    reported: 0,
+    estimated: 10,
+    parts: [{ key: "system", tokens: 10 }],
+  });
+  assert.equal(tiny.segments[0]?.percent, 0.4, "a non-empty slice stays visible");
+  assert.equal(tiny.triggerPercent, undefined);
 });

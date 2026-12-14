@@ -83,6 +83,10 @@ export interface SkillInfo {
 
 export type WorkspaceMode = "none" | "general" | "coding";
 
+/** Why the session asked the model: a step of a turn, or the summary of a compaction. */
+export type RequestPurpose = "step" | "summary";
+export type RequestOutcome = "ok" | "error" | "aborted";
+
 /** Events are what the page consumes: one per thing that happens in a session. */
 export type KernelEvent =
   | { type: "user"; text: string; nodeId?: string; kind?: string; source?: string }
@@ -126,6 +130,34 @@ export type KernelEvent =
     }
   /** `canRetry` is set when the session goes idle. */
   | { type: "status"; state: "idle" | "running"; canRetry?: boolean }
+  /**
+   * One request to the model begins (`step` counts from 0 and is sent for step requests only). `at` is Unix
+   * milliseconds on the kernel's clock.
+   */
+  | {
+      type: "request_start";
+      id: string;
+      purpose: RequestPurpose;
+      step?: number;
+      provider: string;
+      model: string;
+      at: number;
+    }
+  /**
+   * The request with that `id` ended. It comes before the step's `assistant_end`. `firstTokenMs` is missing when
+   * nothing streamed; `usage` and `stopReason` are sent for an `ok` outcome only.
+   */
+  | {
+      type: "request_end";
+      id: string;
+      purpose: RequestPurpose;
+      step?: number;
+      outcome: RequestOutcome;
+      durationMs: number;
+      firstTokenMs?: number;
+      usage?: Usage;
+      stopReason?: StopReason;
+    }
   | { type: "notice"; text: string }
   | { type: "error"; message: string };
 
@@ -150,6 +182,41 @@ export interface Snapshot {
   /** Loaded domain skills (catalog names and descriptions only). */
   skills?: SkillInfo[];
   canRetry: boolean;
+}
+
+/** One slice of what the next request to the model is made of (`ContextPartKey` in `internal/core/breakdown.go`). */
+export type ContextPartKey =
+  | "system"
+  | "toolPrompts"
+  | "skills"
+  | "instructions"
+  | "tools"
+  | "summary"
+  | "user"
+  | "assistant"
+  | "toolCalls"
+  | "toolResults"
+  | "cleared";
+
+export interface ContextPart {
+  key: ContextPartKey;
+  tokens: number;
+  /** Messages (user, assistant, summary) or blocks (tool calls and results) in it; left out for the system prompt. */
+  count?: number;
+}
+
+/** `GET /context?session=`: the next request's make-up, estimated the way automatic compaction estimates it. */
+export interface ContextBreakdown {
+  /** The model's context window in tokens; 0 when not configured. */
+  window: number;
+  /** Where automatic compaction starts; 0 when the session does not compact by itself. */
+  trigger: number;
+  /** The latest request as the provider counted it; 0 before the first reply and after a compaction. */
+  reported: number;
+  /** The sum of `parts`. */
+  estimated: number;
+  /** In a fixed order: the system prompt and tool definitions first, then the history. Empty parts are left out. */
+  parts: ContextPart[];
 }
 
 // ---- vault ------------------------------------------------------------------------------------

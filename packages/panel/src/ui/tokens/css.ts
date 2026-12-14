@@ -77,6 +77,7 @@ export function generateTokensCss(): string {
 function inferDtcgType(groupKey: string, value: string): string {
   if (groupKey === "font") return "fontFamily";
   if (groupKey === "motion") return "duration";
+  if (groupKey === "easing") return "cubicBezier";
   if (groupKey === "leading" || groupKey === "z") return "number";
   if (groupKey === "shadow") return value.startsWith("rgb") ? "color" : "shadow";
   if (value.startsWith("#") || value.startsWith("rgb")) return "color";

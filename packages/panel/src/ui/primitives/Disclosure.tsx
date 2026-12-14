@@ -14,6 +14,10 @@ export interface DisclosureProps {
   summaryClass?: string;
   bodyClass?: string;
   "data-phase"?: string;
+  /** Set when the element should play its entrance (the page's styles decide what that is). */
+  "data-enter"?: string;
+  /** A short-lived mark of a state just reached, e.g. a tool that just finished. */
+  "data-settled"?: string;
   children: JSX.Element;
 }
 
@@ -43,6 +47,8 @@ export function Disclosure(props: DisclosureProps) {
       ref={details}
       class={classes()}
       data-phase={props["data-phase"]}
+      data-enter={props["data-enter"]}
+      data-settled={props["data-settled"]}
       onToggle={(e) => {
         const next = e.currentTarget.open;
         if (!controlled()) setInternalOpen(next);

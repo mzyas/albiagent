@@ -1674,6 +1674,481 @@
     }
   }
 
+  /* ---- behaviour: run phase, activity, context bar ---- */
+  /* Static looks here; every animation is in the `no-preference` block below, so nothing moves for a user who
+     asked for reduced motion. */
+
+  .topbar {
+    position: relative;
+  }
+  .topbar[data-offline="true"]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, var(--al-status-danger), transparent) no-repeat;
+    background-size: 30% 100%;
+    background-position: 50% 0;
+  }
+
+  .run-phase,
+  .activity-now {
+    --phase-color: var(--al-accent-working);
+  }
+  :is(.run-phase, .activity-now):is([data-phase="approval"], [data-phase="compacting"]) {
+    --phase-color: var(--al-accent-attention);
+  }
+  :is(.run-phase, .activity-now)[data-phase="disconnected"] {
+    --phase-color: var(--al-status-danger);
+  }
+  :is(.run-phase, .activity-now)[data-phase="idle"] {
+    --phase-color: var(--al-fg-muted);
+  }
+
+  .run-phase {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 26px;
+    padding: 2px 10px 2px 8px;
+    overflow: hidden;
+    border: 0;
+    border-radius: var(--al-radius-full);
+    background: color-mix(in srgb, var(--phase-color) 13%, transparent);
+    color: var(--al-fg-primary);
+    font: inherit;
+    font-size: var(--al-text-sm);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .run-phase:hover {
+    background: color-mix(in srgb, var(--phase-color) 22%, transparent);
+  }
+  .run-phase-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--phase-color);
+  }
+  .run-phase-step {
+    color: var(--al-fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .run-phase-time {
+    min-width: 4ch;
+    text-align: right;
+    color: var(--al-fg-muted);
+    font: var(--al-text-xs) var(--al-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .run-phase:is([data-phase="waiting"], [data-phase="compacting"])::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 45%;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in srgb, var(--phase-color) 26%, transparent),
+      transparent
+    );
+    transform: translateX(-110%);
+  }
+
+  .activity-now {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--al-space-2);
+  }
+  .activity-now-model {
+    font: var(--al-text-xs) var(--al-font-mono);
+  }
+
+  /* The context bar: one slice per part of the next request. */
+  .ctx-bar {
+    position: relative;
+    display: flex;
+    height: 10px;
+    overflow: hidden;
+    border-radius: var(--al-radius-full);
+    background: var(--al-bg-sunken);
+  }
+  .ctx-stack[data-compact] .ctx-bar {
+    height: 8px;
+  }
+  .ctx-seg {
+    flex: none;
+    height: 100%;
+  }
+  .ctx-seg + .ctx-seg {
+    box-shadow: inset 1px 0 0 var(--al-bg-pane);
+  }
+  .ctx-trigger {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--al-accent-attention);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="system"] {
+    background: color-mix(in srgb, var(--al-fg-muted) 75%, transparent);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="tools"] {
+    background: color-mix(in srgb, var(--al-fg-muted) 55%, transparent);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="toolPrompts"] {
+    background: color-mix(in srgb, var(--al-fg-muted) 40%, transparent);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="skills"] {
+    background: color-mix(in srgb, var(--al-fg-muted) 28%, transparent);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="instructions"] {
+    background: color-mix(in srgb, var(--al-accent-attention) 45%, transparent);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="summary"] {
+    background: color-mix(in srgb, var(--al-status-success) 65%, transparent);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="user"] {
+    background: var(--al-accent-working);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="assistant"] {
+    background: color-mix(in srgb, var(--al-accent-working) 55%, transparent);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="toolCalls"] {
+    background: color-mix(in srgb, var(--al-accent-attention) 65%, transparent);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="toolResults"] {
+    background: var(--al-accent-attention);
+  }
+  :is(.ctx-seg, .ctx-swatch)[data-key="cleared"] {
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--al-accent-attention) 45%, transparent) 0 3px,
+      transparent 3px 6px
+    );
+  }
+  .ctx-summary {
+    margin: 6px 0 0;
+    font-size: var(--al-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  .ctx-legend {
+    list-style: none;
+    display: grid;
+    gap: 3px;
+    margin: 10px 0 0;
+    padding: 0;
+    font-size: var(--al-text-sm);
+  }
+  .ctx-legend li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ctx-legend li[data-fixed] + li:not([data-fixed]) {
+    margin-top: 6px;
+  }
+  .ctx-swatch {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+  }
+  .ctx-name {
+    flex: 1;
+    min-width: 0;
+  }
+  .ctx-tokens {
+    font-family: var(--al-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The request list: one row per request, waiting and streaming time to scale. */
+  .req-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--al-space-3);
+    margin: 10px 0 6px;
+    font-size: var(--al-text-xs);
+    color: var(--al-fg-muted);
+  }
+  .req-legend i {
+    display: inline-block;
+    width: 14px;
+    height: 6px;
+    margin-right: 4px;
+    border-radius: 3px;
+    vertical-align: middle;
+  }
+  .req-list {
+    list-style: none;
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+  }
+  .req {
+    display: grid;
+    grid-template-columns: 5.2em minmax(0, 1fr) 4.4em 5.2em;
+    align-items: center;
+    gap: var(--al-space-2);
+    padding: 3px var(--al-space-1);
+    border-radius: var(--al-radius-sm);
+    font-size: var(--al-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+  .req:hover {
+    background: var(--al-bg-sunken);
+  }
+  .req[data-turn-start="true"] {
+    margin-bottom: var(--al-space-1);
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--al-border-subtle);
+  }
+  .req-label {
+    white-space: nowrap;
+    color: var(--al-fg-muted);
+  }
+  .req[data-purpose="summary"] .req-label {
+    color: var(--al-accent-attention-fg);
+  }
+  .req-track {
+    display: flex;
+    height: 8px;
+    overflow: hidden;
+    border-radius: var(--al-radius-full);
+    background: var(--al-bg-sunken);
+  }
+  .req-track > span {
+    height: 100%;
+  }
+  .req-wait {
+    background: color-mix(in srgb, var(--al-fg-muted) 45%, transparent);
+  }
+  .req-stream {
+    background: var(--al-accent-working);
+  }
+  .req[data-outcome="error"] :is(.req-wait, .req-stream) {
+    background: color-mix(in srgb, var(--al-status-danger) 70%, transparent);
+  }
+  .req[data-outcome="aborted"] :is(.req-wait, .req-stream) {
+    background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--al-fg-muted) 55%, transparent) 0 3px,
+      transparent 3px 6px
+    );
+  }
+  .req-time,
+  .req-out {
+    overflow: hidden;
+    text-align: right;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--al-fg-muted);
+    font: var(--al-text-xs) var(--al-font-mono);
+  }
+  .req[data-outcome="error"] .req-out {
+    color: var(--al-status-danger);
+  }
+
+  /* The streaming answer ends in a caret. */
+  .md[data-live="true"] > :is(p, h3, h4, h5):last-child::after,
+  .md[data-live="true"] > :is(ul, ol):last-child > li:last-child::after {
+    content: "";
+    display: inline-block;
+    width: 0.45em;
+    height: 1.05em;
+    margin-left: 2px;
+    border-radius: 1px;
+    vertical-align: text-bottom;
+    background: var(--al-accent-working);
+    opacity: 0.75;
+  }
+
+  /* Feedback on a tool that just finished, and on a copied reply. */
+  .tool[data-settled="done"] > summary .tool-phase {
+    display: inline-block;
+    color: var(--al-status-success);
+  }
+  .msg-row .edit[data-copied="true"] {
+    color: var(--al-status-success);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-enter="true"] {
+      animation: al-rise-in var(--al-motion-slow) var(--al-easing-standard) both;
+    }
+    .pane [role="tabpanel"] > * {
+      animation: al-fade-in var(--al-motion-normal) var(--al-easing-standard);
+    }
+
+    .topbar[data-offline="true"]::after {
+      animation: al-scan 1.4s linear infinite;
+    }
+    .run-phase {
+      transition: background-color var(--al-motion-normal) var(--al-easing-standard);
+    }
+    .run-phase-label {
+      animation: al-fade-in var(--al-motion-normal) var(--al-easing-standard);
+    }
+    :is(.run-phase, .activity-now):not([data-phase="idle"]) .run-phase-dot {
+      animation: al-breathe 1.6s ease-in-out infinite;
+      transition: background-color var(--al-motion-normal);
+    }
+    :is(.run-phase, .activity-now)[data-phase="approval"] .run-phase-dot {
+      animation: al-ring 1.4s ease-out infinite;
+    }
+    .run-phase:is([data-phase="waiting"], [data-phase="compacting"])::after {
+      animation: al-sweep 1.6s var(--al-easing-standard) infinite;
+    }
+
+    .ctx-seg {
+      transition: width var(--al-motion-slow) var(--al-easing-standard);
+    }
+    .ctx-trigger {
+      transition: left var(--al-motion-slow) var(--al-easing-standard);
+    }
+    /* The clock ticks every 250ms: a linear transition as long as the tick makes a running row grow smoothly. */
+    .req-track > span {
+      transition: width 250ms linear;
+    }
+    .req[data-outcome="live"] .req-wait {
+      animation: al-pulse 1.2s ease-in-out infinite;
+    }
+
+    .md[data-live="true"] > :is(p, h3, h4, h5):last-child::after,
+    .md[data-live="true"] > :is(ul, ol):last-child > li:last-child::after {
+      animation: al-caret 1s steps(1) infinite;
+    }
+
+    .tool[data-phase="running"] {
+      background-image: linear-gradient(
+        100deg,
+        transparent 30%,
+        color-mix(in srgb, var(--al-accent-working) 9%, transparent) 50%,
+        transparent 70%
+      );
+      background-repeat: no-repeat;
+      background-size: 250% 100%;
+      animation: al-sheen 1.8s linear infinite;
+    }
+    :is(.tool[data-phase="running"] > summary .tool-phase, .tool-phase[data-phase="running"]) {
+      animation: al-pulse 1.6s ease-in-out infinite;
+    }
+    .tool[data-settled="done"] > summary .tool-phase {
+      animation: al-pop var(--al-motion-slow) var(--al-easing-emphasized);
+    }
+    .tool[data-settled="failed"] {
+      animation: al-flash-danger 900ms ease-out;
+    }
+
+    .approval {
+      animation:
+        al-slide-up var(--al-motion-slow) var(--al-easing-standard),
+        al-glow 1.2s ease-out var(--al-motion-slow);
+    }
+    .msg-row .edit[data-copied="true"] {
+      animation: al-pop var(--al-motion-slow) var(--al-easing-emphasized);
+    }
+  }
+
+  @keyframes al-fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes al-rise-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+  @keyframes al-slide-up {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+  }
+  @keyframes al-breathe {
+    50% {
+      opacity: 0.45;
+      transform: scale(0.75);
+    }
+  }
+  @keyframes al-pulse {
+    50% {
+      opacity: 0.5;
+    }
+  }
+  @keyframes al-ring {
+    from {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--phase-color) 60%, transparent);
+    }
+    to {
+      box-shadow: 0 0 0 7px transparent;
+    }
+  }
+  @keyframes al-sweep {
+    from {
+      transform: translateX(-110%);
+    }
+    to {
+      transform: translateX(240%);
+    }
+  }
+  @keyframes al-scan {
+    from {
+      background-position: -50% 0;
+    }
+    to {
+      background-position: 150% 0;
+    }
+  }
+  @keyframes al-sheen {
+    from {
+      background-position: 120% 0;
+    }
+    to {
+      background-position: -20% 0;
+    }
+  }
+  @keyframes al-caret {
+    50% {
+      opacity: 0;
+    }
+  }
+  @keyframes al-pop {
+    0% {
+      transform: scale(0.85);
+    }
+    60% {
+      transform: scale(1.1);
+    }
+  }
+  @keyframes al-flash-danger {
+    from {
+      background-color: color-mix(in srgb, var(--al-status-danger) 18%, transparent);
+    }
+  }
+  @keyframes al-glow {
+    from {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--al-accent-attention) 45%, transparent);
+    }
+    to {
+      box-shadow: 0 0 0 12px transparent;
+    }
+  }
+
   @media (max-width: 560px) {
     .grid2 {
       grid-template-columns: 1fr;
