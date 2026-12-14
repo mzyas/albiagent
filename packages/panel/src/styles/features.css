@@ -1348,8 +1348,12 @@
   .switcher-panel {
     width: min(360px, calc(100vw - 24px));
     padding: 10px;
-    display: grid;
     gap: 8px;
+  }
+  /* Only while open: any author `display` beats the browser's `display: none` for a closed popover, and the
+     closed panel would then sit beside the top bar, visible and widening the page. */
+  .switcher-panel:popover-open {
+    display: grid;
   }
   .provider-tabs {
     display: flex;
