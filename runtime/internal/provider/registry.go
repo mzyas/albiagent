@@ -313,9 +313,9 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Auth:           cfg.Auth,
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         anthropicCompatFromVault(cfg.Compat),
+			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 		}
-		applyAnthropicThinkingEffort(&opts, cfg.ThinkingEffort)
 		if cfg.Auth == types.AuthModeBearer {
 			opts.AuthToken = cfg.APIKey
 		} else if cfg.Auth == types.AuthModeAPIKey {
@@ -346,10 +346,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Auth:           cfg.Auth,
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         openAIResponsesCompatFromVault(cfg.Compat),
+			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
-		}
-		if cfg.ThinkingEffort != "" {
-			opts.Compat.ReasoningEffort = cfg.ThinkingEffort
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
@@ -379,9 +377,9 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Auth:           cfg.Auth,
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         googleCompatFromVault(cfg.Compat),
+			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 		}
-		applyGoogleThinkingEffort(&opts.Compat, cfg.ThinkingEffort)
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
 		}
@@ -410,55 +408,12 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Auth:           cfg.Auth,
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         openAICompatFromVault(cfg.Compat),
+			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
-		}
-		if cfg.ThinkingEffort != "" {
-			opts.Compat.ReasoningEffort = cfg.ThinkingEffort
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
 		}
 		return NewOpenAIProvider(opts)
-	}
-}
-
-func applyAnthropicThinkingEffort(opts *AnthropicOptions, effort string) {
-	switch effort {
-	case "":
-		return
-	case "none":
-		opts.Compat.ThinkingMode = "none"
-	case "minimal":
-		opts.Compat.ThinkingMode = "adaptive"
-		opts.Effort = "low"
-	case "low", "medium", "high":
-		opts.Compat.ThinkingMode = "adaptive"
-		opts.Effort = effort
-	case "xhigh":
-		opts.Compat.ThinkingMode = "adaptive"
-		opts.Effort = "max"
-	}
-}
-
-func applyGoogleThinkingEffort(compat *GoogleCompat, effort string) {
-	switch effort {
-	case "":
-		return
-	case "none":
-		off := false
-		zero := 0
-		compat.IncludeThoughts = &off
-		compat.ThinkingBudget = &zero
-		compat.ThinkingLevel = ""
-	case "minimal", "low", "medium", "high":
-		on := true
-		compat.IncludeThoughts = &on
-		compat.ThinkingBudget = nil
-		compat.ThinkingLevel = effort
-	case "xhigh":
-		on := true
-		compat.IncludeThoughts = &on
-		compat.ThinkingBudget = nil
-		compat.ThinkingLevel = "high"
 	}
 }

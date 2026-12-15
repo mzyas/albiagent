@@ -85,6 +85,8 @@ func (s *PanelServer) handleProbeProviderModels(w http.ResponseWriter, r *http.R
 	provID = strings.TrimSpace(provID)
 	var cfg provider.ResolvedProviderConfig
 	var existingDef *vault.ResolvedProviderDefinition
+	var savedSecret *vault.ProviderSecret
+	var savedBaseURL string
 	if provID != "" {
 		if secrets.Config == nil {
 			replyVaultError(w, vault.NewError(vault.ErrUnavailable, "Provider configuration store is not enabled."))
@@ -96,7 +98,11 @@ func (s *PanelServer) handleProbeProviderModels(w http.ResponseWriter, r *http.R
 			return
 		}
 		existingDef = &def
-		cfg = provider.ResolveProviderConfig(def, secrets.Vault.ProviderSecret(provID))
+		if secrets.Vault != nil {
+			savedSecret = secrets.Vault.ProviderSecret(provID)
+		}
+		cfg = provider.ResolveProviderConfig(def, savedSecret)
+		savedBaseURL = cfg.BaseURL
 	} else {
 		cfg.Auth = types.AuthModeAPIKey
 	}
@@ -146,6 +152,7 @@ func (s *PanelServer) handleProbeProviderModels(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	suppliedAPIKey := false
 	if hasAPIKey {
 		trimmed := strings.TrimSpace(rawAPIKey)
 		if trimmed != "" {
@@ -154,12 +161,27 @@ func (s *PanelServer) handleProbeProviderModels(w http.ResponseWriter, r *http.R
 				return
 			}
 			cfg.APIKey = trimmed
+			suppliedAPIKey = true
+		}
+	}
+	if cfg.Auth == types.AuthModeNone {
+		cfg.APIKey = ""
+	}
+
+	if existingDef != nil && (cfg.BaseURL != savedBaseURL || cfg.API != existingDef.API || cfg.Auth != existingDef.Auth) {
+		cfg.Headers = nil
+		if !suppliedAPIKey {
+			cfg.APIKey = ""
+			if cfg.Auth != types.AuthModeNone {
+				replyVaultError(w, vault.NewError(vault.ErrInvalid, "Save the new Base URL first, or enter an API key to probe it."))
+				return
+			}
 		}
 	}
 
 	if cfg.Auth != types.AuthModeNone && cfg.APIKey == "" {
 		if existingDef != nil {
-			if problem := vault.ProblemWith(secrets.Vault, *existingDef, secrets.Vault.ProviderSecret(provID)); problem != nil {
+			if problem := vault.ProblemWith(secrets.Vault, *existingDef, savedSecret); problem != nil {
 				replyVaultError(w, vault.NewError(vault.ErrInvalid, problem.Message))
 				return
 			}

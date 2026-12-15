@@ -350,57 +350,255 @@ func TestVaultRegistryUnconfiguredAndRedacting(t *testing.T) {
 }
 
 func TestThinkingEffortWireMapping(t *testing.T) {
-	// Anthropic: none disables adaptive thinking; xhigh maps to max; medium stays medium.
-	anthOff := CreateProviderFromConfig(ResolvedProviderConfig{
-		ID: "anthropic", API: types.WireAPIAnthropicMessages, Auth: types.AuthModeAPIKey,
-		APIKey: "k", BaseURL: types.AnthropicDefaultBaseURL, Model: "claude-sonnet-5-5",
-		ThinkingEffort: "none",
-	}).(*AnthropicProvider)
-	if anthOff.compat.ThinkingMode != "none" {
-		t.Fatalf("anthropic none: expected ThinkingMode=none, got %q", anthOff.compat.ThinkingMode)
-	}
-	anthMax := CreateProviderFromConfig(ResolvedProviderConfig{
+	// 1. "default" leaves wire payloads without reasoning_effort / thinkingLevel / thinkingBudget overrides.
+	anthDef := CreateProviderFromConfig(ResolvedProviderConfig{
 		ID: "anthropic", API: types.WireAPIAnthropicMessages, Auth: types.AuthModeAPIKey,
 		APIKey: "k", BaseURL: types.AnthropicDefaultBaseURL, Model: "claude-opus-5-5",
-		ThinkingEffort: "xhigh",
+		ThinkingEffort: "default",
 	}).(*AnthropicProvider)
-	if anthMax.compat.ThinkingMode != "adaptive" || anthMax.effort != "max" {
-		t.Fatalf("anthropic xhigh: expected adaptive/max, got %q/%q", anthMax.compat.ThinkingMode, anthMax.effort)
+	if c, _, eff := anthDef.effectiveConfig("claude-opus-5-5"); c.ThinkingMode != "" || eff != "high" {
+		t.Fatalf("anthropic default: expected empty compat mode and default high effort, got mode=%q eff=%q", c.ThinkingMode, eff)
 	}
-
-	// OpenAI Responses & Completions carry reasoning effort directly.
-	resp := CreateProviderFromConfig(ResolvedProviderConfig{
-		ID: "oai-r", API: types.WireAPIOpenAIResponses, Auth: types.AuthModeAPIKey,
-		APIKey: "k", BaseURL: types.OpenAIResponsesDefaultBaseURL, Model: "gpt-5",
-		ThinkingEffort: "low",
-	}).(*OpenAIResponsesProvider)
-	if resp.compat.ReasoningEffort != "low" {
-		t.Fatalf("openai-responses low: got %q", resp.compat.ReasoningEffort)
-	}
-	chat := CreateProviderFromConfig(ResolvedProviderConfig{
+	chatDef := CreateProviderFromConfig(ResolvedProviderConfig{
 		ID: "openai", API: types.WireAPIOpenAICompletions, Auth: types.AuthModeAPIKey,
 		APIKey: "k", BaseURL: types.OpenAIDefaultBaseURL, Model: "gpt-5",
-		ThinkingEffort: "high",
+		ThinkingEffort: "default",
 	}).(*OpenAIProvider)
-	if chat.compat.ReasoningEffort != "high" {
-		t.Fatalf("openai-completions high: got %q", chat.compat.ReasoningEffort)
+	if c, _ := chatDef.effectiveCompat("gpt-5"); c.ReasoningEffort != "" {
+		t.Fatalf("openai-completions default: expected empty ReasoningEffort, got %q", c.ReasoningEffort)
+	}
+	respDef := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "oai-r", API: types.WireAPIOpenAIResponses, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.OpenAIResponsesDefaultBaseURL, Model: "gpt-5",
+		ThinkingEffort: "default",
+	}).(*OpenAIResponsesProvider)
+	if c, _ := respDef.effectiveCompat("gpt-5"); c.ReasoningEffort != "" {
+		t.Fatalf("openai-responses default: expected empty ReasoningEffort, got %q", c.ReasoningEffort)
+	}
+	googDef := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.GoogleDefaultBaseURL, Model: "gemini-3.6-flash",
+		ThinkingEffort: "default",
+	}).(*GoogleProvider)
+	if c, _ := googDef.effectiveCompat("gemini-3.6-flash"); c.ThinkingBudget != nil || c.ThinkingLevel != "" {
+		t.Fatalf("google default: expected no budget/level override, got %+v", c)
 	}
 
-	// Google: none sets includeThoughts=false and thinkingBudget=0; xhigh maps to high.
+	// 2. OpenAI Completions & Responses: "none" only sends "none" on GPT-5.1+, omitting for gpt-5, gpt-4o, o4-mini, and gateways;
+	// "high" sends on reasoning models and omits on non-reasoning models like gpt-4o.
+	chatNone := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "openai", API: types.WireAPIOpenAICompletions, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.OpenAIDefaultBaseURL, Model: "gpt-5",
+		ThinkingEffort: "none",
+	}).(*OpenAIProvider)
+	for _, m := range []string{"mistral-large-latest", "gpt-5", "gpt-4o", "o4-mini"} {
+		if c, _ := chatNone.effectiveCompat(m); c.ReasoningEffort != "" {
+			t.Fatalf("openai-completions none on %s: expected omitted ReasoningEffort, got %q", m, c.ReasoningEffort)
+		}
+	}
+	if c, _ := chatNone.effectiveCompat("gpt-5.2"); c.ReasoningEffort != "none" {
+		t.Fatalf("openai-completions none on gpt-5.2: expected none, got %q", c.ReasoningEffort)
+	}
+
+	respNone := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "oai-r", API: types.WireAPIOpenAIResponses, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: types.OpenAIResponsesDefaultBaseURL, Model: "gpt-5",
+		ThinkingEffort: "none",
+	}).(*OpenAIResponsesProvider)
+	for _, m := range []string{"mistral-large-latest", "gpt-5", "gpt-4o", "o4-mini"} {
+		if c, _ := respNone.effectiveCompat(m); c.ReasoningEffort != "" {
+			t.Fatalf("openai-responses none on %s: expected omitted ReasoningEffort, got %q", m, c.ReasoningEffort)
+		}
+		params := BuildOpenAIResponsesParams(types.TurnRequest{Model: m}, BuildOpenAIResponsesParamsOptions{Compat: func() OpenAIResponsesCompat { c, _ := respNone.effectiveCompat(m); return c }()})
+		if _, hasReasoning := params["reasoning"]; hasReasoning {
+			t.Fatalf("openai-responses none on %s: unexpected reasoning field in params: %#v", m, params["reasoning"])
+		}
+	}
+	if c, _ := respNone.effectiveCompat("gpt-5.2"); c.ReasoningEffort != "none" {
+		t.Fatalf("openai-responses none on gpt-5.2: expected none, got %q", c.ReasoningEffort)
+	}
+
+	var chatBodies []map[string]any
+	chatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var b map[string]any
+		_ = json.Unmarshal(raw, &b)
+		chatBodies = append(chatBodies, b)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer chatSrv.Close()
+
+	chatHigh := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "openai", API: types.WireAPIOpenAICompletions, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: chatSrv.URL + "/v1", Model: "gpt-5",
+		ThinkingEffort: "high",
+	}).(*OpenAIProvider)
+	for _, m := range []string{"gpt-5", "gpt-4o"} {
+		if _, err := chatHigh.RunTurn(context.Background(), types.TurnRequest{
+			Model:    m,
+			Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
+		}, func(types.StreamEvent) {}); err != nil {
+			t.Fatalf("chatHigh RunTurn(%s) failed: %v", m, err)
+		}
+	}
+	if len(chatBodies) != 2 {
+		t.Fatalf("expected 2 chat requests, got %d", len(chatBodies))
+	}
+	if chatBodies[0]["reasoning_effort"] != "high" {
+		t.Fatalf("expected reasoning_effort=high on gpt-5, got %#v", chatBodies[0]["reasoning_effort"])
+	}
+	if _, has := chatBodies[1]["reasoning_effort"]; has {
+		t.Fatalf("expected reasoning_effort omitted on gpt-4o, got %#v", chatBodies[1]["reasoning_effort"])
+	}
+
+	// 3. Anthropic: "none" omits thinking/output_config on wire; "xhigh" sends "max" on Opus/Fable and clamps to "high" on Sonnet/Haiku.
+	var anthBodies []map[string]any
+	anthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var b map[string]any
+		_ = json.Unmarshal(raw, &b)
+		anthBodies = append(anthBodies, b)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n")
+		_, _ = io.WriteString(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		_, _ = io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n")
+		_, _ = io.WriteString(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		_, _ = io.WriteString(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\n")
+		_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer anthSrv.Close()
+
+	anthOff := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "anthropic", API: types.WireAPIAnthropicMessages, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: anthSrv.URL, Model: "claude-sonnet-5-5",
+		ThinkingEffort: "none",
+	}).(*AnthropicProvider)
+	if _, err := anthOff.RunTurn(context.Background(), types.TurnRequest{
+		Model:    "claude-sonnet-5-5",
+		Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
+	}, func(types.StreamEvent) {}); err != nil {
+		t.Fatalf("anthOff RunTurn failed: %v", err)
+	}
+	if _, has := anthBodies[0]["thinking"]; has {
+		t.Fatalf("anthropic none: unexpected thinking field %#v", anthBodies[0]["thinking"])
+	}
+	if _, has := anthBodies[0]["output_config"]; has {
+		t.Fatalf("anthropic none: unexpected output_config field %#v", anthBodies[0]["output_config"])
+	}
+
+	anthMax := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "anthropic", API: types.WireAPIAnthropicMessages, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: anthSrv.URL, Model: "claude-opus-5-5",
+		ThinkingEffort: "xhigh",
+	}).(*AnthropicProvider)
+	for _, m := range []string{"claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"} {
+		if _, err := anthMax.RunTurn(context.Background(), types.TurnRequest{
+			Model:    m,
+			Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
+		}, func(types.StreamEvent) {}); err != nil {
+			t.Fatalf("anthMax RunTurn(%s) failed: %v", m, err)
+		}
+	}
+	wantEfforts := []string{"max", "max", "high", "high"}
+	for i, want := range wantEfforts {
+		oc, _ := anthBodies[i+1]["output_config"].(map[string]any)
+		if oc == nil || oc["effort"] != want {
+			t.Fatalf("anthropic xhigh step %d: expected output_config.effort=%q, got %#v", i, want, anthBodies[i+1]["output_config"])
+		}
+	}
+
+	// 4. Google Gemini: per-model generation routing on the same provider instance (including wire payload verification).
+	var googleBodies []map[string]any
+	googSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var b map[string]any
+		_ = json.Unmarshal(raw, &b)
+		googleBodies = append(googleBodies, b)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n")
+	}))
+	defer googSrv.Close()
+
+	runGoogleTurn := func(p *GoogleProvider, model string) map[string]any {
+		googleBodies = nil
+		if _, err := p.RunTurn(context.Background(), types.TurnRequest{
+			Model:    model,
+			Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
+		}, func(types.StreamEvent) {}); err != nil {
+			t.Fatalf("google RunTurn(%s) failed: %v", model, err)
+		}
+		if len(googleBodies) != 1 {
+			t.Fatalf("expected 1 google body for %s, got %d", model, len(googleBodies))
+		}
+		genCfg, _ := googleBodies[0]["generationConfig"].(map[string]any)
+		tc, _ := genCfg["thinkingConfig"].(map[string]any)
+		return tc
+	}
+
+	// none: omits thinkingConfig on gemini-2.5-pro and gemini-3.6-flash, sends thinkingBudget=0 on gemini-2.5-flash.
 	gOff := CreateProviderFromConfig(ResolvedProviderConfig{
 		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
-		APIKey: "k", BaseURL: types.GoogleDefaultBaseURL, Model: "gemini-2.5-pro",
+		APIKey: "k", BaseURL: googSrv.URL + "/v1beta", Model: "gemini-2.5-pro",
 		ThinkingEffort: "none",
 	}).(*GoogleProvider)
-	if gOff.compat.IncludeThoughts == nil || *gOff.compat.IncludeThoughts || gOff.compat.ThinkingBudget == nil || *gOff.compat.ThinkingBudget != 0 || gOff.compat.ThinkingLevel != "" {
-		t.Fatalf("google none: unexpected compat %+v", gOff.compat)
+	if tc := runGoogleTurn(gOff, "gemini-2.5-pro"); tc != nil {
+		t.Fatalf("google none on gemini-2.5-pro: expected no thinkingConfig, got %#v", tc)
 	}
-	gMax := CreateProviderFromConfig(ResolvedProviderConfig{
+	if tc := runGoogleTurn(gOff, "gemini-3.6-flash"); tc != nil {
+		t.Fatalf("google none on gemini-3.6-flash: expected no thinkingConfig, got %#v", tc)
+	}
+	if tc := runGoogleTurn(gOff, "gemini-2.5-flash"); tc == nil || tc["thinkingBudget"] != float64(0) {
+		t.Fatalf("google none on gemini-2.5-flash: expected thinkingBudget=0, got %#v", tc)
+	} else if _, hasLvl := tc["thinkingLevel"]; hasLvl {
+		t.Fatalf("google none on gemini-2.5-flash: unexpected thinkingLevel: %#v", tc)
+	}
+
+	// high: gemini-2.5-pro uses thinkingBudget (no thinkingLevel); gemini-3.6-flash uses thinkingLevel=HIGH (no thinkingBudget).
+	gHigh := CreateProviderFromConfig(ResolvedProviderConfig{
 		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
-		APIKey: "k", BaseURL: types.GoogleDefaultBaseURL, Model: "gemini-2.5-pro",
+		APIKey: "k", BaseURL: googSrv.URL + "/v1beta", Model: "gemini-2.5-pro",
+		ThinkingEffort: "high",
+	}).(*GoogleProvider)
+	if tc := runGoogleTurn(gHigh, "gemini-2.5-pro"); tc == nil || tc["thinkingBudget"] != float64(24576) {
+		t.Fatalf("google high on gemini-2.5-pro: expected thinkingBudget=24576, got %#v", tc)
+	} else if _, hasLvl := tc["thinkingLevel"]; hasLvl {
+		t.Fatalf("google high on gemini-2.5-pro: unexpected thinkingLevel: %#v", tc)
+	}
+	if tc := runGoogleTurn(gHigh, "gemini-3.6-flash"); tc == nil || tc["thinkingLevel"] != "HIGH" {
+		t.Fatalf("google high on gemini-3.6-flash: expected thinkingLevel=HIGH, got %#v", tc)
+	} else if _, hasBudget := tc["thinkingBudget"]; hasBudget {
+		t.Fatalf("google high on gemini-3.6-flash: unexpected thinkingBudget: %#v", tc)
+	}
+
+	// xhigh: gemini-4-neon sends XHIGH; gemini-4-carbon and gemini-3.6-flash clamp to HIGH.
+	gXHigh := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: googSrv.URL + "/v1beta", Model: "gemini-4-neon",
 		ThinkingEffort: "xhigh",
 	}).(*GoogleProvider)
-	if gMax.compat.ThinkingLevel != "high" || gMax.compat.IncludeThoughts == nil || !*gMax.compat.IncludeThoughts {
-		t.Fatalf("google xhigh: unexpected compat %+v", gMax.compat)
+	if tc := runGoogleTurn(gXHigh, "gemini-4-neon"); tc == nil || tc["thinkingLevel"] != "XHIGH" {
+		t.Fatalf("google xhigh on gemini-4-neon: expected XHIGH, got %#v", tc)
+	}
+	for _, m := range []string{"gemini-4-carbon", "gemini-3.6-flash"} {
+		if tc := runGoogleTurn(gXHigh, m); tc == nil || tc["thinkingLevel"] != "HIGH" {
+			t.Fatalf("google xhigh on %s: expected HIGH, got %#v", m, tc)
+		}
+	}
+
+	// minimal: gemini-4-carbon and gemini-pro-latest clamp to LOW; gemini-3.6-flash sends MINIMAL.
+	gMinimal := CreateProviderFromConfig(ResolvedProviderConfig{
+		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
+		APIKey: "k", BaseURL: googSrv.URL + "/v1beta", Model: "gemini-3.6-flash",
+		ThinkingEffort: "minimal",
+	}).(*GoogleProvider)
+	if tc := runGoogleTurn(gMinimal, "gemini-3.6-flash"); tc == nil || tc["thinkingLevel"] != "MINIMAL" {
+		t.Fatalf("google minimal on gemini-3.6-flash: expected MINIMAL, got %#v", tc)
+	}
+	for _, m := range []string{"gemini-4-carbon", "gemini-pro-latest"} {
+		if tc := runGoogleTurn(gMinimal, m); tc == nil || tc["thinkingLevel"] != "LOW" {
+			t.Fatalf("google minimal on %s: expected LOW, got %#v", m, tc)
+		}
 	}
 }

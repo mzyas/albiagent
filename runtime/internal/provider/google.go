@@ -43,6 +43,7 @@ type GoogleOptions struct {
 	Model          string
 	Headers        types.ProviderHeaders
 	Compat         GoogleCompat
+	ThinkingEffort string
 	ModelOverrides map[string]GoogleModelOverride
 	HTTPClient     *http.Client
 	Retry          *llm.RetryConfig
@@ -57,6 +58,7 @@ type GoogleProvider struct {
 	auth           types.ProviderAuthMode
 	headers        types.ProviderHeaders
 	compat         GoogleCompat
+	thinkingEffort string
 	modelOverrides map[string]GoogleModelOverride
 	client         *http.Client
 	cache          *googleCacheIndex
@@ -110,6 +112,7 @@ func NewGoogleProvider(opts GoogleOptions) *GoogleProvider {
 		auth:           auth,
 		headers:        baseHeaders,
 		compat:         opts.Compat,
+		thinkingEffort: opts.ThinkingEffort,
 		modelOverrides: opts.ModelOverrides,
 		client:         httpClient,
 		cache:          newGoogleCacheIndex(),
@@ -123,6 +126,7 @@ func (p *GoogleProvider) DefaultModel() string { return p.defaultModel }
 func (p *GoogleProvider) effectiveCompat(model string) (GoogleCompat, *GoogleModelOverride) {
 	var ov *GoogleModelOverride
 	compat := p.compat
+	applyGoogleThinkingEffortForModel(&compat, p.thinkingEffort, model)
 	if p.modelOverrides != nil {
 		if m, ok := p.modelOverrides[model]; ok {
 			ov = &m
@@ -148,8 +152,8 @@ func (p *GoogleProvider) effectiveCompat(model string) (GoogleCompat, *GoogleMod
 
 func buildGoogleThinkingConfig(compat GoogleCompat) map[string]any {
 	tc := make(map[string]any)
-	if compat.IncludeThoughts != nil {
-		tc["includeThoughts"] = *compat.IncludeThoughts
+	if compat.IncludeThoughts != nil && *compat.IncludeThoughts {
+		tc["includeThoughts"] = true
 	}
 	if compat.ThinkingBudget != nil {
 		tc["thinkingBudget"] = *compat.ThinkingBudget

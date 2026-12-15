@@ -68,6 +68,7 @@ export function thinkingEffortOptions(api: WireApi): readonly ThinkingEffortOpti
   switch (api) {
     case "anthropic-messages":
       return [
+        { value: "default", label: "Default (auto)" },
         { value: "none", label: "None (off)" },
         { value: "low", label: "Low" },
         { value: "medium", label: "Medium" },
@@ -76,14 +77,17 @@ export function thinkingEffortOptions(api: WireApi): readonly ThinkingEffortOpti
       ];
     case "google-generative-ai":
       return [
+        { value: "default", label: "Default (auto)" },
         { value: "none", label: "None (off)" },
         { value: "minimal", label: "Minimal" },
         { value: "low", label: "Low" },
         { value: "medium", label: "Medium" },
         { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
       ];
     default:
       return [
+        { value: "default", label: "Default (auto)" },
         { value: "none", label: "None (off)" },
         { value: "minimal", label: "Minimal" },
         { value: "low", label: "Low" },
@@ -132,8 +136,16 @@ export function selectableModels(fallback: readonly string[], live?: readonly Li
 }
 
 /** Why "Fetch models" is disabled for a provider form, or "" when it can probe right now. */
-export function fetchModelsBlock(input: { auth: ProviderAuthMode; hasKey: boolean; hasBaseURL: boolean }): string {
+export function fetchModelsBlock(input: {
+  auth: ProviderAuthMode;
+  hasKey: boolean;
+  hasBaseURL: boolean;
+  unsavedBaseURLWithoutNewKey?: boolean;
+}): string {
   if (!input.hasBaseURL) return "Enter a Base URL first";
+  if (input.auth !== "none" && input.unsavedBaseURLWithoutNewKey) {
+    return "Save the new Base URL first, or enter an API key to probe it";
+  }
   if (input.auth !== "none" && !input.hasKey) return "Enter or save an API key first";
   return "";
 }
@@ -141,7 +153,7 @@ export function fetchModelsBlock(input: { auth: ProviderAuthMode; hasKey: boolea
 /** Hint or error shown under the Default model picker based on live fetch status. */
 export function probeModelNote(
   live: LiveModelsState | undefined,
-  opts: { canFetch: boolean; hasFallback: boolean; selected?: string },
+  opts: { canFetch: boolean; hasFallback: boolean; selected?: string; blockReason?: string },
 ): { hint?: string; error?: string } {
   if (live?.status === "loading") return { hint: "Fetching models from the provider…" };
   if (live?.status === "failed") {
@@ -170,6 +182,9 @@ export function probeModelNote(
         ? "Click Fetch models to load the provider's live model list."
         : "Click Fetch models to load available models from this endpoint.",
     };
+  }
+  if (opts.blockReason?.startsWith("Save the new Base URL")) {
+    return { hint: `${opts.blockReason}.` };
   }
   return {
     hint: opts.hasFallback

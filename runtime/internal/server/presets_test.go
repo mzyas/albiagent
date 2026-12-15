@@ -180,6 +180,89 @@ func TestProbeProviderModelsHTTPRoute(t *testing.T) {
 	if code != 502 || strings.Contains(body, unsavedKey) || !strings.Contains(body, "401") {
 		t.Fatalf("expected redacted 502, got %d %s", code, body)
 	}
+
+	// Saved provider secrets and custom headers must never be sent to an unsaved baseURL/auth target.
+	upstreamFail.Store(false)
+	const savedKey = "sk-saved-prod-secret-0123456789"
+	if sc, _, sb := httpJSON(t, base, http.MethodPost, "/secrets/provider", srv.Token, map[string]any{
+		"provider": "openai",
+		"apiKey":   savedKey,
+	}); sc != 200 {
+		t.Fatalf("save openai key: %d %s", sc, sb)
+	}
+
+	var otherHits atomic.Int32
+	var otherAuth atomic.Value
+	var otherCustomHeader atomic.Value
+	otherServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		otherAuth.Store(r.Header.Get("authorization"))
+		otherCustomHeader.Store(r.Header.Get("x-proxy-tenant"))
+		_, _ = w.Write([]byte(`{"data":[{"id":"other-model"}]}`))
+	}))
+	defer otherServer.Close()
+
+	// 1) Probing a saved provider with an unsaved baseURL and no apiKey is rejected before any upstream call.
+	code, _, body = httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"provider": "openai",
+		"baseURL":  otherServer.URL + "/v1",
+	})
+	if code != 400 || !strings.Contains(body, "Save the new Base URL first") {
+		t.Fatalf("expected 400 refusing saved key on unsaved baseURL, got %d %s", code, body)
+	}
+	if otherHits.Load() != 0 {
+		t.Fatalf("expected 0 requests to otherServer when saved key is guarded, got %d", otherHits.Load())
+	}
+
+	// 2) Probing a saved custom provider with custom headers while switching auth/baseURL strips auth and headers.
+	if cc, _, cb := httpJSON(t, base, http.MethodPost, "/providers", srv.Token, map[string]any{
+		"id":           "custom",
+		"name":         "Custom",
+		"api":          "openai-completions",
+		"auth":         "api-key",
+		"baseURL":      upstream.URL + "/v1",
+		"defaultModel": "m1",
+		"headers":      map[string]any{"x-proxy-tenant": "acme-org"},
+	}); cc != 200 {
+		t.Fatalf("create custom provider: %d %s", cc, cb)
+	}
+	if sc, _, sb := httpJSON(t, base, http.MethodPost, "/secrets/provider", srv.Token, map[string]any{
+		"provider": "custom",
+		"apiKey":   savedKey,
+	}); sc != 200 {
+		t.Fatalf("save custom key: %d %s", sc, sb)
+	}
+	otherHits.Store(0)
+	otherAuth.Store("")
+	otherCustomHeader.Store("")
+	code, _, body = httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"provider": "custom",
+		"auth":     "none",
+		"baseURL":  otherServer.URL + "/v1",
+	})
+	if code != 200 || !strings.Contains(body, `"other-model"`) {
+		t.Fatalf("probe auth=none override on custom provider: %d %s", code, body)
+	}
+	if gotAuth, _ := otherAuth.Load().(string); gotAuth != "" {
+		t.Fatalf("expected Authorization stripped on unsaved auth/baseURL probe, got %q", gotAuth)
+	}
+	if gotHdr, _ := otherCustomHeader.Load().(string); gotHdr != "" {
+		t.Fatalf("expected custom headers stripped on unsaved auth/baseURL probe, got %q", gotHdr)
+	}
+
+	// 3) Probing a saved provider with an explicit unsaved apiKey and unsaved baseURL uses the unsaved key only.
+	upstreamAuth.Store("")
+	code, _, body = httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"provider": "openai",
+		"baseURL":  upstream.URL + "/v1",
+		"apiKey":   unsavedKey,
+	})
+	if code != 200 || !strings.Contains(body, `"probed-1"`) {
+		t.Fatalf("probe saved provider with unsaved key+baseURL: %d %s", code, body)
+	}
+	if got, _ := upstreamAuth.Load().(string); got != "Bearer "+unsavedKey {
+		t.Fatalf("expected unsaved key Bearer %s (never savedKey), got %q", unsavedKey, got)
+	}
 }
 
 func TestProviderPresetsHTTPRoutes(t *testing.T) {

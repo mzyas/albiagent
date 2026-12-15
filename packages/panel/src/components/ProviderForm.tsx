@@ -73,12 +73,15 @@ export function ProviderForm(props: {
       auth: props.view.auth,
       hasKey: key().trim() !== "" || props.view.hasKey,
       hasBaseURL: effectiveBaseURL() !== "",
+      unsavedBaseURLWithoutNewKey:
+        getDraft(props.id)?.baseURL !== undefined && key().trim() === "" && props.view.hasKey,
     });
   const note = () =>
     probeModelNote(live(), {
       canFetch: fetchBlock() === "",
       hasFallback: fallbackModels().length > 0,
       selected: shown("model").trim() || (props.view.hasKey ? props.view.defaultModel : ""),
+      blockReason: fetchBlock(),
     });
   const fetching = () => live()?.status === "loading";
 

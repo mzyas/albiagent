@@ -37,6 +37,7 @@ type OpenAIOptions struct {
 	Model          string
 	Headers        types.ProviderHeaders
 	Compat         OpenAICompletionsCompat
+	ThinkingEffort string
 	ModelOverrides map[string]OpenAIModelOverride
 	HTTPClient     *http.Client
 	Retry          *llm.RetryConfig
@@ -49,6 +50,7 @@ type OpenAIProvider struct {
 	baseURL        string
 	headers        types.ProviderHeaders
 	compat         OpenAICompletionsCompat
+	thinkingEffort string
 	modelOverrides map[string]OpenAIModelOverride
 	llmProv        llm.Provider
 }
@@ -88,6 +90,7 @@ func NewOpenAIProvider(opts OpenAIOptions) *OpenAIProvider {
 		baseURL:        baseURL,
 		headers:        baseHeaders,
 		compat:         opts.Compat,
+		thinkingEffort: opts.ThinkingEffort,
 		modelOverrides: opts.ModelOverrides,
 		llmProv:        prov,
 	}
@@ -99,6 +102,7 @@ func (p *OpenAIProvider) DefaultModel() string { return p.defaultModel }
 func (p *OpenAIProvider) effectiveCompat(model string) (OpenAICompletionsCompat, *OpenAIModelOverride) {
 	var ov *OpenAIModelOverride
 	compat := p.compat
+	compat.ReasoningEffort = resolveOpenAIThinkingEffort(compat.ReasoningEffort, p.thinkingEffort, model)
 	if p.modelOverrides != nil {
 		if m, ok := p.modelOverrides[model]; ok {
 			ov = &m

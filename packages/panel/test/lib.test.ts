@@ -431,9 +431,12 @@ test("validateProviderKeySave requires default model and thinking effort when sa
   assert.match(validateProviderKeySave({ apiKey: "sk-test", model: "", thinkingEffort: "high" }), /default model/i);
   assert.match(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "" }), /thinking effort/i);
   assert.equal(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "high" }), "");
+  assert.equal(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "default" }), "");
 
-  assert.ok(thinkingEffortOptions("anthropic-messages").some((o) => o.value === "xhigh"));
-  assert.ok(!thinkingEffortOptions("google-generative-ai").some((o) => o.value === "xhigh"));
+  for (const api of ["anthropic-messages", "google-generative-ai", "openai-completions", "openai-responses"] as const) {
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "default"));
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "xhigh"));
+  }
   assert.ok(thinkingEffortOptions("openai-completions").some((o) => o.value === "minimal"));
 });
 
@@ -451,6 +454,34 @@ test("fetchModelsBlock and probeModelNote reflect form readiness and fetch state
   assert.match(fetchModelsBlock({ auth: "api-key", hasKey: false, hasBaseURL: true }), /API key/i);
   assert.equal(fetchModelsBlock({ auth: "none", hasKey: false, hasBaseURL: true }), "");
   assert.equal(fetchModelsBlock({ auth: "api-key", hasKey: true, hasBaseURL: true }), "");
+  const unsavedBaseBlock = fetchModelsBlock({
+    auth: "api-key",
+    hasKey: true,
+    hasBaseURL: true,
+    unsavedBaseURLWithoutNewKey: true,
+  });
+  assert.match(unsavedBaseBlock, /Save the new Base URL first/);
+  assert.match(
+    fetchModelsBlock({
+      auth: "bearer",
+      hasKey: true,
+      hasBaseURL: true,
+      unsavedBaseURLWithoutNewKey: true,
+    }),
+    /Save the new Base URL first/,
+  );
+  assert.equal(
+    fetchModelsBlock({
+      auth: "none",
+      hasKey: false,
+      hasBaseURL: true,
+      unsavedBaseURLWithoutNewKey: true,
+    }),
+    "",
+  );
+  assert.deepEqual(probeModelNote(undefined, { canFetch: false, hasFallback: true, blockReason: unsavedBaseBlock }), {
+    hint: `${unsavedBaseBlock}.`,
+  });
 
   assert.match(probeModelNote(undefined, { canFetch: true, hasFallback: false }).hint ?? "", /Fetch models/);
   assert.match(

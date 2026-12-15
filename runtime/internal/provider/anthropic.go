@@ -31,6 +31,7 @@ type AnthropicOptions struct {
 	ModelOverrides map[string]AnthropicModelOverride
 	Fallbacks      *bool
 	Effort         string
+	ThinkingEffort string
 	HTTPClient     *http.Client
 	Retry          *llm.RetryConfig
 }
@@ -61,6 +62,7 @@ type AnthropicProvider struct {
 	modelOverrides map[string]AnthropicModelOverride
 	fallbacks      bool
 	effort         string
+	thinkingEffort string
 	llmProv        llm.Provider
 }
 
@@ -131,6 +133,7 @@ func NewAnthropicProvider(opts AnthropicOptions) *AnthropicProvider {
 		modelOverrides: opts.ModelOverrides,
 		fallbacks:      fallbacks,
 		effort:         effort,
+		thinkingEffort: opts.ThinkingEffort,
 		llmProv:        prov,
 	}
 }
@@ -139,8 +142,15 @@ func (p *AnthropicProvider) ID() string           { return p.id }
 func (p *AnthropicProvider) DefaultModel() string { return p.defaultModel }
 
 func (p *AnthropicProvider) effectiveCompat(model string) (AnthropicCompat, *AnthropicModelOverride) {
+	compat, ov, _ := p.effectiveConfig(model)
+	return compat, ov
+}
+
+func (p *AnthropicProvider) effectiveConfig(model string) (AnthropicCompat, *AnthropicModelOverride, string) {
 	var ov *AnthropicModelOverride
 	compat := p.compat
+	var effort string
+	compat.ThinkingMode, effort = resolveAnthropicThinkingEffort(compat.ThinkingMode, p.effort, p.thinkingEffort, model)
 	if p.modelOverrides != nil {
 		if m, ok := p.modelOverrides[model]; ok {
 			ov = &m
@@ -161,11 +171,11 @@ func (p *AnthropicProvider) effectiveCompat(model string) (AnthropicCompat, *Ant
 			}
 		}
 	}
-	return compat, ov
+	return compat, ov, effort
 }
 
 func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, onEvent func(types.StreamEvent)) (types.TurnResult, error) {
-	compat, ov := p.effectiveCompat(req.Model)
+	compat, ov, effort := p.effectiveConfig(req.Model)
 	maxTokens := anthropicDefaultMaxTokens
 	if ov != nil && ov.MaxTokens != nil {
 		maxTokens = *ov.MaxTokens
@@ -218,7 +228,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	}
 	if thinkingMode == "adaptive" {
 		extra["thinking"] = map[string]any{"type": "adaptive", "display": "summarized"}
-		extra["output_config"] = map[string]any{"effort": p.effort}
+		extra["output_config"] = map[string]any{"effort": effort}
 	}
 	if supportsFallbacks {
 		extra["fallbacks"] = "default"

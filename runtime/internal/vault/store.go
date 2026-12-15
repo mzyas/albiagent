@@ -75,7 +75,7 @@ func hasWhitespace(s string) bool {
 // IsValidThinkingEffort reports whether v is a supported provider thinking effort value (or empty to clear).
 func IsValidThinkingEffort(v string) bool {
 	switch v {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+	case "", "default", "none", "minimal", "low", "medium", "high", "xhigh":
 		return true
 	default:
 		return false
@@ -872,7 +872,7 @@ func validatePatch(patch ProviderPatch) (ProviderPatch, error) {
 		return ProviderPatch{}, err
 	}
 	if thinkingEffort != nil && !IsValidThinkingEffort(*thinkingEffort) {
-		return ProviderPatch{}, NewError(ErrInvalid, "thinkingEffort must be one of: none, minimal, low, medium, high, xhigh.")
+		return ProviderPatch{}, NewError(ErrInvalid, "thinkingEffort must be one of: default, none, minimal, low, medium, high, xhigh.")
 	}
 	return ProviderPatch{
 		APIKey:         apiKey,

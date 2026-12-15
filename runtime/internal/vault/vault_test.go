@@ -566,6 +566,24 @@ func TestFirstConfiguredProviderAndThinkingEffort(t *testing.T) {
 	if sec := vs.ProviderSecret("openai"); sec == nil || sec.Model != "gpt-5-mini" || sec.ThinkingEffort != "high" {
 		t.Fatalf("after unlock from disk: got %+v, want model=gpt-5-mini thinkingEffort=high", sec)
 	}
+	defEffort := "default"
+	st, err = mgr.SetProvider(ctx, ProviderUpdate{
+		Provider:       "openai",
+		ThinkingEffort: &defEffort,
+	})
+	if err != nil {
+		t.Fatalf("SetProvider thinkingEffort=default failed: %v", err)
+	}
+	if view := st.Providers["openai"]; view.ThinkingEffort != "default" {
+		t.Fatalf("expected thinkingEffort=default in Status, got %+v", view)
+	}
+	vs.Lock()
+	if err := vs.Unlock(ctx, &pass); err != nil {
+		t.Fatal(err)
+	}
+	if sec := vs.ProviderSecret("openai"); sec == nil || sec.ThinkingEffort != "default" {
+		t.Fatalf("after unlock from disk (default): got %+v, want thinkingEffort=default", sec)
+	}
 	vs.Lock()
 	rawCfg := `{"providers":{"local":{"name":"Local","api":"openai-completions","baseURL":"http://127.0.0.1:11434/v1","auth":"none","defaultModel":"llama3"}}}`
 	if err := os.WriteFile(filepath.Join(dir, ProvidersFile), []byte(rawCfg), 0o600); err != nil {

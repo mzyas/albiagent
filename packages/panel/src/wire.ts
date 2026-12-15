@@ -216,7 +216,7 @@ export interface ProviderModelConfig {
 
 export type ProviderId = string;
 
-export type ThinkingEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+export type ThinkingEffort = "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
 export type VaultState = "uninitialized" | "locked" | "unlocked";
 
