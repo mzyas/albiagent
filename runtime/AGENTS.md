@@ -113,3 +113,15 @@ go test ./...
 - **本机试跑**：先按上面的命令把面板拷进 `panel_dist/`，再在仓库根目录跑 `goreleaser release --snapshot --clean`，产物在 `dist/`（git 已忽略）。
 - **没有签名**：Windows 的 SmartScreen 会拦下载来的二进制，用户要手动放行；以后发布 macOS 版，Gatekeeper 也一样。
 - **桌面壳不在这里**：`runtime/desktop` 是独立模块，要 WebView，目前不发布。
+
+## 升级 Go
+
+Go 的版本只写在两个 `go.mod` 的 `go` 行里；CI 和发布工作流都用 `go-version-file: runtime/go.mod` 读它（`.github/workflows/ci.yml`、`release.yml`），所以改了 `go.mod`，CI 和发布用的 Go 就跟着换。其余要手动核对：
+
+- **两个 `go.mod` 一起改**：`runtime/go.mod` 和 `runtime/desktop/go.mod` 是两个独立模块，桌面壳经 `replace` 引用 `runtime`，它的版本不能低于 `runtime` 的。各自跑 `go mod tidy`。只改一个，本机和主 CI 都不会报错，要到 Windows 上跑桌面壳那一步才暴露。
+- **本机重装工具**：本机 `GOTOOLCHAIN=auto` 时 `go` 命令会自己下载新工具链，但 golangci-lint、IDE 和 Wails CLI 不会。golangci-lint 不检查比自己编译用的 Go 更新的模块，所以用新 Go 按 `ci.yml` 里钉的版本重新 `go install`。
+- **完整验证一遍**：跑上面「命令」里 `runtime/` 和 `runtime/desktop` 的全套（`gofmt`、`go vet`、三个 `GOOS` 的 golangci-lint、`go test -race`）。新版本可能让 `gofmt`、`vet`、`modernize` 这类检查报出新问题；仓库要求零告警，要么修，要么连 `ci.yml` 里钉的 golangci-lint 版本一起升。
+- **读发布说明里改变行为的部分**：`go` 行同时决定语言语义和 `GODEBUG` 默认值，升级可能改变 `net/http`、`crypto/tls` 等的行为。vault 的加密、`provider.DefaultHTTPClient`（见「运行时不变量」）和 MCP HTTP 传输都碰这些，测试不一定能发现。
+- **手动试跑发布工作流**：在 Actions 里手动运行 Release（`--snapshot`，不建 Release，见「发布」）。新 Go 可能提高某个目标平台的最低版本，或去掉对它的支持；`.goreleaser.yaml` 里列的每个目标都要能编过。
+- **本机跑一次 `wails build`**：CI 对桌面壳只在 Windows 上做 vet 和 test，不构建 Wails，新 Go 下能不能构建要自己试。Wails 的版本在 `runtime/desktop/go.mod`，升级 Wails 本身时另见 [desktop/AGENTS.md](desktop/AGENTS.md)。
+- **文档不用跟着改**：文档里不抄 Go 和工具的版本号，以 `go.mod` 和 `ci.yml` 为准。升级后如果发现哪里写死了版本号，把它改成指向文件。
