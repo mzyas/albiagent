@@ -42,6 +42,12 @@ func formatAnthropicSSE(ev string) string {
 
 func captureAnthropicWire(t *testing.T, compat AnthropicCompat, req types.TurnRequest) map[string]any {
 	t.Helper()
+	return captureAnthropicTurn(t, AnthropicOptions{Compat: compat}, req)
+}
+
+// captureAnthropicTurn runs one turn against a stub endpoint and returns the request body it got.
+func captureAnthropicTurn(t *testing.T, opts AnthropicOptions, req types.TurnRequest) map[string]any {
+	t.Helper()
 	var wire map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -59,7 +65,8 @@ func captureAnthropicWire(t *testing.T, compat AnthropicCompat, req types.TurnRe
 	}))
 	defer srv.Close()
 
-	p := NewAnthropicProvider(AnthropicOptions{APIKey: "k", BaseURL: srv.URL, Compat: compat})
+	opts.APIKey, opts.BaseURL = "k", srv.URL
+	p := NewAnthropicProvider(opts)
 	if _, err := p.RunTurn(t.Context(), req, func(types.StreamEvent) {}); err != nil {
 		t.Fatal(err)
 	}

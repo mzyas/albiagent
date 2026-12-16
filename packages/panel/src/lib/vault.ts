@@ -1,4 +1,14 @@
-import type { LiveModel, PresetProviderBody, ProviderPreset, ProviderSecretView, SecretsStatus } from "../protocol.ts";
+import type {
+  LiveModel,
+  PresetProviderBody,
+  ProviderAuthMode,
+  ProviderCompat,
+  ProviderPreset,
+  ProviderSecretView,
+  SecretsStatus,
+  ThinkingEffort,
+  WireApi,
+} from "../wire.ts";
 import { formatTokens } from "./format.ts";
 
 export function describeVault(s: SecretsStatus): string {
@@ -29,6 +39,13 @@ export function addProviderBlock(s: SecretsStatus): string {
 
 /** Whether the active provider needs the user to do something, and a one-line reason. */
 export function attention(s: SecretsStatus, currentProvider: string): { needed: boolean; reason: string } {
+  if (!currentProvider) {
+    const reason =
+      s.configError ||
+      s.error ||
+      (s.state !== "unlocked" ? describeVault(s) : "No provider configured. Add an API key or provider in Settings.");
+    return { needed: true, reason };
+  }
   const current = s.providers[currentProvider];
   const needsVault = current?.auth !== "none";
   const needed =
@@ -42,11 +59,242 @@ export function attention(s: SecretsStatus, currentProvider: string): { needed: 
   return { needed, reason };
 }
 
+export interface ThinkingEffortOption {
+  value: ThinkingEffort;
+  label: string;
+}
+
+/**
+ * Valid thinking effort choices for a provider wire API. A `saved` value that is not one of them (the kernel takes any
+ * effort for any API) comes last, so that a form shows what is in effect.
+ */
+export function thinkingEffortOptions(api: WireApi, saved = ""): readonly ThinkingEffortOption[] {
+  const offered = offeredThinkingEfforts(api);
+  if (!saved || offered.some((o) => o.value === saved)) return offered;
+  return [...offered, { value: saved as ThinkingEffort, label: `${saved} (saved)` }];
+}
+
+function offeredThinkingEfforts(api: WireApi): readonly ThinkingEffortOption[] {
+  switch (api) {
+    case "anthropic-messages":
+      return [
+        { value: "default", label: "Default (auto)" },
+        { value: "none", label: "None (off)" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
+        { value: "max", label: "Max" },
+      ];
+    case "google-generative-ai":
+      return [
+        { value: "default", label: "Default (auto)" },
+        { value: "none", label: "None (off)" },
+        { value: "minimal", label: "Minimal" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
+      ];
+    default:
+      return [
+        { value: "default", label: "Default (auto)" },
+        { value: "none", label: "None (off)" },
+        { value: "minimal", label: "Minimal" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
+        { value: "max", label: "Max" },
+      ];
+  }
+}
+
+/**
+ * What the kernel makes of the effort "none" for a model: thinking is "off", nothing is sent and the model may think
+ * ("unsent"), or its "lowest" level is sent because it has no way to turn thinking off.
+ */
+export type NoneEffect = "off" | "unsent" | "lowest";
+
+/**
+ * Repeats the kernel's rules in `runtime/internal/provider/thinking.go`. Both sides are tested against
+ * `runtime/testdata/effort-none.json`.
+ */
+export function noneEffect(api: WireApi, model: string): NoneEffect {
+  const id = model.trim().toLowerCase().split("/").at(-1) ?? "";
+  switch (api) {
+    case "anthropic-messages":
+      return claudeNoneEffect(id);
+    case "google-generative-ai":
+      if (/^gemini-(?:1[.-]|2\.0)/.test(id)) return "off";
+      return id.startsWith("gemini-2.5") && !id.includes("pro") ? "off" : "lowest";
+    default:
+      return openAINoneEffect(id);
+  }
+}
+
+const OPENAI_ALWAYS_THINKING = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"];
+
+function openAINoneEffect(id: string): NoneEffect {
+  if (OPENAI_ALWAYS_THINKING.includes(id.replace(/-\d{4}-\d{2}-\d{2}$/, ""))) return "lowest";
+  // These never think.
+  if (/^(?:gpt-[34]|chatgpt-4o|gpt-5-chat)/.test(id)) return "off";
+  if (/^deepseek-(?:v(?:[4-9]|\d\d)|flash)/.test(id)) return "off";
+  const [, major, minor] = /^gpt-(\d+)(?:\.(\d+))?(?:$|[-_])/.exec(id) ?? [];
+  return Number(major) > 5 || (Number(major) === 5 && Number(minor ?? 0) >= 1) ? "off" : "unsent";
+}
+
+/** The Claude versions that can go without thinking. */
+const CLAUDE_OFF: Record<string, string[]> = {
+  opus: ["4.5", "4.6", "4.7", "4.8", "5.0"],
+  sonnet: ["4.5", "4.6", "5.0", "5.5"],
+  haiku: ["4.5", "5.5"],
+};
+
+/** "unsent" also means that the kernel does not know the model as a Claude. */
+function claudeNoneEffect(id: string): NoneEffect {
+  if (id.includes("claude-mythos-preview")) return "lowest";
+  const [, family = "", major, minor] =
+    /claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d{1,2}))?(?:$|\D)/.exec(id) ?? [];
+  const version = `${Number(major)}.${Number(minor ?? 0)}`;
+  if (CLAUDE_OFF[family]?.includes(version)) return "off";
+  const alwaysThinks = family === "opus" ? version === "5.5" : /^(?:fable|mythos)$/.test(family) && Number(major) === 5;
+  return alwaysThinks ? "lowest" : "unsent";
+}
+
+/**
+ * Says when the picked thinking effort does not do what it says for `model`, or "". An Anthropic-compatible provider
+ * with thinkingMode "none" (what custom ones start with) gets thinking fields only for Claude models; a model's own
+ * thinkingMode goes before the provider's. The kernel decides this in `resolveAnthropicThinkingEffort`.
+ */
+export function thinkingEffortNote(
+  view: Pick<ProviderSecretView, "api" | "compat" | "models">,
+  model: string,
+  effort: string,
+): string {
+  if (view.api === "anthropic-messages" && model && effort && effort !== "default") {
+    const claude = noneEffect(view.api, model) !== "unsent";
+    const own = thinkingModeOf((view.models ?? []).find((m) => m.id === model)?.compat);
+    const off = own ? own === "none" : thinkingModeOf(view.compat) === "none" && !claude;
+    // For models other than Claude, "none" is not sent under "adaptive" either, so they get the note for "none".
+    if (off && (claude || effort !== "none")) {
+      return `Thinking effort is not sent to ${model}: its thinkingMode is "none", so the model uses its own default. If the endpoint takes thinking settings, set thinkingMode to "adaptive" in providers.json.`;
+    }
+  }
+  return noneEffortNote(view.api, model, effort);
+}
+
+/** Says when the effort "none" does not turn thinking off for `model`, or "". */
+export function noneEffortNote(api: WireApi, model: string, effort: string): string {
+  if (effort !== "none" || !model) return "";
+  switch (noneEffect(api, model)) {
+    case "unsent":
+      return `Thinking effort "none" is not sent to ${model}, so the model may still think.`;
+    case "lowest":
+      return `Thinking effort "none" is sent to ${model} as its lowest level, so the model may still think.`;
+    default:
+      return "";
+  }
+}
+
+function thinkingModeOf(compat: ProviderCompat | undefined) {
+  return compat && "thinkingMode" in compat ? compat.thinkingMode : undefined;
+}
+
+/**
+ * Validates provider credential save: saving an API key requires an explicit default model and thinking effort
+ * for that provider.
+ */
+export function validateProviderKeySave(input: { apiKey: string; model: string; thinkingEffort: string }): string {
+  if (!input.apiKey.trim()) return "";
+  const hasModel = input.model.trim() !== "";
+  const hasEffort = input.thinkingEffort.trim() !== "";
+  if (!hasModel && !hasEffort) {
+    return "Set a default model and thinking effort before saving the API key.";
+  }
+  if (!hasModel) return "Set a default model before saving the API key.";
+  if (!hasEffort) return "Select a thinking effort before saving the API key.";
+  return "";
+}
+
 export function providerBadge(view: ProviderSecretView): { text: string; ok: boolean } {
   // Something other than the key keeps it from working, e.g. a base URL that fails the checks.
   if (view.problem) return { text: "unusable", ok: false };
   if (view.auth === "none") return { text: "no key needed", ok: true };
   return { text: view.hasKey ? "encrypted" : "not configured", ok: view.hasKey };
+}
+
+/**
+ * Model IDs available to choose from in provider forms. When the provider's live model list has been fetched
+ * (non-empty), it replaces the static fallback list so stale built-in defaults do not clutter proxy lists.
+ */
+export function selectableModels(fallback: readonly string[], live?: readonly LiveModel[]): string[] {
+  const source = live && live.length > 0 ? live.map((m) => m.id) : fallback;
+  const ids = new Set<string>();
+  for (const id of source) {
+    const trimmed = id.trim();
+    if (trimmed) ids.add(trimmed);
+  }
+  return [...ids];
+}
+
+/** Why "Fetch models" is disabled for a provider form, or "" when it can probe right now. */
+export function fetchModelsBlock(input: {
+  auth: ProviderAuthMode;
+  hasKey: boolean;
+  hasBaseURL: boolean;
+  unsavedBaseURLWithoutNewKey?: boolean;
+}): string {
+  if (!input.hasBaseURL) return "Enter a Base URL first";
+  if (input.auth !== "none" && input.unsavedBaseURLWithoutNewKey) {
+    return "Save the new Base URL first, or enter an API key to probe it";
+  }
+  if (input.auth !== "none" && !input.hasKey) return "Enter or save an API key first";
+  return "";
+}
+
+/** Hint or error shown under the Default model picker based on live fetch status. */
+export function probeModelNote(
+  live: LiveModelsState | undefined,
+  opts: { canFetch: boolean; hasFallback: boolean; selected?: string; blockReason?: string },
+): { hint?: string; error?: string } {
+  if (live?.status === "loading") return { hint: "Fetching models from the provider…" };
+  if (live?.status === "failed") {
+    return {
+      error: opts.hasFallback
+        ? `Could not fetch models (${live.error}). Showing built-in list.`
+        : `Could not fetch models (${live.error}).`,
+    };
+  }
+  if (live?.status === "ready") {
+    if (live.models.length === 0) {
+      return {
+        hint: opts.hasFallback
+          ? "Provider returned an empty model list. Showing built-in list."
+          : "Provider returned an empty model list. Enter a model ID.",
+      };
+    }
+    if (opts.selected && !live.models.some((m) => m.id === opts.selected)) {
+      // Only a warning: not every endpoint lists all it serves, so the form keeps the ID.
+      return { error: `${opts.selected} is not in the fetched model list. Pick a model from the list.` };
+    }
+    return { hint: `${live.models.length} models fetched from the provider.` };
+  }
+  if (opts.canFetch) {
+    return {
+      hint: opts.hasFallback
+        ? "Click Fetch models to load the provider's live model list."
+        : "Click Fetch models to load available models from this endpoint.",
+    };
+  }
+  if (opts.blockReason?.startsWith("Save the new Base URL")) {
+    return { hint: `${opts.blockReason}.` };
+  }
+  return {
+    hint: opts.hasFallback
+      ? "Enter an API key and click Fetch models to load the provider's live list."
+      : "Enter Base URL and API key, then click Fetch models.",
+  };
 }
 
 /**
@@ -96,28 +344,6 @@ export function modelListNote(
     return { error: `${inUse} is not in the provider's list. Pick one of the suggestions.` };
   }
   return { hint: `${live.models.length} models from the provider.` };
-}
-
-/**
- * `modelListNote` for the keys dialog, which asks the provider only when "Test connection" is pressed: until then
- * there is nothing to report, only how to get the provider's own list.
- */
-export function connectionNote(
-  view: ProviderSecretView | undefined,
-  live: LiveModelsState | undefined,
-): { hint?: string; error?: string } {
-  if (view?.configured && !live) return { hint: "Test the connection to list the models the provider itself offers." };
-  return modelListNote(view, live);
-}
-
-/**
- * Why "Test connection" can't run now, or "" if it can. The server asks with the saved key and address, so what
- * is typed but not saved would not be tested.
- */
-export function testConnectionBlock(view: ProviderSecretView, unsaved: { key: boolean; baseURL: boolean }): string {
-  if (!view.configured) return "Save a key first";
-  if (unsaved.key || unsaved.baseURL) return "Save your changes first: the test uses what is saved";
-  return "";
 }
 
 export interface CustomProviderInput {

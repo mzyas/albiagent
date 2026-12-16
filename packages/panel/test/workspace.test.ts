@@ -197,6 +197,12 @@ test("resolveModelArgs tells a provider from a model of the current provider", (
   });
   assert.ok("error" in resolveModelArgs(["nope", "m1"], providers, "anthropic"));
   assert.ok("error" in resolveModelArgs(["openai", "m1", "extra"], providers, "anthropic"));
+  assert.ok("error" in resolveModelArgs(["some-model"], providers, ""));
+  assert.deepEqual(resolveModelArgs(["openai"], providers, ""), {
+    open: false,
+    provider: "openai",
+    model: "",
+  });
 });
 
 // ---- workspace helpers --------------------------------------------------------------------------

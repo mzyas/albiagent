@@ -36,6 +36,7 @@
 
 ## 运行时不变量（改动时别破坏）
 
+- **vault 锁着时，“选哪个 provider”没有答案**（`vault.FirstConfiguredProvider`）：锁着就看不出排在前面的 provider 有没有密钥，所以返回空，不跳到后面不需要密钥的那个，否则同一份配置会因为解没解锁而选出不同的 provider，把提示词发到用户没想到的地方。`--prompt` 先解锁再选；面板和 TUI 的会话先不设 provider，解锁后由 `RefreshIdleSessions` 接上，`--model` 指定的模型跟着等（`ManagedSession.pendingModel`）。单个 provider 的同一种“还不知道”是 `ProblemCauseLocked`，和确实没有密钥的 `ProblemCauseKey` 分开。判断“要不要口令”用 `VaultStore.NeedsUnlock`：打不开的 vault 也是锁定状态，但口令帮不上忙。
 - **供应商预设是模板，不是 provider**（`internal/vault/presets.go`）：面板从 `GET /providers/presets` 取目录，`POST /providers` 带 `preset` 时，由 `PresetEntry` 展开成一条普通条目写进 `providers.json`，之后运行时、vault 和文件格式都当它是普通自定义 provider，磁盘上没有预设的痕迹。所以改预设（地址、模型清单）只影响以后新增的，已经存在的不会变；`POST /providers` 带预设时只认 `id`、`name`、`baseURL`、`defaultModel`，同名的已存在会被拒绝，不覆盖。不在目录里的厂商走原来的自定义路径（选线协议，自己填端点）。模型清单只是给选择器的建议，任何模型 ID 都能手填；厂商会改名和下线模型，所以自带的清单要短，优先写厂商的 `*-latest` 这类别名，跟着代码一起更新。内置的 anthropic 和 openai 的清单在 `builtinDefaults`；`providers.json` 里覆盖它们时没写 `models` 就保留这份清单，写了就整个替换。
 - **模型清单以厂商自己的接口为准**：`GET /providers/<id>/models`（`internal/server/models.go`）用 vault 里的密钥调 `provider.ListModels`，去问厂商的模型列表接口，返回 `{provider, models}`；各线协议的路径、分页和字段名、请求的超时和大小上限都在 `internal/provider/models.go`。密钥只在服务端使用，不会出现在响应里，错误信息先经 `vault.RedactError`；没存密钥的 provider 直接 400，不会去问上游；厂商拒绝或没有列表接口返回 502，面板退回自带清单。请求用 `DefaultHTTPClient`（不跟随跨源重定向）。上下文窗口只在厂商报了才有，配置里写了的以配置为准。结果不落盘，也不写回 `providers.json`。
 
@@ -52,6 +53,8 @@
 - **工具参数原样回传**：SDK 可能把请求过一遍 `map`，大整数会被舍成 `float64`。Anthropic 适配器直接传 `json.RawMessage`，Gemini 适配器在 `ExtrasRequestProvider` 里把参数放回去。
 - **不静默重试**：`CreateProviderFromConfig` 建的 provider 不开 `llm.WithRetry`，限流和过载直接报给用户。要开先让界面能显示“正在重试”。
 - **适配器不读环境变量**：官方 SDK 的 `NewClient` 默认会读。OpenAI 适配器因此直接建 `ChatCompletionService`，别换回 `sdk.NewClient`。
+- **OpenAI 官方端点上，较新的模型带工具时走 Responses**（`internal/provider/openai.go` 的 `toolTurnNeedsResponses`）：OpenAI 的 Chat Completions 从某个 GPT 版本起，带工具时只接受 `reasoning_effort: none`，有的模型在那里根本不支持工具。所以 `openai-completions` provider 在 api.openai.com 上遇到这些模型又带工具时，把这一轮交给共用同一份设置的 Responses 适配器，用户选的 effort 不变；其他端点不一定有 `/responses`，照旧走 Chat Completions。适用的版本以 OpenAI 的迁移指南为准。
+- **面板照写了一份 effort `none` 的规则**（`internal/provider/thinking.go`）：各模型选 `none` 的实际效果记在 `testdata/effort-none.json`，`effort_none_test.go` 和面板的测试都对照它。改规则或加型号时先改这张表，两边的测试都要通过。
 - **Anthropic 请求带缓存断点**（`pkg/llm/anthropic/convert.go`）：适配器默认给 system 提示（它排在 tools 之后，所以连 tools 一起缓存）和最后两条 user 消息的最后一个块加 `cache_control`，不超过厂商允许的断点数。assistant 消息不加，它可能以不能带断点的 thinking 块结尾。消息断点在转换完之后另加（`markMessageBreakpoints`），桥接层经 `Request.Extra` 的 `cache_control` / `cache_ttl` 控制。端点不认这个字段时，在 `providers.json` 的 `compat` 里写 `supportsPromptCaching: false`（面板的自定义表单有对应的复选框），也可以按模型覆盖。提示短于厂商的下限时厂商静默不缓存，没有报错。OpenAI 风格和 Responses 的缓存是厂商自动做的前缀缓存，请求里没有要加的缓存字段，但可复用的指令必须放在最前面且逐字节稳定。Responses 的顶层 `instructions` 在较新的模型上按未缓存价计费，所以 system 提示放进 `input` 开头的 developer 消息（`BuildOpenAIResponsesParamsOptions.developerInstructions`：api.openai.com 自动开，其他端点由 `compat` 的 `developerInstructions` 三态开关决定，`ToOpenAIResponsesInput` 本身不动）。厂商另有显式缓存选项（缓存键、保留时长等），本项目暂不用，细节以厂商文档为准。Anthropic 的 system 断点可用 `compat` 的 `cacheTTL` 延长缓存时间，只加在 system 断点上（官方要求长 TTL 排在短 TTL 之前）。
 - **Google / Vertex 端点路由**（`internal/provider/google.go`、`models.go`）：`google-generative-ai` 由 `parseGoogleBaseURL` 按 `baseURL` 路径自动区分标准 Vertex AI（`.../projects/{project}/locations/{location}[/publishers/{publisher}]`，缺省 `google`）与通用 Gemini 端点，流式与模型列表在 Vertex 下走 `publishers/{publisher}/models/...`；非 Vertex 若未带版本段则默认补 `/v1beta`。`BuildGoogleStreamURL` 仅对模型 ID 做单次路径转义，避免含 `/` 或空格的模型名被二次编码。`ListModels` 同时兼容 Google `models` 与混合网关 `data` 列表，并在默认补齐或 Vertex 路径遇 404/405 时回退 `{basePath}/models` / `{apiRoot}/models`。
 - **Google 显式缓存按开关启用**（`internal/provider/google_cache.go`）：Google 默认走厂商自动的隐式缓存，不发 `cachedContents` 请求；在 `providers.json` 的 `compat` 里写 `explicitCaching: true`（面板的自定义表单有对应复选框，也可按模型覆盖）才会启用显式缓存。缓存以规范化模型名、system 提示、tools 和消息前缀的哈希索引，在同一 provider 的各会话间共享；请求带 `cachedContent` 时必须去掉 `systemInstruction`、`tools` 和 `toolConfig`（API 拒绝同传），服务端返回的缓存名先过 `isValidGoogleCacheName`（区分标准 `googleCacheName` 与 Vertex `vertexCacheName`）校验才写入与拼进续期 URL（Vertex 下建在 `{apiRoot}/projects/{project}/locations/{location}/cachedContents`，请求体带完整 Vertex 模型路径，续期带 `?updateMask=ttl`）。所有缓存调用都是尽力而为：创建或续期失败、或流式请求因缓存被拒时静默回退到完整请求，并按提示规模退避重试；TTL、最小规模与扩容门槛见 `google_cache.go`。Google 把 generateContent 标为旧接口（仍受支持），较新的模型不支持显式缓存，改接口前先查厂商文档。较新的 Gemini 要求每一步的第一个 functionCall 带 thoughtSignature，否则 400：别家写的历史没有签名可回放，由 `pkg/llm/gemini` 的 `AddPlaceholderThoughtSignatures` 补占位签名，直发的请求和写进显式缓存的前缀都要过它；哪些模型要补看 `google_signature.go`。
@@ -115,3 +118,15 @@ go test ./...
 - **本机试跑**：先按上面的命令把面板拷进 `panel_dist/`，再在仓库根目录跑 `goreleaser release --snapshot --clean`，产物在 `dist/`（git 已忽略）。
 - **没有签名**：Windows 的 SmartScreen 会拦下载来的二进制，用户要手动放行；以后发布 macOS 版，Gatekeeper 也一样。
 - **桌面壳不在这里**：`runtime/desktop` 是独立模块，要 WebView，目前不发布。
+
+## 升级 Go
+
+Go 的版本只写在两个 `go.mod` 的 `go` 行里；CI 和发布工作流都用 `go-version-file: runtime/go.mod` 读它（`.github/workflows/ci.yml`、`release.yml`），所以改了 `go.mod`，CI 和发布用的 Go 就跟着换。其余要手动核对：
+
+- **两个 `go.mod` 一起改**：`runtime/go.mod` 和 `runtime/desktop/go.mod` 是两个独立模块，桌面壳经 `replace` 引用 `runtime`，它的版本不能低于 `runtime` 的。各自跑 `go mod tidy`。只改一个，本机和主 CI 都不会报错，要到 Windows 上跑桌面壳那一步才暴露。
+- **本机重装工具**：本机 `GOTOOLCHAIN=auto` 时 `go` 命令会自己下载新工具链，但 golangci-lint、IDE 和 Wails CLI 不会。golangci-lint 不检查比自己编译用的 Go 更新的模块，所以用新 Go 按 `ci.yml` 里钉的版本重新 `go install`。
+- **完整验证一遍**：跑上面「命令」里 `runtime/` 和 `runtime/desktop` 的全套（`gofmt`、`go vet`、三个 `GOOS` 的 golangci-lint、`go test -race`）。新版本可能让 `gofmt`、`vet`、`modernize` 这类检查报出新问题；仓库要求零告警，要么修，要么连 `ci.yml` 里钉的 golangci-lint 版本一起升。
+- **读发布说明里改变行为的部分**：`go` 行同时决定语言语义和 `GODEBUG` 默认值，升级可能改变 `net/http`、`crypto/tls` 等的行为。vault 的加密、`provider.DefaultHTTPClient`（见「运行时不变量」）和 MCP HTTP 传输都碰这些，测试不一定能发现。
+- **手动试跑发布工作流**：在 Actions 里手动运行 Release（`--snapshot`，不建 Release，见「发布」）。新 Go 可能提高某个目标平台的最低版本，或去掉对它的支持；`.goreleaser.yaml` 里列的每个目标都要能编过。
+- **本机跑一次 `wails build`**：CI 对桌面壳只在 Windows 上做 vet 和 test，不构建 Wails，新 Go 下能不能构建要自己试。Wails 的版本在 `runtime/desktop/go.mod`，升级 Wails 本身时另见 [desktop/AGENTS.md](desktop/AGENTS.md)。
+- **文档不用跟着改**：文档里不抄 Go 和工具的版本号，以 `go.mod` 和 `ci.yml` 为准。升级后如果发现哪里写死了版本号，把它改成指向文件。

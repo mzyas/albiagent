@@ -1306,8 +1306,8 @@ func validateCompat(v any, api types.WireAPI, label string) (ProviderCompat, err
 			switch k {
 			case "reasoningEffort":
 				s, ok := val.(string)
-				if !ok || (s != "none" && s != "minimal" && s != "low" && s != "medium" && s != "high" && s != "xhigh") {
-					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.reasoningEffort must be one of: none, minimal, low, medium, high, xhigh.", label))
+				if !ok || (s != "none" && s != "minimal" && s != "low" && s != "medium" && s != "high" && s != "xhigh" && s != "max") {
+					return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.reasoningEffort must be one of: none, minimal, low, medium, high, xhigh, max.", label))
 				}
 				out.ReasoningEffort = s
 			case "reasoningSummary":

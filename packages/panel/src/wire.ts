@@ -251,7 +251,7 @@ export interface OpenAICompletionsCompat {
 
 /** Compatibility toggles for OpenAI Responses endpoints. */
 export interface OpenAIResponsesCompat {
-  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   reasoningSummary?: "auto" | "concise" | "detailed";
   store?: boolean;
   includeEncryptedReasoning?: boolean;
@@ -283,6 +283,8 @@ export interface ProviderModelConfig {
 
 export type ProviderId = string;
 
+export type ThinkingEffort = "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
 export type VaultState = "uninitialized" | "locked" | "unlocked";
 
 export type Protection = "os-keychain" | "passphrase";
@@ -306,6 +308,8 @@ export interface ProviderSecretView {
   baseURL?: string;
   /** Vault-level model override, if set. */
   model?: string;
+  /** Vault-level thinking effort override, if set. */
+  thinkingEffort?: ThinkingEffort;
   models: ProviderModelConfig[];
   headers?: ProviderHeaders;
   compat: ProviderCompat;
@@ -363,10 +367,19 @@ export interface LiveModel {
   contextWindow?: number;
 }
 
-/** `GET /providers/<id>/models`: what the provider's own models endpoint lists right now. */
+/** `GET /providers/<id>/models` or `POST /providers/models`: what the provider's own models endpoint lists now. */
 export interface ProviderModelsResponse {
-  provider: ProviderId;
+  provider?: ProviderId;
   models: LiveModel[];
+}
+
+/** Body of `POST /providers/models`: probes a provider's model list with unsaved connection details. */
+export interface ProbeModelsBody {
+  provider?: ProviderId;
+  api?: WireApi;
+  auth?: ProviderAuthMode;
+  baseURL?: string;
+  apiKey?: string;
 }
 
 /**

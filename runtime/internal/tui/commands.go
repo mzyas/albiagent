@@ -118,6 +118,9 @@ func ResolveModelArgs(args []string, providers []string, current string) ModelRe
 	if slices.Contains(providers, first) {
 		return ModelRequest{Provider: first}
 	}
+	if current == "" {
+		return ModelRequest{Error: "No provider is selected. Specify one: /model <provider> [model]"}
+	}
 	return ModelRequest{Provider: current, Model: first}
 }
 

@@ -3,13 +3,21 @@ import {
   addProviderBlock,
   availablePresets,
   buildPresetProviderPayload,
+  fetchModelsBlock,
   formsUsable,
   PROVIDER_ID_PATTERN,
+  probeModelNote,
+  selectableModels,
+  thinkingEffortNote,
+  validateProviderKeySave,
 } from "../lib/vault.ts";
-import type { ProviderPreset, SecretsStatus } from "../protocol.ts";
-import { addProvider, createSecretSignal, presets } from "../state/secrets.ts";
+import type { ProviderPreset, SecretsStatus, ThinkingEffort } from "../protocol.ts";
+import { createModelProbe } from "../state/models.ts";
+import { addProvider, createSecretSignal, keysMsg, presets } from "../state/secrets.ts";
 import { Button, Field, Select } from "../ui/index.ts";
 import { CustomProviderForm } from "./CustomProviderForm.tsx";
+import { ModelSelect } from "./ModelSelect.tsx";
+import { ThinkingEffortSelect } from "./ThinkingEffortSelect.tsx";
 
 /** The picker's last entry: a provider that fits no preset, set up by hand. */
 const CUSTOM = "custom";
@@ -20,25 +28,66 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
   const [id, setId] = createSignal(props.preset.id);
   const [baseURL, setBaseURL] = createSignal(props.preset.baseURL);
   const [model, setModel] = createSignal(props.preset.defaultModel);
+  const [thinkingEffort, setThinkingEffort] = createSignal("");
   const [key, setKey] = createSecretSignal();
 
   const blocked = () => addProviderBlock(props.status);
-  const keyRowHidden = () => props.preset.auth === "none" || !formsUsable(props.status);
-  const modelList = () => `ap-models-${props.preset.id}`;
+  const vaultUsable = () => formsUsable(props.status);
+  const keyRowHidden = () => props.preset.auth === "none" || !vaultUsable();
+
+  const probe = createModelProbe(() => `${props.preset.id}|${baseURL().trim()}|${key().trim()}`);
+  const fallbackModels = () => [props.preset.defaultModel, ...props.preset.models.map((m) => m.id)];
+  const modelOptions = () => selectableModels(fallbackModels(), probe.current()?.models);
+  const fetchBlock = () =>
+    fetchModelsBlock({
+      auth: props.preset.auth,
+      hasKey: key().trim() !== "",
+      hasBaseURL: baseURL().trim() !== "",
+    });
+  const note = () =>
+    probeModelNote(probe.current(), {
+      canFetch: fetchBlock() === "",
+      hasFallback: fallbackModels().length > 0,
+      selected: model().trim(),
+    });
+  const effortNote = () => thinkingEffortNote(props.preset, model().trim(), thinkingEffort());
+
+  function fetchModels() {
+    if (fetchBlock() !== "") return;
+    void probe.run({
+      api: props.preset.api,
+      auth: props.preset.auth,
+      baseURL: baseURL().trim(),
+      ...(key().trim() ? { apiKey: key().trim() } : {}),
+    });
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
+    const effectiveEffort = vaultUsable() ? thinkingEffort().trim() : "";
+    const validationErr = validateProviderKeySave({
+      apiKey: key(),
+      model: model(),
+      thinkingEffort: effectiveEffort,
+    });
+    if (validationErr) {
+      keysMsg(validationErr, true);
+      return;
+    }
     const payload = buildPresetProviderPayload(props.preset, { id: id(), baseURL: baseURL(), defaultModel: model() });
     const savedId = payload.id ?? props.preset.id;
     // The key row is hidden for a preset that needs none, so the box is empty then.
-    const saved = await addProvider(payload, savedId, key());
+    const saved = await addProvider(payload, savedId, key(), {
+      model: model().trim(),
+      thinkingEffort: effectiveEffort as ThinkingEffort | "",
+    });
     if (saved) props.onSaved(savedId);
   }
 
   return (
     <form class="stack" onSubmit={submit}>
       <p class="muted">
-        Speaks {props.preset.api}. The models listed are suggestions: any model ID the provider accepts works.
+        Speaks {props.preset.api}. Fetch models after entering your key to pick directly from the provider's live list.
       </p>
       <Field
         id="ap-base"
@@ -49,21 +98,6 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
         hint="Change it for a proxy or another region."
         required
       />
-      <div class="grid2">
-        <Field id="ap-model" label="Model" value={model()} onInput={setModel} list={modelList()} required />
-        <Field
-          id="ap-id"
-          label="Provider ID"
-          value={id()}
-          onInput={setId}
-          pattern={PROVIDER_ID_PATTERN}
-          hint="Only needs changing to add the same one twice."
-          required
-        />
-      </div>
-      <datalist id={modelList()}>
-        <For each={props.preset.models}>{(m) => <option value={m.id} />}</For>
-      </datalist>
       <Field
         id="ap-key"
         label="API key (optional — saved encrypted in vault)"
@@ -72,6 +106,41 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
         onInput={setKey}
         placeholder="leave blank to set later"
         hidden={keyRowHidden()}
+      />
+      <div class="model-effort-row" data-single={!vaultUsable() ? "true" : undefined}>
+        <ModelSelect
+          id="ap-model"
+          value={model()}
+          onChange={setModel}
+          models={modelOptions()}
+          manualPlaceholder={props.preset.defaultModel}
+          hint={note().hint}
+          error={note().error}
+          required
+          onFetch={fetchModels}
+          fetching={probe.current()?.status === "loading"}
+          fetchDisabled={fetchBlock() !== ""}
+          fetchTitle={fetchBlock() || "Queries the provider's /models endpoint using the Base URL and API key above."}
+        />
+        <ThinkingEffortSelect
+          id="ap-effort"
+          api={props.preset.api}
+          value={thinkingEffort()}
+          onChange={setThinkingEffort}
+          hidden={!vaultUsable()}
+        />
+      </div>
+      <Show when={effortNote()}>
+        <p class="muted">{effortNote()}</p>
+      </Show>
+      <Field
+        id="ap-id"
+        label="Provider ID"
+        value={id()}
+        onInput={setId}
+        pattern={PROVIDER_ID_PATTERN}
+        hint="Only needs changing to add the same one twice."
+        required
       />
       <div class="actions">
         <Button type="submit" variant="primary" disabled={blocked() !== ""} title={blocked()}>

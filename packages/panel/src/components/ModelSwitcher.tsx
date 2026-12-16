@@ -6,7 +6,7 @@ import { liveModels, loadLiveModels } from "../state/models.ts";
 import { vault } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { ADD_PROVIDER_TARGET, openSettings, setSwitcherOpen, switcherOpen } from "../state/ui.ts";
-import { Button, Popover, TextInput } from "../ui/index.ts";
+import { Button, Dot, Popover, TextInput } from "../ui/index.ts";
 import { ProviderTabs } from "./ProviderTabs.tsx";
 
 /** The provider · model chip in the top bar, with horizontal provider tabs and a clickable model list. */
@@ -20,7 +20,14 @@ export function ModelSwitcher() {
     const s = vault();
     return s?.providerOrder?.length ? s.providerOrder : chat.providers;
   };
-  const selected = () => (options().includes(picked()) ? picked() : chat.provider);
+  const selected = () => {
+    const list = options();
+    if (list.includes(picked())) return picked();
+    if (chat.provider && list.includes(chat.provider)) return chat.provider;
+    const providers = vault()?.providers;
+    const firstConfigured = providers ? list.find((id) => providers[id]?.configured) : undefined;
+    return firstConfigured ?? list[0] ?? "";
+  };
   const view = () => vault()?.providers[selected()];
   const live = () => liveModels(selected());
   const suggestions = createMemo(() => modelSuggestions(view(), live()?.models));
@@ -44,7 +51,7 @@ export function ModelSwitcher() {
   const running = () => chat.status === "running";
 
   function pickModel(modelId: string) {
-    if (running()) return;
+    if (running() || !selected()) return;
     switchModel(selected(), modelId);
     setOpen(false);
   }
@@ -82,8 +89,20 @@ export function ModelSwitcher() {
         class="switcher-panel"
         trigger={(triggerProps) => (
           <Button {...triggerProps} class="chip" disabled={!chat.ready}>
-            <span class="chip-provider">{chat.provider || "…"}</span>
-            <span class="chip-model">{chat.model}</span>
+            <Show when={chat.ready} fallback={<span class="chip-provider">…</span>}>
+              <Show
+                when={chat.provider}
+                fallback={
+                  <>
+                    <Dot tone="attention" />
+                    <span class="chip-empty">No model</span>
+                  </>
+                }
+              >
+                <span class="chip-provider">{chat.provider}</span>
+                <span class="chip-model">{chat.model || "No model"}</span>
+              </Show>
+            </Show>
           </Button>
         )}
       >
@@ -167,7 +186,25 @@ export function ModelSwitcher() {
         </ul>
 
         <Show when={note().error}>{(err) => <p class="form-error">{err()}</p>}</Show>
-        <Show when={!note().error && note().hint}>{(hint) => <p class="muted">{hint()}</p>}</Show>
+        <Show when={!note().error && note().hint}>
+          {(hint) => (
+            <div class="switcher-footer">
+              <p class="muted">{hint()}</p>
+              <Show when={view() && !view()?.configured}>
+                <Button
+                  type="button"
+                  variant="link"
+                  onClick={() => {
+                    setOpen(false);
+                    openSettings("providers", selected());
+                  }}
+                >
+                  Configure in Settings
+                </Button>
+              </Show>
+            </div>
+          )}
+        </Show>
       </Popover>
     </div>
   );

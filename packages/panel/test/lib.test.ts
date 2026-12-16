@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { contextBar } from "../src/lib/context.ts";
 import { formatDuration, formatTokens, truncate } from "../src/lib/format.ts";
@@ -12,17 +13,24 @@ import {
   buildCustomProviderPayload,
   buildPresetProviderPayload,
   type CustomProviderInput,
-  connectionNote,
+  fetchModelsBlock,
   formatContextUsage,
   formsUsable,
   type LiveModelsState,
   liveModelsStamp,
   modelListNote,
   modelSuggestions,
+  noneEffect,
+  noneEffortNote,
+  probeModelNote,
   providerBadge,
-  testConnectionBlock,
+  selectableModels,
+  thinkingEffortNote,
+  thinkingEffortOptions,
+  validateProviderKeySave,
 } from "../src/lib/vault.ts";
 import type { ProviderPreset, ProviderSecretView, SecretsStatus } from "../src/protocol.ts";
+import type { WireApi } from "../src/wire.ts";
 
 test("decodeEntities handles the entities the lexer leaves in text", () => {
   assert.equal(decodeEntities("a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39; &#x41;"), `a & b <c> "d" 'e' A`);
@@ -183,28 +191,6 @@ test("modelListNote says where the suggestions come from and warns when the mode
   assert.match(warned.error ?? "", /gone is not in the provider's list/);
   // An empty answer proves nothing about the model in use.
   assert.equal(modelListNote(configured, ready([])).error, undefined);
-});
-
-test("the keys dialog tells how to ask until the connection was tested, then reports like the switcher", () => {
-  const configured = view({ configured: true, hasKey: true });
-  assert.match(connectionNote(configured, undefined).hint ?? "", /Test the connection/);
-  assert.deepEqual(connectionNote(undefined, undefined), {});
-  // Without a key there is nothing to test yet: the usual "save a key" note.
-  assert.match(connectionNote(view({ configured: false }), undefined).hint ?? "", /Save a key/);
-  const ready: LiveModelsState = { status: "ready", models: [{ id: "default-model" }, { id: "b" }], error: "" };
-  assert.deepEqual(connectionNote(configured, ready), { hint: "2 models from the provider." });
-  const failed = connectionNote(configured, { status: "failed", models: [], error: "HTTP 401" });
-  assert.match(failed.error ?? "", /HTTP 401/);
-});
-
-test("Test connection needs a saved key and tests only what is saved", () => {
-  const clean = { key: false, baseURL: false };
-  assert.equal(testConnectionBlock(view({ configured: true, hasKey: true }), clean), "");
-  // A provider that needs no key is testable at once.
-  assert.equal(testConnectionBlock(view({ auth: "none", configured: true }), clean), "");
-  assert.match(testConnectionBlock(view({ configured: false }), clean), /Save a key/);
-  assert.match(testConnectionBlock(view({ configured: true }), { key: true, baseURL: false }), /Save your changes/);
-  assert.match(testConnectionBlock(view({ configured: true }), { key: false, baseURL: true }), /Save your changes/);
 });
 
 test("a model list is only reused for the key and address it was asked with", () => {
@@ -443,4 +429,191 @@ test("contextBar spans the window when known, otherwise the larger of the estima
   });
   assert.equal(tiny.segments[0]?.percent, 0.4, "a non-empty slice stays visible");
   assert.equal(tiny.triggerPercent, undefined);
+});
+
+test("attention requires setup when no provider is selected", () => {
+  const empty = attention(status({ state: "uninitialized" }), "");
+  assert.equal(empty.needed, true);
+  assert.match(empty.reason, /No keys saved/);
+
+  const locked = attention(status({ state: "locked", protection: "passphrase", needsUnlock: true }), "");
+  assert.equal(locked.needed, true);
+  assert.match(locked.reason, /locked/i);
+
+  const unlockedNone = attention(status({ state: "unlocked" }), "");
+  assert.equal(unlockedNone.needed, true);
+  assert.match(unlockedNone.reason, /No provider configured/);
+});
+
+test("validateProviderKeySave requires default model and thinking effort when saving an API key", () => {
+  assert.equal(validateProviderKeySave({ apiKey: "", model: "", thinkingEffort: "" }), "");
+  assert.match(
+    validateProviderKeySave({ apiKey: "sk-test", model: "", thinkingEffort: "" }),
+    /default model and thinking effort/i,
+  );
+  assert.match(validateProviderKeySave({ apiKey: "sk-test", model: "", thinkingEffort: "high" }), /default model/i);
+  assert.match(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "" }), /thinking effort/i);
+  assert.equal(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "high" }), "");
+  assert.equal(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "default" }), "");
+
+  for (const api of ["anthropic-messages", "google-generative-ai", "openai-completions", "openai-responses"] as const) {
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "default"));
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "xhigh"));
+  }
+  assert.ok(thinkingEffortOptions("openai-completions").some((o) => o.value === "minimal"));
+  for (const api of ["anthropic-messages", "openai-completions", "openai-responses"] as const) {
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "max"));
+  }
+  assert.ok(!thinkingEffortOptions("google-generative-ai").some((o) => o.value === "max"));
+});
+
+test("a saved thinking effort that the list does not offer stays selectable", () => {
+  // A `<select>` without an option for its value shows another one, and the form would look as if nothing was set.
+  const values = (saved?: string) => thinkingEffortOptions("google-generative-ai", saved).map((o) => o.value);
+  assert.ok(!values().includes("max"));
+  assert.deepEqual(values("max"), [...values(), "max"]);
+  assert.deepEqual(values("high"), values());
+  assert.deepEqual(values(""), values());
+});
+
+test("selectableModels prefers fetched live models over static fallback", () => {
+  assert.deepEqual(selectableModels(["gpt-5", "gpt-5-mini", "gpt-5"], undefined), ["gpt-5", "gpt-5-mini"]);
+  assert.deepEqual(selectableModels(["gpt-5"], []), ["gpt-5"]);
+  assert.deepEqual(selectableModels(["gpt-5"], [{ id: "qwen-max" }, { id: "deepseek-v3" }]), [
+    "qwen-max",
+    "deepseek-v3",
+  ]);
+});
+
+test("fetchModelsBlock and probeModelNote reflect form readiness and fetch state", () => {
+  assert.match(fetchModelsBlock({ auth: "api-key", hasKey: true, hasBaseURL: false }), /Base URL/i);
+  assert.match(fetchModelsBlock({ auth: "api-key", hasKey: false, hasBaseURL: true }), /API key/i);
+  assert.equal(fetchModelsBlock({ auth: "none", hasKey: false, hasBaseURL: true }), "");
+  assert.equal(fetchModelsBlock({ auth: "api-key", hasKey: true, hasBaseURL: true }), "");
+  const unsavedBaseBlock = fetchModelsBlock({
+    auth: "api-key",
+    hasKey: true,
+    hasBaseURL: true,
+    unsavedBaseURLWithoutNewKey: true,
+  });
+  assert.match(unsavedBaseBlock, /Save the new Base URL first/);
+  assert.match(
+    fetchModelsBlock({
+      auth: "bearer",
+      hasKey: true,
+      hasBaseURL: true,
+      unsavedBaseURLWithoutNewKey: true,
+    }),
+    /Save the new Base URL first/,
+  );
+  assert.equal(
+    fetchModelsBlock({
+      auth: "none",
+      hasKey: false,
+      hasBaseURL: true,
+      unsavedBaseURLWithoutNewKey: true,
+    }),
+    "",
+  );
+  assert.deepEqual(probeModelNote(undefined, { canFetch: false, hasFallback: true, blockReason: unsavedBaseBlock }), {
+    hint: `${unsavedBaseBlock}.`,
+  });
+
+  assert.match(probeModelNote(undefined, { canFetch: true, hasFallback: false }).hint ?? "", /Fetch models/);
+  assert.match(
+    probeModelNote({ status: "loading", models: [], error: "" }, { canFetch: true, hasFallback: true }).hint ?? "",
+    /Fetching/,
+  );
+  assert.match(
+    probeModelNote({ status: "failed", models: [], error: "HTTP 401" }, { canFetch: true, hasFallback: true }).error ??
+      "",
+    /HTTP 401/,
+  );
+  assert.deepEqual(
+    probeModelNote(
+      { status: "ready", models: [{ id: "m1" }, { id: "m2" }], error: "" },
+      { canFetch: true, hasFallback: false, selected: "m1" },
+    ),
+    { hint: "2 models fetched from the provider." },
+  );
+  assert.match(
+    probeModelNote(
+      { status: "ready", models: [{ id: "m1" }], error: "" },
+      { canFetch: true, hasFallback: true, selected: "stale" },
+    ).error ?? "",
+    /stale is not in the fetched model list/,
+  );
+});
+
+test("thinkingEffortNote: says when an Anthropic-compatible provider leaves the effort out", () => {
+  const view = {
+    api: "anthropic-messages" as const,
+    compat: { thinkingMode: "none" as const },
+    models: [
+      { id: "qwen-adaptive", compat: { thinkingMode: "adaptive" as const } },
+      { id: "claude-off", compat: { thinkingMode: "none" as const } },
+      { id: "qwen-plain" },
+    ],
+  };
+  assert.match(thinkingEffortNote(view, "qwen3.8-flash", "high"), /not sent to qwen3\.8-flash/);
+  assert.match(thinkingEffortNote(view, "qwen-plain", "low"), /"adaptive" in providers\.json/);
+  // Turning thinking off has no form that works for every vendor, so "adaptive" would not help there.
+  for (const id of ["qwen-plain", "qwen-adaptive"]) {
+    assert.match(thinkingEffortNote(view, id, "none"), /"none" is not sent to .*may still think\.$/);
+  }
+  assert.equal(thinkingEffortNote(view, "claude-haiku-5-5", "none"), "");
+  // Claude models get the effort either way, and a model's own setting goes first.
+  assert.equal(thinkingEffortNote(view, "anthropic/claude-haiku-5-5", "high"), "");
+  assert.equal(thinkingEffortNote(view, "qwen-adaptive", "high"), "");
+  assert.match(thinkingEffortNote(view, "claude-off", "high"), /not sent/);
+  // Claude takes a form of "none", so there "adaptive" does help.
+  const claudeOff = { ...view, models: [{ id: "claude-haiku-5-5", compat: { thinkingMode: "none" as const } }] };
+  assert.match(thinkingEffortNote(claudeOff, "claude-haiku-5-5", "none"), /"adaptive" in providers\.json/);
+  // The kernel knows Claude models by version, and treats the rest like any other model.
+  assert.match(thinkingEffortNote(view, "claude-3-7-sonnet-latest", "high"), /not sent/);
+  // The kernel sends null for a provider without a model list.
+  assert.match(thinkingEffortNote({ ...view, models: null as unknown as [] }, "qwen3.8-flash", "high"), /not sent/);
+  // Nothing was picked, so nothing is lost.
+  assert.equal(thinkingEffortNote(view, "qwen3.8-flash", "default"), "");
+  assert.equal(thinkingEffortNote(view, "qwen3.8-flash", ""), "");
+  assert.equal(thinkingEffortNote(view, "", "high"), "");
+  assert.equal(thinkingEffortNote({ ...view, compat: { thinkingMode: "adaptive" } }, "qwen3.8-flash", "high"), "");
+  assert.equal(thinkingEffortNote({ ...view, api: "openai-completions", compat: {} }, "qwen3.8-flash", "high"), "");
+});
+
+// The kernel's tests check the same table, so the two sides cannot drift apart on these models.
+test("noneEffect agrees with the kernel", () => {
+  const file = new URL("../../../runtime/testdata/effort-none.json", import.meta.url);
+  const table: Record<string, Record<string, string[]>> = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(Object.keys(table).sort(), ["anthropic-messages", "google-generative-ai", "openai-completions"]);
+  for (const [api, effects] of Object.entries(table)) {
+    for (const [effect, models] of Object.entries(effects)) {
+      for (const id of models) {
+        assert.equal(noneEffect(api as WireApi, id), effect, `${api} ${id}`);
+        // Both OpenAI APIs follow one rule in the kernel.
+        if (api === "openai-completions") assert.equal(noneEffect("openai-responses", id), effect, id);
+      }
+    }
+  }
+});
+
+test("noneEffortNote: says when none does not turn thinking off", () => {
+  assert.match(noneEffortNote("openai-completions", "grok-4.7", "none"), /not sent to grok-4\.7, .*may still think\.$/);
+  const lowest = [
+    ["openai-responses", "gpt-6.3-astra"],
+    ["anthropic-messages", "claude-opus-5-5"],
+    ["google-generative-ai", "gemini-3.8-flash"],
+  ] as const;
+  for (const [api, id] of lowest) {
+    assert.match(noneEffortNote(api, id, "none"), /is sent to .* as its lowest level, .*may still think\.$/, id);
+    assert.equal(noneEffortNote(api, id, "low"), "", id);
+  }
+  assert.equal(noneEffortNote("openai-completions", "gpt-5.2", "none"), "");
+  assert.equal(noneEffortNote("openai-completions", "", "none"), "");
+  // A saved provider shows the same note.
+  const view = { api: "google-generative-ai" as const, compat: {}, models: [] };
+  assert.equal(
+    thinkingEffortNote(view, "gemini-3.8-flash", "none"),
+    noneEffortNote("google-generative-ai", "gemini-3.8-flash", "none"),
+  );
 });
