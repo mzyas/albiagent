@@ -18,7 +18,10 @@ import (
 
 func runTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir}, args...)...)
+	// A commit starts `git maintenance` in the background, which goes on writing to .git/objects (its lock, at
+	// least) after the commit has returned. The tests compare that folder, so nothing else may touch it.
+	full := append([]string{"-C", dir, "-c", "maintenance.auto=false"}, args...)
+	cmd := exec.CommandContext(context.Background(), "git", full...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v failed: %v\n%s", args, err, out)
