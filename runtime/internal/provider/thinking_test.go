@@ -63,7 +63,9 @@ func TestResolveOpenAIThinkingEffortFollowsModelPages(t *testing.T) {
 		{"gpt-6-luna", "minimal", "low"},
 		{"gpt-5.6-sol", "max", "max"},
 		{"gpt-6.2-sol", "none", "low"},
-		{"gpt-6.2-astra", "minimal", "minimal"},
+		{"gpt-6.2-sol", "minimal", "low"},
+		{"gpt-6.2-astra", "minimal", "low"},
+		{"gpt-6.2-astra", "max", "max"},
 		// Models without a row follow the values their GPT-5 version or o-series lists.
 		{"gpt-5", "max", "high"},
 		{"gpt-5-mini", "xhigh", "high"},
@@ -74,6 +76,11 @@ func TestResolveOpenAIThinkingEffortFollowsModelPages(t *testing.T) {
 		{"gpt-5.2", "max", "xhigh"},
 		{"openai/gpt-5.5", "max", "xhigh"},
 		{"gpt-5.6-terra", "max", "max"},
+		// GPT-6 and later keep the GPT-5.6 values: no model since GPT-5 takes minimal.
+		{"gpt-6-sol", "minimal", "low"},
+		{"gpt-6-sol", "none", "none"},
+		{"gpt-6-sol", "max", "max"},
+		{"gpt-7", "minimal", "low"},
 		{"o4-mini", "max", "high"},
 		{"o3", "minimal", "low"},
 		// "none" keeps the version rule.
@@ -85,6 +92,8 @@ func TestResolveOpenAIThinkingEffortFollowsModelPages(t *testing.T) {
 		// Models of other vendors keep what was asked.
 		{"deepseek-v4-pro", "max", "max"},
 		{"gpt-oss-120b", "max", "max"},
+		{"gpt-oss-120b", "minimal", "minimal"},
+		{"grok-4.7", "minimal", "minimal"},
 	}
 	for _, c := range cases {
 		if got := resolveOpenAIThinkingEffort("", c.effort, c.model); got != c.want {
