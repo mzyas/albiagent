@@ -73,7 +73,8 @@ export function thinkingEffortOptions(api: WireApi): readonly ThinkingEffortOpti
         { value: "low", label: "Low" },
         { value: "medium", label: "Medium" },
         { value: "high", label: "High" },
-        { value: "xhigh", label: "Max (xhigh)" },
+        { value: "xhigh", label: "XHigh" },
+        { value: "max", label: "Max" },
       ];
     case "google-generative-ai":
       return [
@@ -94,6 +95,7 @@ export function thinkingEffortOptions(api: WireApi): readonly ThinkingEffortOpti
         { value: "medium", label: "Medium" },
         { value: "high", label: "High" },
         { value: "xhigh", label: "XHigh" },
+        { value: "max", label: "Max" },
       ];
   }
 }

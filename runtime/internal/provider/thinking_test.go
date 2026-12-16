@@ -1,0 +1,120 @@
+package provider
+
+import "testing"
+
+func TestResolveAnthropicThinkingEffortFollowsModelDocs(t *testing.T) {
+	cases := []struct {
+		model, effort        string
+		wantMode, wantEffort string
+	}{
+		// max where the effort docs list it, else the next level they list.
+		{"claude-opus-5-5", "max", "adaptive", "max"},
+		{"claude-sonnet-4-6", "max", "adaptive", "max"},
+		{"claude-opus-4-5-20251101", "max", "adaptive", "high"},
+		{"claude-mythos-preview", "xhigh", "adaptive", "high"},
+		{"claude-mythos-preview", "max", "adaptive", "max"},
+		{"claude-opus-4-7", "xhigh", "adaptive", "xhigh"},
+		{"claude-sonnet-4-6", "xhigh", "adaptive", "high"},
+		// none: always-on models go to the lowest effort, others turn thinking off as their docs say.
+		{"claude-opus-5-5", "none", "adaptive", "low"},
+		{"claude-fable-5-2", "none", "adaptive", "low"},
+		{"claude-sonnet-5-5", "none", "between_tools", "high"},
+		{"claude-opus-5", "none", "disabled", "high"},
+		{"claude-haiku-5-5", "none", "disabled", "high"},
+		{"claude-sonnet-5", "none", "disabled", "high"},
+		{"claude-opus-4-7", "none", "none", "high"},
+		{"us.anthropic.claude-sonnet-5-5-v1:0", "none", "between_tools", "high"},
+		// Models the docs table does not name keep what was asked.
+		{"claude-opus-6", "max", "adaptive", "max"},
+		{"claude-opus-6", "none", "none", "high"},
+		{"claude-sonnet-4-20250514", "xhigh", "adaptive", "xhigh"},
+		{"claude-opus-5-5", "minimal", "adaptive", "low"},
+		{"claude-opus-5-5", "default", "", "high"},
+	}
+	for _, c := range cases {
+		mode, effort := resolveAnthropicThinkingEffort("", "high", c.effort, c.model)
+		if mode != c.wantMode || effort != c.wantEffort {
+			t.Errorf("%s %s: got (%q, %q), want (%q, %q)", c.model, c.effort, mode, effort, c.wantMode, c.wantEffort)
+		}
+	}
+}
+
+func TestResolveOpenAIThinkingEffortFollowsModelPages(t *testing.T) {
+	cases := []struct{ model, effort, want string }{
+		{"gpt-6-astra", "none", "low"},
+		{"gpt-6-astra", "minimal", "low"},
+		{"gpt-6-astra", "max", "max"},
+		{"gpt-6-astra-2026-05-01", "none", "low"},
+		{"gpt-6.3-astra", "medium", "medium"},
+		{"gpt-6-luna", "none", "none"},
+		{"gpt-6-luna", "minimal", "low"},
+		{"gpt-5.6-sol", "max", "max"},
+		{"gpt-6.2-sol", "none", "low"},
+		{"gpt-6.2-astra", "minimal", "minimal"},
+		// Unlisted models keep the version rule.
+		{"gpt-5.2", "none", "none"},
+		{"gpt-5", "none", ""},
+		{"gpt-6-astra-mini", "none", "none"},
+		{"gpt-4o", "high", ""},
+		{"deepseek-v4-pro", "max", "max"},
+	}
+	for _, c := range cases {
+		if got := resolveOpenAIThinkingEffort("", c.effort, c.model); got != c.want {
+			t.Errorf("%s %s: got %q, want %q", c.model, c.effort, got, c.want)
+		}
+	}
+}
+
+func TestClampThinkingEffort(t *testing.T) {
+	cases := []struct {
+		level     string
+		supported []string
+		want      string
+	}{
+		{"none", []string{"low", "high"}, "low"},
+		{"max", []string{"low", "medium", "high", "xhigh"}, "xhigh"},
+		{"xhigh", []string{"low", "high"}, "high"},
+		{"minimal", []string{"none", "low"}, "low"},
+		{"high", []string{"high"}, "high"},
+	}
+	for _, c := range cases {
+		if got := clampThinkingEffort(c.level, c.supported); got != c.want {
+			t.Errorf("clamp(%s, %v) = %q, want %q", c.level, c.supported, got, c.want)
+		}
+	}
+}
+
+func TestApplyGoogleThinkingEffortMaxAndNone(t *testing.T) {
+	var c GoogleCompat
+	applyGoogleThinkingEffortForModel(&c, "max", "gemini-4-neon")
+	if c.ThinkingLevel != "xhigh" {
+		t.Fatalf("max on gemini-4-neon: got %q, want xhigh", c.ThinkingLevel)
+	}
+	c = GoogleCompat{}
+	applyGoogleThinkingEffortForModel(&c, "max", "gemini-4-argon")
+	if c.ThinkingLevel != "high" {
+		t.Fatalf("max on gemini-4-argon: got %q, want high", c.ThinkingLevel)
+	}
+	c = GoogleCompat{}
+	applyGoogleThinkingEffortForModel(&c, "none", "gemini-4-argon")
+	if c.ThinkingLevel != "low" || c.IncludeThoughts == nil || *c.IncludeThoughts {
+		t.Fatalf("none on gemini-4-argon: got level %q thoughts %v, want low without thoughts", c.ThinkingLevel, c.IncludeThoughts)
+	}
+	c = GoogleCompat{}
+	applyGoogleThinkingEffortForModel(&c, "max", "gemini-2.5-pro")
+	if c.ThinkingBudget == nil || *c.ThinkingBudget != 32768 {
+		t.Fatalf("max on gemini-2.5-pro: got %v, want 32768", c.ThinkingBudget)
+	}
+}
+
+func TestTurnsOffDeepSeekThinking(t *testing.T) {
+	if !turnsOffDeepSeekThinking("https://api.deepseek.com/v1", "none") {
+		t.Fatal("none on api.deepseek.com should send thinking.type=disabled")
+	}
+	if turnsOffDeepSeekThinking("https://api.deepseek.com/v1", "low") {
+		t.Fatal("low on api.deepseek.com should leave thinking on")
+	}
+	if turnsOffDeepSeekThinking("https://openrouter.ai/api/v1", "none") {
+		t.Fatal("other hosts should not get the DeepSeek field")
+	}
+}

@@ -216,7 +216,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	}
 	thinkingMode := compat.ThinkingMode
 	if thinkingMode == "" {
-		thinkingMode = "adaptive"
+		thinkingMode = anthropicThinkingAdaptive
 	}
 
 	extra := map[string]any{
@@ -226,9 +226,14 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	if compat.CacheTTL != "" {
 		extra["cache_ttl"] = compat.CacheTTL
 	}
-	if thinkingMode == "adaptive" {
+	switch thinkingMode {
+	case anthropicThinkingAdaptive:
 		extra["thinking"] = map[string]any{"type": "adaptive", "display": "summarized"}
 		extra["output_config"] = map[string]any{"effort": effort}
+	case anthropicThinkingDisabled, anthropicThinkingBetweenTools:
+		// Effort is left to the model default, which is high or lower on
+		// every model that takes these modes.
+		extra["thinking"] = map[string]any{"type": thinkingMode}
 	}
 	if supportsFallbacks {
 		extra["fallbacks"] = "default"

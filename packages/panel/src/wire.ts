@@ -184,7 +184,7 @@ export interface OpenAICompletionsCompat {
 
 /** Compatibility toggles for OpenAI Responses endpoints. */
 export interface OpenAIResponsesCompat {
-  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   reasoningSummary?: "auto" | "concise" | "detailed";
   store?: boolean;
   includeEncryptedReasoning?: boolean;
@@ -216,7 +216,7 @@ export interface ProviderModelConfig {
 
 export type ProviderId = string;
 
-export type ThinkingEffort = "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+export type ThinkingEffort = "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type VaultState = "uninitialized" | "locked" | "unlocked";
 

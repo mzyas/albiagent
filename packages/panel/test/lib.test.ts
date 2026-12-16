@@ -438,6 +438,10 @@ test("validateProviderKeySave requires default model and thinking effort when sa
     assert.ok(thinkingEffortOptions(api).some((o) => o.value === "xhigh"));
   }
   assert.ok(thinkingEffortOptions("openai-completions").some((o) => o.value === "minimal"));
+  for (const api of ["anthropic-messages", "openai-completions", "openai-responses"] as const) {
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "max"));
+  }
+  assert.ok(!thinkingEffortOptions("google-generative-ai").some((o) => o.value === "max"));
 });
 
 test("selectableModels prefers fetched live models over static fallback", () => {

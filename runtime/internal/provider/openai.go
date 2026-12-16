@@ -126,6 +126,16 @@ func (p *OpenAIProvider) effectiveCompat(model string) (OpenAICompletionsCompat,
 	return compat, ov
 }
 
+// deepSeekAPIBaseURL is DeepSeek's own endpoint, used only to recognise it.
+const deepSeekAPIBaseURL = "https://api.deepseek.com"
+
+// turnsOffDeepSeekThinking reports whether a request needs thinking.type=disabled.
+// DeepSeek thinks by default, and its Chat Completions docs turn thinking off
+// with that field, not with reasoning_effort.
+func turnsOffDeepSeekThinking(baseURL, vaultEffort string) bool {
+	return vaultEffort == "none" && sameHost(baseURL, deepSeekAPIBaseURL)
+}
+
 func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onEvent func(types.StreamEvent)) (types.TurnResult, error) {
 	compat, ov := p.effectiveCompat(req.Model)
 	maxTokens := req.MaxTokens
@@ -156,6 +166,9 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	}
 	if compat.ReasoningEffort != "" {
 		extra["reasoning_effort"] = compat.ReasoningEffort
+	}
+	if turnsOffDeepSeekThinking(p.baseURL, p.thinkingEffort) {
+		extra["thinking"] = map[string]any{"type": "disabled"}
 	}
 	if compat.SupportsDeveloperRole != nil && *compat.SupportsDeveloperRole {
 		extra["system_role"] = "developer"

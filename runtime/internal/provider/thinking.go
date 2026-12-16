@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -39,6 +41,85 @@ func isKnownNonReasoningOpenAIModel(id string) bool {
 	return strings.HasPrefix(id, "gpt-3") || strings.HasPrefix(id, "gpt-4") || strings.HasPrefix(id, "chatgpt-4o")
 }
 
+// thinkingEffortOrder lists the shared effort levels from least to most effort.
+var thinkingEffortOrder = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+func thinkingEffortRank(level string) int {
+	for i, l := range thinkingEffortOrder {
+		if l == level {
+			return i
+		}
+	}
+	return -1
+}
+
+// clampThinkingEffort returns level when supported holds it. Otherwise "none"
+// and "minimal" move up to the lowest supported level, and every other level
+// moves down to the highest supported level below it.
+func clampThinkingEffort(level string, supported []string) string {
+	if slices.Contains(supported, level) {
+		return level
+	}
+	rank := thinkingEffortRank(level)
+	if rank < 0 {
+		return level
+	}
+	if level == "none" || level == "minimal" {
+		for _, l := range thinkingEffortOrder[rank+1:] {
+			if slices.Contains(supported, l) {
+				return l
+			}
+		}
+		return level
+	}
+	for i := rank - 1; i >= 0; i-- {
+		l := thinkingEffortOrder[i]
+		if l == "none" || l == "minimal" {
+			break
+		}
+		if slices.Contains(supported, l) {
+			return l
+		}
+	}
+	return level
+}
+
+// openAIModelEfforts holds the reasoning.effort values that OpenAI's model
+// pages list for each model. complete is false where a page names only the
+// values a model rejects; those models keep every other value as asked.
+type openAIModelEfforts struct {
+	supported []string
+	rejects   []string
+	complete  bool
+}
+
+var openAIKnownModelEfforts = map[string]openAIModelEfforts{
+	"gpt-6-astra":   {supported: []string{"low", "medium", "high", "xhigh", "max"}, complete: true},
+	"gpt-6.1-sol":   {supported: []string{"low", "medium", "high", "xhigh", "max"}, complete: true},
+	"gpt-6.3-astra": {supported: []string{"low", "medium", "high", "xhigh", "max"}, complete: true},
+	"gpt-6-luna":    {supported: []string{"none", "low", "medium", "high", "xhigh", "max"}, complete: true},
+	"gpt-6.1-terra": {supported: []string{"none", "low", "medium", "high", "xhigh", "max"}, complete: true},
+	"gpt-5.6-sol":   {supported: []string{"none", "low", "medium", "high", "xhigh", "max"}, complete: true},
+	"gpt-6.2-astra": {rejects: []string{"none"}},
+	"gpt-6.2-sol":   {rejects: []string{"none"}},
+}
+
+var datedSnapshotSuffixRe = regexp.MustCompile(`^-\d{4}-\d{2}-\d{2}$`)
+
+// lookupOpenAIModelEfforts matches a model id, or a dated snapshot of it such
+// as gpt-6-astra-2026-05-01, against openAIKnownModelEfforts.
+func lookupOpenAIModelEfforts(id string) (openAIModelEfforts, bool) {
+	if e, ok := openAIKnownModelEfforts[id]; ok {
+		return e, true
+	}
+	for name, e := range openAIKnownModelEfforts {
+		if rest, ok := strings.CutPrefix(id, name); ok && datedSnapshotSuffixRe.MatchString(rest) {
+			return e, true
+		}
+	}
+	return openAIModelEfforts{}, false
+}
+
 func resolveOpenAIThinkingEffort(baseEffort, vaultEffort, model string) string {
 	if vaultEffort == "" || vaultEffort == "default" {
 		return baseEffort
@@ -46,6 +127,16 @@ func resolveOpenAIThinkingEffort(baseEffort, vaultEffort, model string) string {
 	id := normalizeModelSlug(model)
 	if isKnownNonReasoningOpenAIModel(id) {
 		return ""
+	}
+	if known, ok := lookupOpenAIModelEfforts(id); ok {
+		if known.complete {
+			return clampThinkingEffort(vaultEffort, known.supported)
+		}
+		if slices.Contains(known.rejects, vaultEffort) {
+			// The lowest level the page leaves open.
+			return clampThinkingEffort(vaultEffort, []string{"low", "medium", "high", "xhigh", "max"})
+		}
+		return vaultEffort
 	}
 	if vaultEffort == "none" {
 		if openAISupportsReasoningNone(id) {
@@ -56,23 +147,135 @@ func resolveOpenAIThinkingEffort(baseEffort, vaultEffort, model string) string {
 	return vaultEffort
 }
 
+// Anthropic thinking modes used inside this package. Vault compat accepts only
+// "adaptive" and "none"; the other two come from resolveAnthropicThinkingEffort.
+const (
+	anthropicThinkingAdaptive     = "adaptive"
+	anthropicThinkingNone         = "none"          // omit thinking and output_config
+	anthropicThinkingDisabled     = "disabled"      // thinking: {type: disabled}, no effort
+	anthropicThinkingBetweenTools = "between_tools" // thinking: {type: between_tools}, no effort
+)
+
+var anthropicModelRe = regexp.MustCompile(`claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:$|[^\d])`)
+
+// anthropicModelCaps records what Anthropic's effort and extended-thinking
+// docs say about one model.
+type anthropicModelCaps struct {
+	known  bool
+	effort bool // accepts output_config.effort
+	xhigh  bool
+	max    bool
+	// noneMode says how "none" is sent: anthropicThinkingAdaptive for models
+	// whose thinking is always on (sent as adaptive at the lowest effort),
+	// anthropicThinkingBetweenTools, anthropicThinkingDisabled, or
+	// anthropicThinkingNone where thinking is off unless asked for.
+	noneMode string
+}
+
+func parseAnthropicModel(id string) (family string, major, minor int, ok bool) {
+	if strings.Contains(id, "claude-mythos-preview") {
+		return "mythos-preview", 0, 0, true
+	}
+	m := anthropicModelRe.FindStringSubmatch(id)
+	if m == nil {
+		return "", 0, 0, false
+	}
+	major, err := strconv.Atoi(m[2])
+	if err != nil {
+		return "", 0, 0, false
+	}
+	if m[3] != "" {
+		minor, err = strconv.Atoi(m[3])
+		if err != nil {
+			return "", 0, 0, false
+		}
+	}
+	return m[1], major, minor, true
+}
+
+func anthropicCapsFor(model string) anthropicModelCaps {
+	family, major, minor, ok := parseAnthropicModel(normalizeModelSlug(model))
+	if !ok {
+		return anthropicModelCaps{}
+	}
+	v := fmt.Sprintf("%d.%d", major, minor)
+	full := anthropicModelCaps{known: true, effort: true, xhigh: true, max: true}
+	switch family {
+	case "mythos-preview":
+		return anthropicModelCaps{known: true, effort: true, max: true, noneMode: anthropicThinkingAdaptive}
+	case "fable", "mythos":
+		if major == 5 {
+			full.noneMode = anthropicThinkingAdaptive
+			return full
+		}
+	case "opus":
+		switch v {
+		case "5.5":
+			full.noneMode = anthropicThinkingAdaptive
+			return full
+		case "5.0":
+			full.noneMode = anthropicThinkingDisabled
+			return full
+		case "4.8", "4.7":
+			full.noneMode = anthropicThinkingNone
+			return full
+		case "4.6":
+			return anthropicModelCaps{known: true, effort: true, max: true, noneMode: anthropicThinkingNone}
+		case "4.5":
+			return anthropicModelCaps{known: true, effort: true, noneMode: anthropicThinkingNone}
+		}
+	case "sonnet":
+		switch v {
+		case "5.5":
+			full.noneMode = anthropicThinkingBetweenTools
+			return full
+		case "5.0":
+			full.noneMode = anthropicThinkingDisabled
+			return full
+		case "4.6":
+			return anthropicModelCaps{known: true, effort: true, max: true, noneMode: anthropicThinkingNone}
+		}
+	case "haiku":
+		if v == "5.5" {
+			full.noneMode = anthropicThinkingDisabled
+			return full
+		}
+	}
+	return anthropicModelCaps{}
+}
+
 func resolveAnthropicThinkingEffort(baseMode, baseEffort, vaultEffort, model string) (mode, effort string) {
 	mode, effort = baseMode, baseEffort
+	caps := anthropicCapsFor(model)
 	switch vaultEffort {
 	case "", "default":
 		return mode, effort
 	case "none":
-		return "none", effort
-	case "minimal":
-		return "adaptive", "low"
-	case "low", "medium", "high":
-		return "adaptive", vaultEffort
-	case "xhigh":
-		id := normalizeModelSlug(model)
-		if strings.Contains(id, "opus") || strings.Contains(id, "fable") {
-			return "adaptive", "max"
+		if !caps.known {
+			return anthropicThinkingNone, effort
 		}
-		return "adaptive", "high"
+		if caps.noneMode == anthropicThinkingAdaptive {
+			return anthropicThinkingAdaptive, "low"
+		}
+		return caps.noneMode, effort
+	case "minimal":
+		return anthropicThinkingAdaptive, "low"
+	case "low", "medium", "high":
+		return anthropicThinkingAdaptive, vaultEffort
+	case "xhigh":
+		if !caps.known || caps.xhigh {
+			return anthropicThinkingAdaptive, "xhigh"
+		}
+		return anthropicThinkingAdaptive, "high"
+	case "max":
+		switch {
+		case !caps.known || caps.max:
+			return anthropicThinkingAdaptive, "max"
+		case caps.xhigh:
+			return anthropicThinkingAdaptive, "xhigh"
+		default:
+			return anthropicThinkingAdaptive, "high"
+		}
 	default:
 		return mode, effort
 	}
@@ -98,12 +301,10 @@ func googleDisallowsMinimalLevel(id string) bool {
 	return ok && major >= 4
 }
 
+// googleSupportsXHighLevel follows the Vertex AI guide, which lists XHIGH only
+// for gemini-4-neon. Other models clamp to HIGH until a doc lists XHIGH for them.
 func googleSupportsXHighLevel(id string) bool {
-	if strings.HasPrefix(id, "gemini-4-neon") || strings.HasPrefix(id, "gemini-4-hydrogen") {
-		return true
-	}
-	major, ok := geminiMajorVersion(id)
-	return ok && major >= 5
+	return strings.HasPrefix(id, "gemini-4-neon")
 }
 
 func applyGoogleThinkingEffortForModel(compat *GoogleCompat, vaultEffort, model string) {
@@ -111,6 +312,10 @@ func applyGoogleThinkingEffortForModel(compat *GoogleCompat, vaultEffort, model 
 		return
 	}
 	id := normalizeModelSlug(model)
+	if vaultEffort == "max" {
+		// Gemini has no level above xhigh.
+		vaultEffort = "xhigh"
+	}
 
 	// Pre-2.5 Gemini models do not support thinking controls.
 	if strings.HasPrefix(id, "gemini-1.") || strings.HasPrefix(id, "gemini-1-") || strings.HasPrefix(id, "gemini-2.0") {
@@ -127,12 +332,12 @@ func applyGoogleThinkingEffortForModel(compat *GoogleCompat, vaultEffort, model 
 		case "none":
 			off := false
 			compat.IncludeThoughts = &off
+			b := 0
 			if strings.Contains(id, "pro") {
-				compat.ThinkingBudget = nil
-			} else {
-				zero := 0
-				compat.ThinkingBudget = &zero
+				// 2.5 Pro cannot turn thinking off; 128 is its smallest budget.
+				b = 128
 			}
+			compat.ThinkingBudget = &b
 		case "minimal":
 			on := true
 			b := 1024
@@ -169,9 +374,15 @@ func applyGoogleThinkingEffortForModel(compat *GoogleCompat, vaultEffort, model 
 	compat.ThinkingBudget = nil
 	switch vaultEffort {
 	case "none":
+		// Gemini 3+ has no level that turns thinking off, and leaving the
+		// level unset means the model's default (high). Send the lowest level.
 		off := false
 		compat.IncludeThoughts = &off
-		compat.ThinkingLevel = ""
+		if googleDisallowsMinimalLevel(id) {
+			compat.ThinkingLevel = "low"
+		} else {
+			compat.ThinkingLevel = "minimal"
+		}
 	case "minimal":
 		on := true
 		compat.IncludeThoughts = &on

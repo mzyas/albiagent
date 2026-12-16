@@ -23,7 +23,7 @@ Usage:
   albiagent keys set <provider>      store the API key for %s or any custom provider in providers.json
       --base-url <url>             custom endpoint ("" goes back to the default)
       --model <id>                 default model ("" goes back to the provider default)
-      --thinking-effort <level>    default thinking effort: default | none | minimal | low | medium | high | xhigh ("" resets)
+      --thinking-effort <level>    default thinking effort: default | none | minimal | low | medium | high | xhigh | max ("" resets)
       --keep-key                   leave the key alone; change only --base-url / --model / --thinking-effort
   albiagent keys clear <provider>    remove the stored key (base URL and model stay)
   albiagent keys --help

@@ -453,7 +453,8 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 		t.Fatalf("expected reasoning_effort omitted on gpt-4o, got %#v", chatBodies[1]["reasoning_effort"])
 	}
 
-	// 3. Anthropic: "none" omits thinking/output_config on wire; "xhigh" sends "max" on Opus/Fable and clamps to "high" on Sonnet/Haiku.
+	// 3. Anthropic: "none" on Sonnet 5.5 sends thinking between_tools without output_config;
+	// "xhigh" goes out as xhigh on models whose docs list it and clamps to high on Opus 4.6.
 	var anthBodies []map[string]any
 	anthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -481,8 +482,8 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 	}, func(types.StreamEvent) {}); err != nil {
 		t.Fatalf("anthOff RunTurn failed: %v", err)
 	}
-	if _, has := anthBodies[0]["thinking"]; has {
-		t.Fatalf("anthropic none: unexpected thinking field %#v", anthBodies[0]["thinking"])
+	if th, _ := anthBodies[0]["thinking"].(map[string]any); th == nil || th["type"] != "between_tools" {
+		t.Fatalf("anthropic none on sonnet 5.5: expected thinking.type=between_tools, got %#v", anthBodies[0]["thinking"])
 	}
 	if _, has := anthBodies[0]["output_config"]; has {
 		t.Fatalf("anthropic none: unexpected output_config field %#v", anthBodies[0]["output_config"])
@@ -493,7 +494,7 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 		APIKey: "k", BaseURL: anthSrv.URL, Model: "claude-opus-5-5",
 		ThinkingEffort: "xhigh",
 	}).(*AnthropicProvider)
-	for _, m := range []string{"claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"} {
+	for _, m := range []string{"claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-opus-4-6"} {
 		if _, err := anthMax.RunTurn(context.Background(), types.TurnRequest{
 			Model:    m,
 			Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
@@ -501,7 +502,7 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 			t.Fatalf("anthMax RunTurn(%s) failed: %v", m, err)
 		}
 	}
-	wantEfforts := []string{"max", "max", "high", "high"}
+	wantEfforts := []string{"xhigh", "xhigh", "xhigh", "high"}
 	for i, want := range wantEfforts {
 		oc, _ := anthBodies[i+1]["output_config"].(map[string]any)
 		if oc == nil || oc["effort"] != want {
@@ -537,17 +538,21 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 		return tc
 	}
 
-	// none: omits thinkingConfig on gemini-2.5-pro and gemini-3.6-flash, sends thinkingBudget=0 on gemini-2.5-flash.
+	// none: gemini-2.5-pro sends its smallest budget (128), gemini-3.6-flash its lowest level (MINIMAL),
+	// gemini-2.5-flash thinkingBudget=0.
 	gOff := CreateProviderFromConfig(ResolvedProviderConfig{
 		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
 		APIKey: "k", BaseURL: googSrv.URL + "/v1beta", Model: "gemini-2.5-pro",
 		ThinkingEffort: "none",
 	}).(*GoogleProvider)
-	if tc := runGoogleTurn(gOff, "gemini-2.5-pro"); tc != nil {
-		t.Fatalf("google none on gemini-2.5-pro: expected no thinkingConfig, got %#v", tc)
+	if tc := runGoogleTurn(gOff, "gemini-2.5-pro"); tc == nil || tc["thinkingBudget"] != float64(128) {
+		t.Fatalf("google none on gemini-2.5-pro: expected thinkingBudget=128, got %#v", tc)
 	}
-	if tc := runGoogleTurn(gOff, "gemini-3.6-flash"); tc != nil {
-		t.Fatalf("google none on gemini-3.6-flash: expected no thinkingConfig, got %#v", tc)
+	if tc := runGoogleTurn(gOff, "gemini-3.6-flash"); tc == nil || tc["thinkingLevel"] != "MINIMAL" || tc["includeThoughts"] != nil {
+		t.Fatalf("google none on gemini-3.6-flash: expected thinkingLevel=MINIMAL without thoughts, got %#v", tc)
+	}
+	if tc := runGoogleTurn(gOff, "gemini-3.8-flash"); tc == nil || tc["thinkingLevel"] != "LOW" {
+		t.Fatalf("google none on gemini-3.8-flash: expected thinkingLevel=LOW, got %#v", tc)
 	}
 	if tc := runGoogleTurn(gOff, "gemini-2.5-flash"); tc == nil || tc["thinkingBudget"] != float64(0) {
 		t.Fatalf("google none on gemini-2.5-flash: expected thinkingBudget=0, got %#v", tc)
@@ -572,7 +577,7 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 		t.Fatalf("google high on gemini-3.6-flash: unexpected thinkingBudget: %#v", tc)
 	}
 
-	// xhigh: gemini-4-neon sends XHIGH; gemini-4-carbon and gemini-3.6-flash clamp to HIGH.
+	// xhigh: gemini-4-neon sends XHIGH; gemini-4-hydrogen, gemini-4-carbon and gemini-3.6-flash clamp to HIGH.
 	gXHigh := CreateProviderFromConfig(ResolvedProviderConfig{
 		ID: "google", API: types.WireAPIGoogleGenerativeAI, Auth: types.AuthModeAPIKey,
 		APIKey: "k", BaseURL: googSrv.URL + "/v1beta", Model: "gemini-4-neon",
@@ -581,7 +586,7 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 	if tc := runGoogleTurn(gXHigh, "gemini-4-neon"); tc == nil || tc["thinkingLevel"] != "XHIGH" {
 		t.Fatalf("google xhigh on gemini-4-neon: expected XHIGH, got %#v", tc)
 	}
-	for _, m := range []string{"gemini-4-carbon", "gemini-3.6-flash"} {
+	for _, m := range []string{"gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.6-flash"} {
 		if tc := runGoogleTurn(gXHigh, m); tc == nil || tc["thinkingLevel"] != "HIGH" {
 			t.Fatalf("google xhigh on %s: expected HIGH, got %#v", m, tc)
 		}
