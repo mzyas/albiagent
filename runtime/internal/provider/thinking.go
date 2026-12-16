@@ -210,7 +210,8 @@ func anthropicThinkingBudget(effort string, maxTokens int) int {
 	return b
 }
 
-var anthropicModelRe = regexp.MustCompile(`claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:$|[^\d])`)
+// anthropicModelRe takes the minor version after a dash, as Anthropic writes it, or after a dot, as gateways do.
+var anthropicModelRe = regexp.MustCompile(`claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d{1,2}))?(?:$|[^\d])`)
 
 // anthropicModelCaps records what Anthropic's effort and extended-thinking
 // docs say about one model.
