@@ -149,8 +149,7 @@ func (p *AnthropicProvider) effectiveCompat(model string) (AnthropicCompat, *Ant
 func (p *AnthropicProvider) effectiveConfig(model string) (AnthropicCompat, *AnthropicModelOverride, string) {
 	var ov *AnthropicModelOverride
 	compat := p.compat
-	var effort string
-	compat.ThinkingMode, effort = resolveAnthropicThinkingEffort(compat.ThinkingMode, p.effort, p.thinkingEffort, model)
+	effort := p.effort
 	if p.modelOverrides != nil {
 		if m, ok := p.modelOverrides[model]; ok {
 			ov = &m
@@ -170,6 +169,10 @@ func (p *AnthropicProvider) effectiveConfig(model string) (AnthropicCompat, *Ant
 				compat.CacheTTL = m.Compat.CacheTTL
 			}
 		}
+	}
+	// A model marked "none" stays without thinking fields whatever effort is saved.
+	if ov == nil || ov.Compat.ThinkingMode != anthropicThinkingNone {
+		compat.ThinkingMode, effort = resolveAnthropicThinkingEffort(compat.ThinkingMode, p.effort, p.thinkingEffort, model)
 	}
 	if anthropicCapsFor(model).legacyThinking && (compat.ThinkingMode == "" || compat.ThinkingMode == anthropicThinkingAdaptive) {
 		// These models reject adaptive thinking; send the effort as a budget.
@@ -235,7 +238,12 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 		extra["thinking"] = map[string]any{"type": "adaptive", "display": "summarized"}
 		extra["output_config"] = map[string]any{"effort": effort}
 	case anthropicThinkingEnabled:
-		if budget := anthropicThinkingBudget(effort, maxTokens); budget > 0 {
+		// effort is limited to what output_config takes; the budget has room for every saved level.
+		budgetEffort := effort
+		if _, ok := anthropicThinkingBudgets[p.thinkingEffort]; ok {
+			budgetEffort = p.thinkingEffort
+		}
+		if budget := anthropicThinkingBudget(budgetEffort, maxTokens); budget > 0 {
 			extra["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
 		}
 		if anthropicCapsFor(req.Model).effort {

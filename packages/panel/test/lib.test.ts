@@ -22,6 +22,7 @@ import {
   providerBadge,
   selectableModels,
   thinkingEffortOptions,
+  unsentEffortNote,
   validateProviderKeySave,
 } from "../src/lib/vault.ts";
 import type { ProviderPreset, ProviderSecretView, SecretsStatus } from "../src/protocol.ts";
@@ -496,4 +497,35 @@ test("fetchModelsBlock and probeModelNote reflect form readiness and fetch state
     ).error ?? "",
     /stale is not in the fetched model list/,
   );
+});
+
+test("unsentEffortNote: says when an Anthropic-compatible provider leaves the effort out", () => {
+  const view = {
+    api: "anthropic-messages" as const,
+    compat: { thinkingMode: "none" as const },
+    models: [
+      { id: "qwen-adaptive", compat: { thinkingMode: "adaptive" as const } },
+      { id: "claude-off", compat: { thinkingMode: "none" as const } },
+      { id: "qwen-plain" },
+    ],
+  };
+  assert.match(unsentEffortNote(view, "qwen3.8-flash", "high"), /not sent to qwen3\.8-flash/);
+  assert.match(unsentEffortNote(view, "qwen-plain", "low"), /"adaptive" in providers\.json/);
+  // Turning thinking off has no form that works for every vendor, so "adaptive" would not help there.
+  for (const id of ["qwen-plain", "qwen-adaptive"]) {
+    assert.match(unsentEffortNote(view, id, "none"), /"none" is not sent to .*may still think\.$/);
+  }
+  assert.equal(unsentEffortNote(view, "claude-haiku-5-5", "none"), "");
+  // Claude models get the effort either way, and a model's own setting goes first.
+  assert.equal(unsentEffortNote(view, "anthropic/claude-haiku-5-5", "high"), "");
+  assert.equal(unsentEffortNote(view, "qwen-adaptive", "high"), "");
+  assert.match(unsentEffortNote(view, "claude-off", "high"), /not sent/);
+  // The kernel sends null for a provider without a model list.
+  assert.match(unsentEffortNote({ ...view, models: null as unknown as [] }, "qwen3.8-flash", "high"), /not sent/);
+  // Nothing was picked, so nothing is lost.
+  assert.equal(unsentEffortNote(view, "qwen3.8-flash", "default"), "");
+  assert.equal(unsentEffortNote(view, "qwen3.8-flash", ""), "");
+  assert.equal(unsentEffortNote(view, "", "high"), "");
+  assert.equal(unsentEffortNote({ ...view, compat: { thinkingMode: "adaptive" } }, "qwen3.8-flash", "high"), "");
+  assert.equal(unsentEffortNote({ ...view, api: "openai-completions", compat: {} }, "qwen3.8-flash", "high"), "");
 });

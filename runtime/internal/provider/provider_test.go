@@ -510,7 +510,7 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 		}
 	}
 
-	// Opus 4.5 takes only extended thinking: thinking.type=enabled with a budget, and effort capped at high.
+	// Opus 4.5 takes only extended thinking: thinking.type=enabled with the budget for xhigh, and effort capped at high.
 	// Sonnet 4.5 gets the budget without output_config, which it does not accept.
 	for _, m := range []string{"claude-opus-4-5-20251101", "claude-sonnet-4-5"} {
 		if _, err := anthMax.RunTurn(context.Background(), types.TurnRequest{
@@ -523,8 +523,8 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 	for i, wantEffort := range []any{"high", nil} {
 		body := anthBodies[len(anthBodies)-2+i]
 		th, _ := body["thinking"].(map[string]any)
-		if th == nil || th["type"] != "enabled" || th["budget_tokens"] != float64(16384) {
-			t.Fatalf("anthropic legacy step %d: expected enabled thinking with budget 16384 (xhigh clamps to high), got %#v", i, body["thinking"])
+		if th == nil || th["type"] != "enabled" || th["budget_tokens"] != float64(32000) {
+			t.Fatalf("anthropic legacy step %d: expected enabled thinking with budget 32000, got %#v", i, body["thinking"])
 		}
 		oc, _ := body["output_config"].(map[string]any)
 		if wantEffort == nil {

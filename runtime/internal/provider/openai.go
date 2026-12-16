@@ -165,7 +165,8 @@ const deepSeekAPIBaseURL = "https://api.deepseek.com"
 
 // turnsOffDeepSeekThinking reports whether a request needs thinking.type=disabled.
 // DeepSeek thinks by default, and its Chat Completions docs turn thinking off
-// with that field, not with reasoning_effort.
+// with that field, not with reasoning_effort. Gateways that serve its models
+// take reasoning_effort "none" instead (see deepSeekNoneRe).
 func turnsOffDeepSeekThinking(baseURL, vaultEffort string) bool {
 	return vaultEffort == "none" && sameHost(baseURL, deepSeekAPIBaseURL)
 }
@@ -201,11 +202,11 @@ func (p *OpenAIProvider) RunTurn(ctx context.Context, req types.TurnRequest, onE
 	if compat.MaxTokensField != "" {
 		extra["max_tokens_field"] = compat.MaxTokensField
 	}
-	if compat.ReasoningEffort != "" {
-		extra["reasoning_effort"] = compat.ReasoningEffort
-	}
-	if turnsOffDeepSeekThinking(p.baseURL, p.thinkingEffort) {
+	switch {
+	case turnsOffDeepSeekThinking(p.baseURL, p.thinkingEffort):
 		extra["thinking"] = map[string]any{"type": "disabled"}
+	case compat.ReasoningEffort != "":
+		extra["reasoning_effort"] = compat.ReasoningEffort
 	}
 	if compat.SupportsDeveloperRole != nil && *compat.SupportsDeveloperRole {
 		extra["system_role"] = "developer"

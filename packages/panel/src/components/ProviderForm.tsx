@@ -7,6 +7,7 @@ import {
   probeModelNote,
   providerBadge,
   selectableModels,
+  unsentEffortNote,
   validateProviderKeySave,
 } from "../lib/vault.ts";
 import type { ProviderPatchBody, ProviderSecretView, SecretsStatus, ThinkingEffort } from "../protocol.ts";
@@ -86,6 +87,8 @@ export function ProviderForm(props: {
       blockReason: fetchBlock(),
     });
   const fetching = () => live()?.status === "loading";
+  const effortNote = () =>
+    unsentEffortNote(props.view, shown("model").trim() || props.view.defaultModel, shown("thinkingEffort"));
 
   function fetchModels() {
     if (fetchBlock() !== "") return;
@@ -240,6 +243,9 @@ export function ProviderForm(props: {
               onChange={(v) => edit("thinkingEffort", v)}
             />
           </div>
+          <Show when={effortNote()}>
+            <p class="muted">{effortNote()}</p>
+          </Show>
           <div class="actions">
             <Button type="submit" variant="primary">
               Save
