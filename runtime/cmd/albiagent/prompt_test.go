@@ -10,9 +10,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/mzyas/albiagent/runtime/internal/provider"
+	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
 func TestPromptHeadlessContinueResumeAndTSInterop(t *testing.T) {
@@ -144,6 +148,89 @@ func TestPromptHeadlessContinueResumeAndTSInterop(t *testing.T) {
 	}
 	if !bytes.Equal(beforeNoSave, afterNoSave) {
 		t.Fatalf("expected --no-save not to modify %s", jsonlPath)
+	}
+}
+
+// lockedVaultWithLocalProvider sets up a config folder with a passphrase vault that holds a key for the
+// built-in openai provider, and a provider on the same server that needs no key. Each has its own path.
+func lockedVaultWithLocalProvider(t *testing.T, baseURL string) (cfgDir, pass string) {
+	t.Helper()
+	cfgDir, pass = t.TempDir(), "prompt-locked-pass"
+	providers := fmt.Sprintf(`{"providers":{
+  "openai": {"baseURL": %q, "defaultModel": "cloud-model"},
+  "local": {"name": "Local", "api": "openai-completions", "baseURL": %q, "auth": "none", "defaultModel": "local-model"}
+}}`, baseURL+"/cloud/v1", baseURL+"/local/v1")
+	if err := os.WriteFile(filepath.Join(cfgDir, "providers.json"), []byte(providers), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{Dir: cfgDir, DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vstore.Initialize(ctx, &pass); err != nil {
+		t.Fatal(err)
+	}
+	key := "sk-cloud"
+	if err := vstore.UpdateProvider(ctx, "openai", vault.ProviderPatch{APIKey: &key}); err != nil {
+		t.Fatal(err)
+	}
+	vstore.Lock()
+	return cfgDir, pass
+}
+
+func TestPromptAsksForThePassphraseBeforeChoosingAProvider(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	cfgDir, pass := lockedVaultWithLocalProvider(t, srv.URL)
+
+	run := func(interactive bool, flags ...string) (code, asked int, stderr string) {
+		args, err := parseRootArgs(append([]string{"--no-workspace", "--config-dir", cfgDir, "--prompt", "hi"}, flags...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		code = RunPromptCommand(context.Background(), args, PromptIO{
+			Stdout: &out, Stderr: &errOut, WorkingDir: t.TempDir(), ConfigDir: cfgDir, DisableProtector: true,
+			Interactive:  interactive,
+			PromptHidden: func(string) (string, error) { asked++; return pass, nil },
+		})
+		return code, asked, errOut.String()
+	}
+
+	if code, asked, stderr := run(true); code != 0 || asked != 1 || !slices.Equal(paths, []string{"/cloud/v1/chat/completions"}) {
+		t.Fatalf("locked vault: code=%d asked=%d paths=%v stderr=%s", code, asked, paths, stderr)
+	}
+	// Nobody can type the passphrase here. Running on another provider unasked would be worse than stopping.
+	paths = nil
+	if code, _, stderr := run(false); code != 1 || len(paths) != 0 || !strings.Contains(stderr, "--provider") {
+		t.Fatalf("locked vault without a terminal: code=%d paths=%v stderr=%s", code, paths, stderr)
+	}
+	if code, asked, stderr := run(false, "--provider", "local"); code != 0 || asked != 0 || !slices.Equal(paths, []string{"/local/v1/chat/completions"}) {
+		t.Fatalf("--provider local: code=%d asked=%d paths=%v stderr=%s", code, asked, paths, stderr)
+	}
+}
+
+func TestInteractiveModesTakeAModelWhileTheVaultIsLocked(t *testing.T) {
+	cfgDir, _ := lockedVaultWithLocalProvider(t, "http://127.0.0.1:1")
+	vstore, err := vault.Open(context.Background(), vault.VaultStoreOptions{Dir: cfgDir, DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: cfgDir})
+	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
+	var notes []string
+	prov, model, errMsg := resolveInteractiveProvider(rootCLIArgs{model: "m-asked"}, nil, reg, vstore, cfg, func(n string) { notes = append(notes, n) })
+	if errMsg != "" || prov != "" || model != "m-asked" {
+		t.Fatalf("got provider %q, model %q, error %q", prov, model, errMsg)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "m-asked") {
+		t.Fatalf("expected one note about the waiting model, got %v", notes)
 	}
 }
 

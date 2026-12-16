@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
@@ -244,5 +245,17 @@ func TestNoModelFormattingAndVaultAttention(t *testing.T) {
 	}
 	if msg := FormatVaultAttention(vault.SecretsStatus{State: vault.StateLocked}, ""); !strings.Contains(msg, "Vault is locked") {
 		t.Fatalf("expected locked vault attention, got %q", msg)
+	}
+	// A provider that needs no key works without the unlock; nothing picks it by itself while the vault is locked.
+	withLocal := vault.SecretsStatus{
+		State:         vault.StateLocked,
+		ProviderOrder: []string{"openai", "local"},
+		Providers: map[string]vault.ProviderSecretView{
+			"openai": {Auth: types.AuthModeAPIKey},
+			"local":  {Auth: types.AuthModeNone, Configured: true},
+		},
+	}
+	if msg := FormatVaultAttention(withLocal, ""); !strings.Contains(msg, "Vault is locked") || !strings.Contains(msg, "/model local") {
+		t.Fatalf("expected locked vault attention to name the usable provider, got %q", msg)
 	}
 }

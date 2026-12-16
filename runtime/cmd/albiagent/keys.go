@@ -288,7 +288,7 @@ func RunKeysCommand(
 
 func keysStatus(ctx context.Context, mgr *vault.SecretManager, io KeysIO) error {
 	v := mgr.Vault
-	if v.State() == vault.StateLocked && v.Protection() == vault.ProtectionPassphrase && v.Error() == "" && io.Interactive {
+	if v.NeedsUnlock() && io.Interactive {
 		if err := keysUnlock(ctx, mgr, io); err != nil {
 			return err
 		}

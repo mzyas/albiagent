@@ -131,3 +131,54 @@ func TestUnsetSessionAutoAttachesWhenProviderConfigured(t *testing.T) {
 		t.Fatalf("expected auto-attach to openai/gpt-5-mini, got %q / %q", managed.Session.ProviderID(), managed.Session.Model())
 	}
 }
+
+// `--model` without `--provider` names a model before anything can say which provider will run it.
+func TestUnsetSessionKeepsTheAskedModelUntilAProviderAttaches(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	pass := "pending-model-pass"
+	key := "sk-openai-pending"
+	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{Dir: root, DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vstore.Initialize(ctx, &pass); err != nil {
+		t.Fatal(err)
+	}
+	if err := vstore.UpdateProvider(ctx, "openai", vault.ProviderPatch{APIKey: &key}); err != nil {
+		t.Fatal(err)
+	}
+	vstore.Lock()
+
+	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: root})
+	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
+	mgr := NewSessionManager(ManagerOptions{
+		Registry:        reg,
+		DefaultProvider: func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
+		Cwd:             root,
+	})
+	t.Cleanup(func() { _ = mgr.Dispose(ctx) })
+	asked, err := mgr.Create(ctx, CreateSessionOptions{Model: "gpt-5.2"})
+	if err != nil {
+		t.Fatalf("Create with a model and a locked vault: %v", err)
+	}
+	plain, err := mgr.Create(ctx, CreateSessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked.Session.ProviderID() != "" || asked.Session.Model() != "" {
+		t.Fatalf("expected an unset session, got %q / %q", asked.Session.ProviderID(), asked.Session.Model())
+	}
+
+	sm := vault.NewSecretManager(vault.SecretManagerOptions{Vault: vstore, Config: cfg, Hook: NewSecretSyncHook(mgr, reg, nil)})
+	defer sm.Dispose()
+	if _, err := sm.Unlock(ctx, pass); err != nil {
+		t.Fatal(err)
+	}
+	if asked.Session.ProviderID() != "openai" || asked.Session.Model() != "gpt-5.2" {
+		t.Errorf("after unlock: got %q / %q, want openai / gpt-5.2", asked.Session.ProviderID(), asked.Session.Model())
+	}
+	if plain.Session.ProviderID() != "openai" || plain.Session.Model() != types.OpenAIDefaultModel {
+		t.Errorf("a session without a model: got %q / %q, want the provider default", plain.Session.ProviderID(), plain.Session.Model())
+	}
+}

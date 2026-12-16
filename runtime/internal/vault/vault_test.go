@@ -590,7 +590,24 @@ func TestFirstConfiguredProviderAndThinkingEffort(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Reload()
-	if got := FirstConfiguredProvider(vs, cfg); got != "local" {
-		t.Fatalf("auth:none custom provider with locked vault: got %q, want local", got)
+	// While the vault is locked nobody can tell whether openai, which comes first, has a key. The answer is
+	// "not known yet", not the keyless provider after it: the choice must not depend on when it is asked.
+	if got := FirstConfiguredProvider(vs, cfg); got != "" {
+		t.Fatalf("auth:none custom provider with locked vault: got %q, want empty", got)
+	}
+	if err := vs.Unlock(ctx, &pass); err != nil {
+		t.Fatal(err)
+	}
+	if got := FirstConfiguredProvider(vs, cfg); got != "openai" {
+		t.Fatalf("after unlock: got %q, want openai", got)
+	}
+
+	// Without a vault there is nothing to wait for.
+	noVault, err := Open(ctx, VaultStoreOptions{Dir: t.TempDir(), DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FirstConfiguredProvider(noVault, cfg); got != "local" {
+		t.Fatalf("auth:none custom provider without a vault: got %q, want local", got)
 	}
 }

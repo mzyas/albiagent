@@ -36,6 +36,7 @@
 
 ## 运行时不变量（改动时别破坏）
 
+- **vault 锁着时，“选哪个 provider”没有答案**（`vault.FirstConfiguredProvider`）：锁着就看不出排在前面的 provider 有没有密钥，所以返回空，不跳到后面不需要密钥的那个，否则同一份配置会因为解没解锁而选出不同的 provider，把提示词发到用户没想到的地方。`--prompt` 先解锁再选；面板和 TUI 的会话先不设 provider，解锁后由 `RefreshIdleSessions` 接上，`--model` 指定的模型跟着等（`ManagedSession.pendingModel`）。单个 provider 的同一种“还不知道”是 `ProblemCauseLocked`，和确实没有密钥的 `ProblemCauseKey` 分开。判断“要不要口令”用 `VaultStore.NeedsUnlock`：打不开的 vault 也是锁定状态，但口令帮不上忙。
 - **供应商预设是模板，不是 provider**（`internal/vault/presets.go`）：面板从 `GET /providers/presets` 取目录，`POST /providers` 带 `preset` 时，由 `PresetEntry` 展开成一条普通条目写进 `providers.json`，之后运行时、vault 和文件格式都当它是普通自定义 provider，磁盘上没有预设的痕迹。所以改预设（地址、模型清单）只影响以后新增的，已经存在的不会变；`POST /providers` 带预设时只认 `id`、`name`、`baseURL`、`defaultModel`，同名的已存在会被拒绝，不覆盖。不在目录里的厂商走原来的自定义路径（选线协议，自己填端点）。模型清单只是给选择器的建议，任何模型 ID 都能手填；厂商会改名和下线模型，所以自带的清单要短，优先写厂商的 `*-latest` 这类别名，跟着代码一起更新。内置的 anthropic 和 openai 的清单在 `builtinDefaults`；`providers.json` 里覆盖它们时没写 `models` 就保留这份清单，写了就整个替换。
 - **模型清单以厂商自己的接口为准**：`GET /providers/<id>/models`（`internal/server/models.go`）用 vault 里的密钥调 `provider.ListModels`，去问厂商的模型列表接口，返回 `{provider, models}`；各线协议的路径、分页和字段名、请求的超时和大小上限都在 `internal/provider/models.go`。密钥只在服务端使用，不会出现在响应里，错误信息先经 `vault.RedactError`；没存密钥的 provider 直接 400，不会去问上游；厂商拒绝或没有列表接口返回 502，面板退回自带清单。请求用 `DefaultHTTPClient`（不跟随跨源重定向）。上下文窗口只在厂商报了才有，配置里写了的以配置为准。结果不落盘，也不写回 `providers.json`。
 

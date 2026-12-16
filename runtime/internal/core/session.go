@@ -144,7 +144,7 @@ type unsetProvider struct{}
 func (unsetProvider) ID() string           { return "" }
 func (unsetProvider) DefaultModel() string { return "" }
 func (unsetProvider) RunTurn(context.Context, types.TurnRequest, func(types.StreamEvent)) (types.TurnResult, error) {
-	return types.TurnResult{}, errors.New("No model configured. Configure a provider in Settings or with `albiagent keys set <provider>`.")
+	return types.TurnResult{}, errors.New("No model configured. Unlock the vault if it is locked, or configure a provider in Settings or with `albiagent keys set <provider>`.")
 }
 
 // NewSession constructs and initializes a Session, optionally restoring history/tree without emitting HistoryEvents.

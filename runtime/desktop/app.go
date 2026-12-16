@@ -345,7 +345,11 @@ func resolveInitialWorkspace(ss *store.SessionStore, vstore *vault.VaultStore, c
 			return false
 		}
 		def, ok := cfg.Get(id)
-		return ok && vault.ProviderProblemFor(vstore, def) == nil
+		if !ok {
+			return false
+		}
+		prob := vault.ProviderProblemFor(vstore, def)
+		return prob == nil || prob.Cause == vault.ProblemCauseLocked
 	}
 
 	if metas, err := ss.List(store.ListFilter{}); err == nil {

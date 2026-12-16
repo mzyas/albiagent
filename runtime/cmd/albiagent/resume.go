@@ -65,7 +65,8 @@ func ResumeChoice(
 	return server.ResumeChoice(meta, registry, fallback, explicitProvider, explicitModel)
 }
 
-// resolveInteractiveProvider picks and validates the initial provider/model for TUI and Web modes.
+// resolveInteractiveProvider picks and validates the initial provider/model for TUI and Web modes. The provider is
+// "" when none can be used yet; a model asked for with --model is still returned and waits for the first one.
 func resolveInteractiveProvider(
 	args rootCLIArgs,
 	resumed *store.LoadedSession,
@@ -94,8 +95,12 @@ func resolveInteractiveProvider(
 		}
 		return "", "", fmt.Sprintf("unknown provider %q. Available: %s%s", providerID, strings.Join(cfg.IDs(), ", "), extra)
 	}
-	if providerID == "" && modelID != "" {
-		return "", "", "cannot set --model without a configured provider; pass --provider <id> or configure a provider first"
+	if providerID == "" && modelID != "" && note != nil {
+		until := "you configure a provider"
+		if vstore.NeedsUnlock() {
+			until = "you unlock the vault"
+		}
+		note(fmt.Sprintf("no provider can run %s yet; it will be used once %s", modelID, until))
 	}
 	return providerID, modelID, ""
 }

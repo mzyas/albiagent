@@ -330,7 +330,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 
 	unlockVault := func() (int, bool) {
 		if !pio.Interactive {
-			return fail("the vault is locked and stdin is not a terminal; unlock it with `albiagent keys` or without --prompt", 1), false
+			return fail("the vault is locked and stdin is not a terminal; unlock it with `albiagent keys` or without --prompt, or name a provider that needs no key with --provider", 1), false
 		}
 		pass, perr := pio.PromptHidden("Vault passphrase: ")
 		if perr != nil {
@@ -352,7 +352,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	fallbackProvider := vault.FirstConfiguredProvider(vstore, cfg)
 	needsEarlyUnlock := args.provider == "" && fallbackProvider == "" &&
 		(resumed == nil || resumed.Meta.Provider == "" || !reg.Has(resumed.Meta.Provider))
-	if needsEarlyUnlock && vstore.State() == vault.StateLocked && vstore.Protection() == vault.ProtectionPassphrase {
+	if needsEarlyUnlock && vstore.NeedsUnlock() {
 		if code, ok := unlockVault(); !ok {
 			return code
 		}
@@ -384,7 +384,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		return fail(fmt.Sprintf("unknown provider %q. Available: %s%s", providerID, strings.Join(cfg.IDs(), ", "), extra), 1)
 	}
 
-	if def.Auth != types.AuthModeNone && vstore.State() == vault.StateLocked && vstore.Protection() == vault.ProtectionPassphrase {
+	if def.Auth != types.AuthModeNone && vstore.NeedsUnlock() {
 		if code, ok := unlockVault(); !ok {
 			return code
 		}

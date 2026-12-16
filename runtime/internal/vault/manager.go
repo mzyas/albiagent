@@ -16,6 +16,8 @@ type ProviderProblemCause string
 const (
 	ProblemCauseBaseURL ProviderProblemCause = "base-url"
 	ProblemCauseKey     ProviderProblemCause = "key"
+	// ProblemCauseLocked: the vault needs its passphrase first, so nobody knows yet whether there is a key.
+	ProblemCauseLocked ProviderProblemCause = "locked"
 )
 
 // ProviderProblem describes why a provider cannot currently serve turns.
@@ -50,8 +52,17 @@ func ProviderProblemFor(v *VaultStore, def ResolvedProviderDefinition) *Provider
 	return ProblemWith(v, def, entry)
 }
 
+// NeedsUnlock reports whether the vault holds secrets that a passphrase would make readable. A vault that could
+// not be opened is locked too, but no passphrase helps there.
+func (v *VaultStore) NeedsUnlock() bool {
+	return v.State() == StateLocked && v.Error() == ""
+}
+
 // FirstConfiguredProvider returns the first provider ID in config order that can currently run turns
 // (passes base URL checks and either uses auth "none" or has a stored API key), or "" when none is usable.
+//
+// It also returns "" when a locked vault hides whether a provider has its key: naming a later one that needs no
+// key would make the choice depend on whether the vault happens to be unlocked yet. Ask again after the unlock.
 func FirstConfiguredProvider(v *VaultStore, cfg *ProviderConfigStore) string {
 	defs := DefaultProviderDefinitions()
 	if cfg != nil {
@@ -70,8 +81,12 @@ func FirstConfiguredProvider(v *VaultStore, cfg *ProviderConfigStore) string {
 				entryPtr = &e
 			}
 		}
-		if ProblemWith(v, def, entryPtr) == nil {
+		prob := ProblemWith(v, def, entryPtr)
+		if prob == nil {
 			return def.ID
+		}
+		if prob.Cause == ProblemCauseLocked {
+			return ""
 		}
 	}
 	return ""
@@ -92,17 +107,22 @@ func ProblemWith(v *VaultStore, def ResolvedProviderDefinition, entry *ProviderS
 	if def.Auth == types.AuthModeNone || (entry != nil && entry.APIKey != "") {
 		return nil
 	}
-	var msg string
-	if v == nil {
-		msg = fmt.Sprintf(`The %s API key is not configured in the Albiagent vault. Add it under "API Keys" in the panel, or with `+"`albiagent keys set %s`.", def.Name, def.ID)
-	} else if verr := v.Error(); verr != "" {
-		msg = fmt.Sprintf("The Albiagent vault could not be opened, so the %s API key is unavailable: %s", def.Name, verr)
-	} else if v.State() == StateLocked {
-		msg = fmt.Sprintf(`The Albiagent vault is locked, so the %s API key is unavailable. Unlock it under "API Keys" in the panel.`, def.Name)
-	} else {
-		msg = fmt.Sprintf(`The %s API key is not configured in the Albiagent vault. Add it under "API Keys" in the panel, or with `+"`albiagent keys set %s`.", def.Name, def.ID)
+	if v != nil && v.NeedsUnlock() {
+		return &ProviderProblem{
+			Cause:   ProblemCauseLocked,
+			Message: fmt.Sprintf(`The Albiagent vault is locked, so the %s API key is unavailable. Unlock it under "API Keys" in the panel.`, def.Name),
+		}
 	}
-	return &ProviderProblem{Cause: ProblemCauseKey, Message: msg}
+	if v != nil && v.Error() != "" {
+		return &ProviderProblem{
+			Cause:   ProblemCauseKey,
+			Message: fmt.Sprintf("The Albiagent vault could not be opened, so the %s API key is unavailable: %s", def.Name, v.Error()),
+		}
+	}
+	return &ProviderProblem{
+		Cause:   ProblemCauseKey,
+		Message: fmt.Sprintf(`The %s API key is not configured in the Albiagent vault. Add it under "API Keys" in the panel, or with `+"`albiagent keys set %s`.", def.Name, def.ID),
+	}
 }
 
 // ProviderSecretView is the masked status of a provider safe to send to UI clients.
@@ -653,7 +673,7 @@ func (m *SecretManager) clearLeftovers(ctx context.Context, id string, onTouch f
 }
 
 func (m *SecretManager) needsUnlock() bool {
-	return m.Vault.State() == StateLocked && m.Vault.Error() == ""
+	return m.Vault.NeedsUnlock()
 }
 
 func (m *SecretManager) definitions() []ResolvedProviderDefinition {

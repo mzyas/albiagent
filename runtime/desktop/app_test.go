@@ -172,6 +172,33 @@ func TestResolveInitialWorkspace(t *testing.T) {
 	}
 }
 
+// A locked vault hides every key, so it says nothing against the provider of the last session.
+func TestResolveInitialWorkspaceKeepsTheLastProviderWhileTheVaultIsLocked(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{Dir: root, DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, key := "desktop-locked-pass", "sk-test"
+	if err := vstore.Initialize(ctx, &pass); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"anthropic", "openai"} {
+		if err := vstore.UpdateProvider(ctx, id, vault.ProviderPatch{APIKey: &key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vstore.Lock()
+	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: root})
+	ss := store.NewSessionStore(filepath.Join(root, "sessions"))
+	recordTestSession(t, ss, "openai", "gpt-5", "", types.WorkspaceModeNone, 1000)
+
+	if _, _, prov := resolveInitialWorkspace(ss, vstore, cfg); prov != "openai" {
+		t.Fatalf("locked vault: got provider %q, want openai", prov)
+	}
+}
+
 func TestShutdownUnblocksWaitReadyAndIsIdempotent(t *testing.T) {
 	app := NewApp()
 	done := make(chan BootstrapInfo, 1)
