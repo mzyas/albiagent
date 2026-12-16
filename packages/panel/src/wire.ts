@@ -87,6 +87,23 @@ export type WorkspaceMode = "none" | "general" | "coding";
 export type RequestPurpose = "step" | "summary";
 export type RequestOutcome = "ok" | "error" | "aborted";
 
+/** The requests a session has finished since the kernel opened it, added up (`RequestTotals` in `events.go`). */
+export interface RequestTotals {
+  requests: number;
+  /** Without the aborted ones. */
+  failed: number;
+  /** The user stopped the turn. */
+  aborted: number;
+  durationMs: number;
+  /** The requests the model began to answer; `firstTokenMs` adds up their waits for the first token. */
+  answered: number;
+  firstTokenMs: number;
+  /** Without `cacheReadTokens`, as in `Usage`. */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+}
+
 /** Events are what the page consumes: one per thing that happens in a session. */
 export type KernelEvent =
   | { type: "user"; text: string; nodeId?: string; kind?: string; source?: string }
@@ -143,9 +160,12 @@ export type KernelEvent =
       model: string;
       at: number;
     }
+  /** The model began to answer the request with that `id`: with text, reasoning or a tool call. */
+  | { type: "request_first_token"; id: string; firstTokenMs: number }
   /**
    * The request with that `id` ended. It comes before the step's `assistant_end`. `firstTokenMs` is missing when
-   * nothing streamed; `usage` and `stopReason` are sent for an `ok` outcome only.
+   * the model did not begin to answer; `usage` and `stopReason` are sent for an `ok` outcome only. `totals`
+   * include this request.
    */
   | {
       type: "request_end";
@@ -157,6 +177,7 @@ export type KernelEvent =
       firstTokenMs?: number;
       usage?: Usage;
       stopReason?: StopReason;
+      totals: RequestTotals;
     }
   | { type: "notice"; text: string }
   | { type: "error"; message: string };
@@ -165,6 +186,8 @@ export type LoggedEvent = KernelEvent & { seq: number };
 
 export interface Snapshot {
   log: LoggedEvent[];
+  /** The latest `request_*` events, oldest first; `log` has none. Missing before the first request. */
+  requests?: LoggedEvent[];
   live: { text: string; reasoning: string } | null;
   liveTools?: LiveToolState[];
   queues?: { steer: QueuedInput[]; insert?: QueuedInput[]; followUp: QueuedInput[] };

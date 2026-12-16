@@ -223,6 +223,9 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 					slot = &accCall{}
 					calls[tc.Index] = slot
 					callOrder = append(callOrder, tc.Index)
+					if !yield(llm.StreamEvent{Type: llm.EventToolCallStart}, nil) {
+						return
+					}
 				}
 				if tc.ID != "" {
 					slot.id = tc.ID

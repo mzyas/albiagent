@@ -309,7 +309,7 @@ func (a *TuiApp) processBatch(msgs []uiMsg) (flushNow, schedule bool) {
 			ApplyEvent(a.state, m.event.KernelEvent)
 			switch m.event.Type {
 			case core.EventTextDelta, core.EventReasoningDelta, core.EventToolUpdate, core.EventTaskUpdate, core.EventQueueChanged,
-				core.EventRequestStart, core.EventRequestEnd:
+				core.EventRequestStart, core.EventRequestFirstToken, core.EventRequestEnd:
 				schedule = true
 			default:
 				flushNow = true

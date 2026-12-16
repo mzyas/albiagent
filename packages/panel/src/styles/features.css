@@ -2059,7 +2059,9 @@
       animation: al-caret 1s steps(1) infinite;
     }
 
-    .tool[data-phase="running"] {
+    /* Not while the row slides in: an animation set here replaces the entrance, which would then play when the
+       tool finishes. */
+    .tool[data-phase="running"]:not([data-enter]) {
       background-image: linear-gradient(
         100deg,
         transparent 30%,

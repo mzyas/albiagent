@@ -1,5 +1,4 @@
-import { createEffect, createMemo, Match, on, Switch } from "solid-js";
-import { activeId } from "../state/sessions.ts";
+import { createMemo, Match, Switch } from "solid-js";
 import { chat } from "../state/store.ts";
 import { type PaneTab, paneTab, paneWide, setPaneOpen, setPaneTab, setPaneWide } from "../state/ui.ts";
 import { changes, dataOf } from "../state/workspace.ts";
@@ -14,21 +13,6 @@ import { TimelineTab } from "./TimelineTab.tsx";
 export function SidePane() {
   const count = () => dataOf(changes())?.files.length ?? 0;
   const hasGit = () => dataOf(changes())?.git === true;
-
-  createEffect(
-    on(
-      () => [activeId(), chat.workspaceMode] as const,
-      ([, mode]) => {
-        if (mode === "none") {
-          setPaneTab("context");
-        } else if (mode === "general") {
-          setPaneTab("files");
-        } else if (mode === "coding" && paneTab() === "context" && chat.cwd) {
-          // Keep user's explicit context tab unless coming from a fresh session if desired.
-        }
-      },
-    ),
-  );
 
   const tabItems = createMemo(() => {
     const timeline = { id: "timeline" as PaneTab, label: "Timeline" };

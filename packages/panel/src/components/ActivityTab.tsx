@@ -1,28 +1,24 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { formatDuration, formatTokens } from "../lib/format.ts";
-import { inFlight, type RequestRecord, totals } from "../state/activity.ts";
+import type { RequestTotals } from "../protocol.ts";
+import { cacheHitRatio, inFlight, meanFirstTokenMs, type RequestRecord } from "../state/activity.ts";
 import { createNow, createPerFrame } from "../state/clock.ts";
 import { derivePhase, phaseLabel, samePhase } from "../state/phase.ts";
 import { activity, chat } from "../state/store.ts";
 import { ContextStack } from "./ContextStack.tsx";
 
-/** Rows in the request list; older ones are still in the totals. */
+/** Rows in the request list; older ones are still in the totals, which the kernel keeps. */
 const SHOWN = 60;
 
 interface Timing {
   totalMs: number;
-  /** Until the first token, or the whole request when nothing streamed. */
+  /** Until the model began to answer, or the whole request when it has not (yet). */
   waitMs: number;
 }
 
 function timingOf(r: RequestRecord, now: number): Timing {
-  if (r.end) {
-    const totalMs = r.end.durationMs;
-    return { totalMs, waitMs: Math.min(r.end.firstTokenMs ?? totalMs, totalMs) };
-  }
-  const totalMs = Math.max(0, now - r.startedAt);
-  const waitMs = r.firstSeenAt === undefined ? totalMs : Math.min(Math.max(0, r.firstSeenAt - r.startedAt), totalMs);
-  return { totalMs, waitMs };
+  const totalMs = r.end ? r.end.durationMs : Math.max(0, now - r.startedAt);
+  return { totalMs, waitMs: Math.min(r.firstTokenMs ?? totalMs, totalMs) };
 }
 
 function requestTitle(r: RequestRecord): string {
@@ -37,11 +33,11 @@ function requestTitle(r: RequestRecord): string {
       ? `Done in ${formatDuration(end.durationMs)}`
       : `${end.outcome} after ${formatDuration(end.durationMs)}`,
   );
-  if (end.firstTokenMs !== undefined) lines.push(`First token after ${formatDuration(end.firstTokenMs)}`);
+  if (r.firstTokenMs !== undefined) lines.push(`First token after ${formatDuration(r.firstTokenMs)}`);
   if (end.usage) {
     const cached = end.usage.cacheReadTokens ?? 0;
     lines.push(
-      `Sent ${formatTokens(end.usage.inputTokens + cached)}${cached > 0 ? ` (${formatTokens(cached)} from cache)` : ""}, received ${formatTokens(end.usage.outputTokens)}`,
+      `Sent ${formatTokens(end.usage.inputTokens)}${cached > 0 ? ` and ${formatTokens(cached)} from cache` : ""}, received ${formatTokens(end.usage.outputTokens)}`,
     );
   }
   if (end.stopReason) lines.push(`Stopped: ${end.stopReason}`);
@@ -75,6 +71,42 @@ function RequestRow(props: { r: RequestRecord; now: number; scaleMs: number; ent
   );
 }
 
+/** All requests since the session was opened, also the ones no longer listed. Sent leaves out the cache, as in Context. */
+function Totals(props: { sum: RequestTotals }) {
+  const first = () => meanFirstTokenMs(props.sum);
+  const cached = () => cacheHitRatio(props.sum);
+  return (
+    <dl class="stats">
+      <dt>Requests</dt>
+      <dd>
+        {props.sum.requests}
+        <Show when={props.sum.failed > 0}>
+          <span class="warn"> · {props.sum.failed} failed</span>
+        </Show>
+        <Show when={props.sum.aborted > 0}>
+          <span class="muted"> · {props.sum.aborted} stopped</span>
+        </Show>
+      </dd>
+      <dt>Time with the model</dt>
+      <dd>{formatDuration(props.sum.durationMs)}</dd>
+      <Show when={first() !== undefined}>
+        <dt>First token, on average</dt>
+        <dd>{formatDuration(first() ?? 0)}</dd>
+      </Show>
+      <dt>Sent / received</dt>
+      <dd>
+        {formatTokens(props.sum.inputTokens)} / {formatTokens(props.sum.outputTokens)}
+      </dd>
+      <Show when={cached() !== undefined}>
+        <dt>Read from cache</dt>
+        <dd>
+          {formatTokens(props.sum.cacheReadTokens)} · {Math.round((cached() ?? 0) * 100)}%
+        </dd>
+      </Show>
+    </dl>
+  );
+}
+
 /** Every request the session sent the model: what is in flight now, how long each took, and what the next carries. */
 export function ActivityTab() {
   const view = createPerFrame(
@@ -84,7 +116,6 @@ export function ActivityTab() {
   const open = () => inFlight(activity);
   const now = createNow(() => open() !== undefined);
   const rows = createMemo(() => activity.requests.slice(-SHOWN).reverse());
-  const sum = createMemo(() => totals(activity.requests));
   const scaleMs = () => {
     let max = 1000;
     for (const r of rows()) max = Math.max(max, timingOf(r, now()).totalMs);
@@ -121,40 +152,17 @@ export function ActivityTab() {
 
       <section>
         <h3>Requests</h3>
-        <Show when={activity.requests.length > 0} fallback={<p class="muted">No request to the model yet.</p>}>
-          <dl class="stats">
-            <dt>Requests</dt>
-            <dd>
-              {sum().requests}
-              <Show when={sum().failed > 0}>
-                <span class="warn"> · {sum().failed} failed</span>
-              </Show>
-            </dd>
-            <dt>Time with the model</dt>
-            <dd>{formatDuration(sum().totalMs)}</dd>
-            <Show when={sum().meanFirstTokenMs}>
-              {(ms) => (
-                <>
-                  <dt>First token, on average</dt>
-                  <dd>{formatDuration(ms())}</dd>
-                </>
-              )}
-            </Show>
-            <dt>Sent / received</dt>
-            <dd>
-              {formatTokens(sum().input + sum().cacheRead)} / {formatTokens(sum().output)}
-            </dd>
-            <Show when={sum().cacheHitRatio !== undefined}>
-              <dt>Read from cache</dt>
-              <dd>{Math.round((sum().cacheHitRatio ?? 0) * 100)}%</dd>
-            </Show>
-          </dl>
+        <Show
+          when={activity.requests.length > 0}
+          fallback={<p class="muted">No request to the model since this session was opened.</p>}
+        >
+          <Show when={activity.totals}>{(sum) => <Totals sum={sum()} />}</Show>
           <div class="req-legend" aria-hidden="true">
             <span>
               <i class="req-wait" /> waiting for the first token
             </span>
             <span>
-              <i class="req-stream" /> streaming
+              <i class="req-stream" /> answering
             </span>
           </div>
           <ol class="req-list" aria-label="Requests to the model, newest first">

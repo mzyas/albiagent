@@ -21,9 +21,9 @@ export type RunPhase =
   | "tools"
   /** The model is streaming its reasoning. */
   | "thinking"
-  /** The model is streaming its answer. */
+  /** The model is writing its answer: text, which streams, or a tool call, which shows once it is complete. */
   | "writing"
-  /** A request to the model is out and nothing has streamed back yet. */
+  /** A request to the model is out and it has not begun to answer. */
   | "waiting";
 
 /** The facts a phase is picked from. */
@@ -37,8 +37,8 @@ export interface PhaseInput {
   approvals: number;
   /** Tool calls of the current turn that have no result and are not waiting for approval. */
   runningTools: number;
-  /** The request to the model that is still out, if any. */
-  request?: { purpose: RequestRecord["purpose"]; streamed: boolean };
+  /** The request to the model that is still out, if any, and whether the model has begun to answer it. */
+  request?: { purpose: RequestRecord["purpose"]; answering: boolean };
   /** What the assistant message being streamed has so far, if one is. */
   live?: { text: boolean; reasoning: boolean };
 }
@@ -81,7 +81,7 @@ export function phaseInput(chat: PhaseSource, activity: ActivityState): PhaseInp
     status: chat.status,
     approvals: chat.pending.length,
     runningTools,
-    ...(open ? { request: { purpose: open.purpose, streamed: open.firstSeenAt !== undefined } } : {}),
+    ...(open ? { request: { purpose: open.purpose, answering: open.firstTokenMs !== undefined } } : {}),
     ...(live ? { live } : {}),
   };
 }
@@ -91,23 +91,26 @@ export function phaseInput(chat: PhaseSource, activity: ActivityState): PhaseInp
  *
  * 1. `disconnected`: nothing else shown can be trusted while the stream is down (before the first snapshot it
  *    reads as "connecting", see `phaseLabel`).
- * 2. `approval`: the only phase that waits on the user, so it wins over anything still running beside it.
- * 3. `compacting`: a summary request blocks the turn, whether the user asked for it or the turn did.
- * 4. `writing` before `thinking`: after reasoning the live message keeps its reasoning, so the text decides.
- * 5. `waiting`: a request is out and nothing has come back.
- * 6. `tools`: they run between requests.
- * 7. A running turn with none of the above is between steps (hooks, clearing, the next request about to go
+ * 2. `idle`: the kernel says nothing runs, so whatever else looks unfinished here is a leftover.
+ * 3. `approval`: the only phase that waits on the user, so it wins over anything still running beside it.
+ * 4. `compacting`: a summary request blocks the turn, whether the user asked for it or the turn did.
+ * 5. `writing` before `thinking`: after reasoning the live message keeps its reasoning, so the text decides.
+ * 6. A request is out: `writing` if the model has begun to answer (with nothing live that is a tool call),
+ *    else `waiting`.
+ * 7. `tools`: they run between requests.
+ * 8. A running turn with none of the above is between steps (hooks, clearing, the next request about to go
  *    out): it is waiting on the model too.
  */
 export function pickPhase(input: PhaseInput): RunPhase {
   if (!input.connected) return "disconnected";
+  if (input.status === "idle") return "idle";
   if (input.approvals > 0) return "approval";
   if (input.request?.purpose === "summary") return "compacting";
   if (input.live?.text) return "writing";
   if (input.live?.reasoning) return "thinking";
-  if (input.request) return "waiting";
+  if (input.request) return input.request.answering ? "writing" : "waiting";
   if (input.runningTools > 0) return "tools";
-  return input.status === "running" ? "waiting" : "idle";
+  return "waiting";
 }
 
 /** Equal views render the same: the `equals` of a memo over `derivePhase`, which builds a new object each time. */
@@ -120,21 +123,12 @@ export function derivePhase(chat: PhaseSource, activity: ActivityState): PhaseVi
   const phase = pickPhase(phaseInput(chat, activity));
   if (phase === "idle") return { phase };
   const open = inFlight(activity);
-  const step = open ? open.step : lastStep(activity);
+  const step = open ? open.step : activity.step; // between requests: running tools, say
   return {
     phase,
     ...(step !== undefined ? { step } : {}),
     ...(open ? { since: open.startedAt } : {}),
   };
-}
-
-/** The step of the latest step request, while the turn is between requests (running tools, say). */
-function lastStep(activity: ActivityState): number | undefined {
-  for (let i = activity.requests.length - 1; i >= 0; i--) {
-    const step = activity.requests[i]?.step;
-    if (step !== undefined) return step;
-  }
-  return undefined;
 }
 
 const PHASE_LABEL: Record<RunPhase, string> = {

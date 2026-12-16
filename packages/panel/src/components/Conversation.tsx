@@ -1,7 +1,9 @@
-import { createComputed, createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, Match, on, onCleanup, Show, Switch } from "solid-js";
+import { unwrap } from "solid-js/store";
 import { truncate } from "../lib/format.ts";
 import { forkActiveSession, retryTurn } from "../state/actions.ts";
 import type { Item } from "../state/chat.ts";
+import { takeEntrance } from "../state/entrance.ts";
 import { activeId, sessions } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
 import { openRollbackDialog } from "../state/timeline.ts";
@@ -13,16 +15,8 @@ import { Welcome } from "./Welcome.tsx";
 
 type Of<K extends Item["kind"]> = Extract<Item, { kind: K }>;
 
-// ---- entrances -----------------------------------------------------------------------------------
-// A message slides in once, when it arrives. The list is virtual, so rows are created again whenever they
-// scroll back into view; `seen` remembers what has been shown. Whatever a snapshot brings (the history, a
-// reconnect, a compaction) is marked seen as a whole: the store replaces `items` then, and only then.
-const seen = new WeakSet<object>();
-function isNew(item: Item): boolean {
-  if (seen.has(item)) return false;
-  seen.add(item);
-  return true;
-}
+/** How long a new row is marked as entering: a little longer than the animation (`--al-motion-slow`). */
+const ENTER_MS = 400;
 
 function UserMessage(props: { item: Of<"user">; editable: boolean; enter: boolean }) {
   const canFork = () => Boolean(props.item.nodeId && sessions()?.canCreate !== false && activeId());
@@ -193,25 +187,31 @@ function AssistantMessage(props: { item: Of<"assistant">; enter: boolean }) {
 }
 
 function ItemView(props: { item: Item; editable: boolean }) {
-  // Decided once, when the row is created.
-  const enter = isNew(props.item);
-  const enterAttr = enter ? "true" : undefined;
+  // Whether the row slides in is decided once, when it is created. The mark comes off afterwards: a row that
+  // changes its animation (a tool that finishes) or its element (calls that fold into a group) would play the
+  // entrance again.
+  const [enter, setEnter] = createSignal(takeEntrance(unwrap(props.item)));
+  if (enter()) {
+    const timer = setTimeout(() => setEnter(false), ENTER_MS);
+    onCleanup(() => clearTimeout(timer));
+  }
+  const enterAttr = () => (enter() ? "true" : undefined);
   return (
     <Switch>
       <Match when={props.item.kind === "user" && props.item}>
-        {(i) => <UserMessage item={i() as Of<"user">} editable={props.editable} enter={enter} />}
+        {(i) => <UserMessage item={i() as Of<"user">} editable={props.editable} enter={enter()} />}
       </Match>
       <Match when={props.item.kind === "assistant" && props.item}>
-        {(i) => <AssistantMessage item={i() as Of<"assistant">} enter={enter} />}
+        {(i) => <AssistantMessage item={i() as Of<"assistant">} enter={enter()} />}
       </Match>
       <Match when={props.item.kind === "tools" && props.item}>
-        {(i) => <ToolRun calls={(i() as Of<"tools">).calls} enter={enter} />}
+        {(i) => <ToolRun calls={(i() as Of<"tools">).calls} enter={enter()} />}
       </Match>
       <Match when={props.item.kind === "notice" && props.item}>
         {(i) => (
           <div
             class="notice"
-            data-enter={enterAttr}
+            data-enter={enterAttr()}
             data-lines={(i() as Of<"notice">).text.includes("\n") ? "many" : "one"}
           >
             {(i() as Of<"notice">).text}
@@ -220,7 +220,7 @@ function ItemView(props: { item: Item; editable: boolean }) {
       </Match>
       <Match when={props.item.kind === "error" && props.item}>
         {(i) => (
-          <div class="msg error" role="alert" data-enter={enterAttr}>
+          <div class="msg error" role="alert" data-enter={enterAttr()}>
             {(i() as Of<"error">).text}
           </div>
         )}
@@ -235,17 +235,6 @@ export function Conversation() {
 
   /** Only the last message can be edited: nothing before it can be taken back. */
   const lastUser = createMemo(() => chat.items.findLastIndex((i) => i.kind === "user"));
-
-  // A new `items` array is a snapshot (or a reset): it is history, nothing in it slides in. Pushing to the array
-  // does not run this, so what arrives afterwards does. Computed, so it runs before the rows are created.
-  createComputed(
-    on(
-      () => chat.items,
-      (items) => {
-        for (const it of items) seen.add(it);
-      },
-    ),
-  );
 
   return (
     <main class="conversation" aria-label="Conversation" aria-live="polite">

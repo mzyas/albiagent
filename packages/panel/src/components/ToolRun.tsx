@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { toJson } from "../lib/format.ts";
 import { toolSummary } from "../lib/tools.ts";
 import type { ToolCall } from "../state/chat.ts";
@@ -36,22 +36,19 @@ const SETTLED_MS = 900;
 function ToolRow(props: { call: ToolCall; enter?: boolean }) {
   const phase = () => phaseOf(props.call);
   // A row that finishes while it is on screen gets a moment of feedback. Rows that mount already finished
-  // (history, or scrolled back into view) do not: `on` with `defer` skips the first value.
+  // (history, or scrolled back into view) do not: nothing came before their first phase. Not `on` with `defer`,
+  // which does not remember the phase it skipped: a call that runs and finishes would look like a first one.
   const [settled, setSettled] = createSignal<"done" | "failed" | undefined>();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  createEffect(
-    on(
-      phase,
-      (now, before) => {
-        if ((before === "running" || before === "waiting") && (now === "done" || now === "failed")) {
-          setSettled(now);
-          if (timer !== undefined) clearTimeout(timer);
-          timer = setTimeout(() => setSettled(undefined), SETTLED_MS);
-        }
-      },
-      { defer: true },
-    ),
-  );
+  createEffect<Phase | undefined>((before) => {
+    const now = phase();
+    if ((before === "running" || before === "waiting") && (now === "done" || now === "failed")) {
+      setSettled(now);
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => setSettled(undefined), SETTLED_MS);
+    }
+    return now;
+  }, undefined);
   onCleanup(() => {
     if (timer !== undefined) clearTimeout(timer);
   });
@@ -103,7 +100,7 @@ export function ToolRun(props: { calls: ToolCall[]; enter?: boolean }) {
   return (
     <Show
       when={props.calls.length > 1}
-      fallback={<ToolRow call={props.calls[0] as ToolCall} {...(props.enter ? { enter: true } : {})} />}
+      fallback={<ToolRow call={props.calls[0] as ToolCall} enter={props.enter === true} />}
     >
       <Disclosure
         variant="card"

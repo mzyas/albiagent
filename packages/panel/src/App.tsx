@@ -1,4 +1,4 @@
-import { createEffect, Show } from "solid-js";
+import { createEffect, on, Show } from "solid-js";
 import { ApprovalCard } from "./components/ApprovalCard.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Conversation } from "./components/Conversation.tsx";
@@ -13,7 +13,7 @@ import { TopBar } from "./components/TopBar.tsx";
 import { WorkspaceDialog } from "./components/WorkspaceDialog.tsx";
 import { waitingCount } from "./lib/sessions.ts";
 import { vaultAttention } from "./state/secrets.ts";
-import { sessions } from "./state/sessions.ts";
+import { activeId, sessions } from "./state/sessions.ts";
 import { chat } from "./state/store.ts";
 import {
   closeSettings,
@@ -23,6 +23,7 @@ import {
   paneWide,
   paneWidth,
   setNewSessionOpen,
+  setPaneTab,
   setPaneWidth,
   setSidebarWidth,
   settingsOpen,
@@ -39,6 +40,17 @@ export function App() {
     const waiting = waitingCount(sessions()?.sessions ?? []);
     document.title = waiting > 0 ? `(${waiting}) Albiagent: needs your answer` : "Albiagent";
   });
+  // Another session or workspace mode starts at the pane's tab for that mode. Not in `SidePane`: that one is only
+  // there while the pane is open, so opening it at a tab (`openPane`) would count as such a change and lose the tab.
+  createEffect(
+    on(
+      () => [activeId(), chat.workspaceMode] as const,
+      ([, mode]) => {
+        if (mode === "none") setPaneTab("context");
+        else if (mode === "general") setPaneTab("files");
+      },
+    ),
+  );
   const vaultAlert = () => vaultAttention(chat.provider);
 
   return (

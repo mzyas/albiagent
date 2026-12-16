@@ -210,6 +210,9 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 				switch {
 				case isCall:
 					hasToolCall = true
+					if !yield(llm.StreamEvent{Type: llm.EventToolCallStart}, nil) {
+						return
+					}
 					cp := *converted
 					if !yield(llm.StreamEvent{Type: llm.EventToolCall, ToolCall: &cp}, nil) {
 						return

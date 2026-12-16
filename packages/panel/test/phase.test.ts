@@ -55,7 +55,7 @@ test("the live message says whether text or only reasoning has streamed", () => 
   assert.deepEqual(writing.live, { text: true, reasoning: true });
 });
 
-test("the request in flight and whether it has streamed come from the activity", () => {
+test("the request in flight and whether the model answers it come from the activity", () => {
   const activity = createActivityState();
   applyActivity(activity, {
     type: "request_start",
@@ -66,9 +66,9 @@ test("the request in flight and whether it has streamed come from the activity",
     at: 1,
     seq: 1,
   } as ServerEvent);
-  assert.deepEqual(phaseInput(source([]), activity).request, { purpose: "summary", streamed: false });
-  applyActivity(activity, { type: "text_delta", text: "x", seq: 2 } as ServerEvent);
-  assert.deepEqual(phaseInput(source([]), activity).request, { purpose: "summary", streamed: true });
+  assert.deepEqual(phaseInput(source([]), activity).request, { purpose: "summary", answering: false });
+  applyActivity(activity, { type: "request_first_token", id: "r1", firstTokenMs: 5, seq: 2 });
+  assert.deepEqual(phaseInput(source([]), activity).request, { purpose: "summary", answering: true });
 });
 
 const base: PhaseInput = { connected: true, ready: true, status: "running", approvals: 0, runningTools: 0 };
@@ -76,12 +76,15 @@ const base: PhaseInput = { connected: true, ready: true, status: "running", appr
 test("pickPhase: the first fact in the order wins", () => {
   const cases: [Partial<PhaseInput>, string][] = [
     [{ status: "idle" }, "idle"],
+    // What an idle session still shows as unfinished is a leftover.
+    [{ status: "idle", request: { purpose: "summary", answering: true }, runningTools: 1 }, "idle"],
     [{ connected: false, approvals: 1, live: { text: true, reasoning: false } }, "disconnected"],
-    [{ approvals: 1, runningTools: 2, request: { purpose: "summary", streamed: true } }, "approval"],
-    [{ request: { purpose: "summary", streamed: true }, live: { text: true, reasoning: false } }, "compacting"],
-    [{ request: { purpose: "step", streamed: true }, live: { text: true, reasoning: true } }, "writing"],
-    [{ request: { purpose: "step", streamed: true }, live: { text: false, reasoning: true } }, "thinking"],
-    [{ request: { purpose: "step", streamed: false } }, "waiting"],
+    [{ approvals: 1, runningTools: 2, request: { purpose: "summary", answering: true } }, "approval"],
+    [{ request: { purpose: "summary", answering: true }, live: { text: true, reasoning: false } }, "compacting"],
+    [{ request: { purpose: "step", answering: true }, live: { text: true, reasoning: true } }, "writing"],
+    [{ request: { purpose: "step", answering: true }, live: { text: false, reasoning: true } }, "thinking"],
+    [{ request: { purpose: "step", answering: false } }, "waiting"],
+    [{ request: { purpose: "step", answering: true } }, "writing"], // a tool call, which does not stream
     [{ runningTools: 1 }, "tools"],
     [{}, "waiting"], // running between steps
   ];
@@ -118,6 +121,20 @@ test("derivePhase carries the step and start of the request in flight, and nothi
   const tools: Item[] = [{ kind: "tools", merge: false, calls: [call("a")] }];
   assert.deepEqual(derivePhase(source(tools), activity), { phase: "tools", step: 2 });
   assert.deepEqual(derivePhase({ ...source([]), status: "idle" }, activity), { phase: "idle" });
+});
+
+test("derivePhase: a new turn does not start at the step the last one ended at", () => {
+  const activity = createActivityState();
+  const request = { id: "r1", purpose: "step", step: 4, provider: "p", model: "m", at: 1 };
+  const feed = (ev: object) => applyActivity(activity, ev as ServerEvent);
+  feed({ type: "request_start", ...request });
+  feed({ type: "request_end", ...request, outcome: "ok", durationMs: 1 });
+  feed({ type: "status", state: "idle" });
+  assert.deepEqual(derivePhase({ ...source([]), connected: false, status: "idle" }, activity), {
+    phase: "disconnected",
+  });
+  feed({ type: "status", state: "running" });
+  assert.deepEqual(derivePhase(source([]), activity), { phase: "waiting" });
 });
 
 test("samePhase tells a view that would render differently from one that would not", () => {

@@ -5,7 +5,8 @@ export type TokenEntry = readonly [name: string, value: string];
 
 export interface DtcgLeaf {
   readonly $type: string;
-  readonly $value: string;
+  /** A cubic bézier is the list of its four numbers; everything else is the CSS value. */
+  readonly $value: string | readonly number[];
 }
 
 export interface DtcgGroup {
@@ -85,12 +86,24 @@ function inferDtcgType(groupKey: string, value: string): string {
   return "string";
 }
 
+/** The numbers of a CSS `cubic-bezier(…)`. */
+function bezierPoints(css: string): number[] {
+  const points = (/^cubic-bezier\((.+)\)$/.exec(css)?.[1] ?? "").split(",").map(Number);
+  if (points.length !== 4 || points.some(Number.isNaN)) throw new Error(`Not a cubic-bezier() easing: ${css}`);
+  return points;
+}
+
+function toDtcgLeaf(groupKey: string, value: string): DtcgLeaf {
+  const $type = inferDtcgType(groupKey, value);
+  return { $type, $value: $type === "cubicBezier" ? bezierPoints(value) : value };
+}
+
 function toDtcgGroup(obj: Record<string, unknown>, rootKey?: string): DtcgGroup {
   const out: Record<string, DtcgLeaf | DtcgGroup> = {};
   for (const [key, value] of Object.entries(obj)) {
     const topKey = rootKey ?? key;
     if (typeof value === "string") {
-      out[key] = { $type: inferDtcgType(topKey, value), $value: value };
+      out[key] = toDtcgLeaf(topKey, value);
     } else if (typeof value === "object" && value !== null) {
       out[key] = toDtcgGroup(value as Record<string, unknown>, topKey);
     }

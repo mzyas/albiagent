@@ -9,11 +9,13 @@ import (
 )
 
 // trackedRunTurn runs one model request and reports it to the session's listeners: request_start before it
-// goes out, request_end once the provider has returned, so a client can show what is in flight and how long
-// each request took. Every request the session makes for itself goes through here; the end is published
-// before the caller does anything with the result, so it always precedes the step's assistant_end.
+// goes out, request_first_token when the model begins to answer, request_end once the provider has returned,
+// so a client can show what is in flight and how long each request took. Every request the session makes for
+// itself goes through here; the end is published before the caller does anything with the result, so it always
+// precedes the step's assistant_end.
 //
-// step is the step of the turn for purpose RequestPurposeStep and is ignored otherwise. onEvent may be nil.
+// step is the step of the turn for purpose RequestPurposeStep and is ignored otherwise. onEvent gets the text
+// and reasoning deltas only and may be nil.
 func (s *Session) trackedRunTurn(
 	ctx context.Context,
 	prov types.Provider,
@@ -39,13 +41,20 @@ func (s *Session) trackedRunTurn(
 	var firstToken *int64
 	res, err := prov.RunTurn(ctx, req, func(ev types.StreamEvent) {
 		firstMu.Lock()
-		if firstToken == nil {
+		first := firstToken == nil
+		if first {
 			ms := time.Since(started).Milliseconds()
 			firstToken = &ms
 		}
+		firstMs := firstToken
 		firstMu.Unlock()
-		if onEvent != nil {
+		if onEvent != nil && ev.Type != types.StreamToolCallStart {
 			onEvent(ev)
+		}
+		// After the delta it came with, so a client that knows of no text or reasoning by now is watching the
+		// model write a tool call.
+		if first {
+			s.emit(KernelEvent{Type: EventRequestFirstToken, ID: id, FirstTokenMs: firstMs})
 		}
 	})
 
@@ -71,6 +80,10 @@ func (s *Session) trackedRunTurn(
 	default:
 		end.Outcome = RequestOutcomeError
 	}
-	s.emit(end)
+	end.Totals = new(RequestTotals)
+	s.emitApplying(func() {
+		s.requestTotals.add(end)
+		*end.Totals = s.requestTotals
+	}, end)
 	return res, err
 }

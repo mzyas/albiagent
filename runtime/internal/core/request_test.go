@@ -77,11 +77,111 @@ func TestRequestEventsBracketEachStepBeforeItsAnswer(t *testing.T) {
 			t.Fatalf("step %d: end %+v", step, end)
 		}
 	}
-	if got[1].FirstTokenMs != nil {
-		t.Fatalf("a step that streamed nothing reports a first token after %dms", *got[1].FirstTokenMs)
+	if got[1].FirstTokenMs == nil || got[4].FirstTokenMs == nil {
+		t.Fatal("a step the model answered reports no first token")
 	}
-	if got[4].FirstTokenMs == nil {
-		t.Fatal("a step that streamed text reports no first token")
+}
+
+// A step that only calls tools has no text to stream, so the start of the call has to count as the first token:
+// the time the model spends writing a long call is not time spent waiting for it.
+func TestFirstTokenIsReportedOnceWithTheStartOfTheAnswer(t *testing.T) {
+	sess, _ := compactionSession(t, []provider.ScriptStep{
+		{ToolCalls: []provider.ScriptedToolCall{
+			{Name: "lookup", Input: map[string]any{"q": "x"}},
+			{Name: "lookup", Input: map[string]any{"q": "y"}},
+		}},
+		{Reasoning: "hm", Text: "done"},
+	})
+	events := recordEvents(sess)
+	if err := sess.Send(context.Background(), "look it up"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := onlyTypes(events(), EventRequestStart, EventRequestFirstToken, EventReasoningDelta, EventTextDelta, EventRequestEnd)
+	var kinds []KernelEventType
+	for _, ev := range got {
+		kinds = append(kinds, ev.Type)
+	}
+	want := []KernelEventType{
+		EventRequestStart, EventRequestFirstToken, EventRequestEnd,
+		EventRequestStart, EventReasoningDelta, EventRequestFirstToken, EventTextDelta, EventRequestEnd,
+	}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("got %v, want %v", kinds, want)
+	}
+	if got[1].ID != got[0].ID || got[1].FirstTokenMs == nil || *got[1].FirstTokenMs != *got[2].FirstTokenMs {
+		t.Fatalf("the first token %+v does not match its request %+v", got[1], got[2])
+	}
+}
+
+func requestIDs(snap Snapshot) []string {
+	var ids []string
+	for _, ev := range snap.Requests {
+		if ev.Type == EventRequestEnd {
+			ids = append(ids, ev.ID)
+		}
+	}
+	return ids
+}
+
+// The log is rebuilt from the history on a compaction and bounded in length; requests are in neither way part of
+// the conversation.
+func TestRequestsOutliveACompactionAndStayOutOfTheLog(t *testing.T) {
+	ctx := context.Background()
+	sess, _ := compactionSession(t, []provider.ScriptStep{{Text: "a"}, {Text: "b"}, {Text: "the summary"}})
+	for _, text := range []string{"one", "two"} {
+		if err := sess.Send(ctx, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := requestIDs(sess.Snapshot())
+	if len(before) != 2 {
+		t.Fatalf("want two requests, got %v", before)
+	}
+	events := recordEvents(sess)
+	keep := 1
+	if _, err := sess.Compact(ctx, CompactOptions{KeepRecent: &keep}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := sess.Snapshot()
+	after := requestIDs(snap)
+	if len(after) != 3 || !slices.Equal(after[:2], before) {
+		t.Fatalf("requests after the compaction: %v, want %v and the summary", after, before)
+	}
+	for _, ev := range snap.Log {
+		if IsRequestEvent(ev.Type) {
+			t.Fatalf("%s is in the log", ev.Type)
+		}
+	}
+	resets := onlyTypes(events(), EventHistoryReset)
+	if len(resets) != 1 || !slices.Equal(requestIDs(*resets[0].Snapshot), after) {
+		t.Fatal("the reset's snapshot lacks the requests")
+	}
+}
+
+func TestRequestLogIsBoundedAndTheTotalsAreNot(t *testing.T) {
+	const sent = maxRequestLog // three events each, so most of them fall out
+	steps := make([]provider.ScriptStep, sent)
+	for i := range steps {
+		steps[i] = provider.ScriptStep{Text: "ok"}
+	}
+	steps[sent-1] = provider.ScriptStep{Err: errors.New("upstream said no")}
+	sess, _ := compactionSession(t, steps)
+	for range sent {
+		_ = sess.Send(context.Background(), "hi")
+	}
+
+	log := sess.Snapshot().Requests
+	if len(log) != maxRequestLog {
+		t.Fatalf("the snapshot has %d request events, want %d", len(log), maxRequestLog)
+	}
+	last := log[len(log)-1]
+	if last.Type != EventRequestEnd || last.Totals == nil {
+		t.Fatalf("the last event is %+v, want an end with totals", last.KernelEvent)
+	}
+	if last.Totals.Requests != sent || last.Totals.Failed != 1 || last.Totals.Aborted != 0 || last.Totals.Answered != sent-1 {
+		t.Fatalf("unexpected totals: %+v", *last.Totals)
 	}
 }
 
@@ -118,6 +218,9 @@ func TestRequestEndReportsAnAbortedRequest(t *testing.T) {
 	ends := onlyTypes(events(), EventRequestEnd)
 	if len(ends) != 1 || ends[0].Outcome != RequestOutcomeAborted {
 		t.Fatalf("want one aborted request, got %+v", ends)
+	}
+	if ends[0].Totals.Aborted != 1 || ends[0].Totals.Failed != 0 {
+		t.Fatalf("stopping a turn counts as a failure: %+v", *ends[0].Totals)
 	}
 }
 
@@ -175,9 +278,14 @@ func TestRequestEventsWireShape(t *testing.T) {
 			ev: KernelEvent{
 				Type: EventRequestEnd, ID: "r1", Purpose: RequestPurposeStep, Step: 2, Outcome: RequestOutcomeOK,
 				DurationMs: 900, FirstTokenMs: &first, StopReason: types.StopReasonEndTurn,
-				Usage: types.Usage{InputTokens: 10, OutputTokens: 5, CacheReadTokens: &cache},
+				Usage:  types.Usage{InputTokens: 10, OutputTokens: 5, CacheReadTokens: &cache},
+				Totals: &RequestTotals{Requests: 1},
 			},
-			want: []string{"type", "id", "purpose", "step", "outcome", "durationMs", "firstTokenMs", "usage", "stopReason"},
+			want: []string{"type", "id", "purpose", "step", "outcome", "durationMs", "firstTokenMs", "usage", "stopReason", "totals"},
+		},
+		{
+			ev:   KernelEvent{Type: EventRequestFirstToken, ID: "r1", FirstTokenMs: &first},
+			want: []string{"type", "id", "firstTokenMs"},
 		},
 		{
 			ev:      KernelEvent{Type: EventRequestEnd, ID: "r2", Purpose: RequestPurposeStep, Outcome: RequestOutcomeError, DurationMs: 3},

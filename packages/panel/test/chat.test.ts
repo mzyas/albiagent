@@ -39,6 +39,7 @@ test("request events leave the streaming answer whole (request_end comes before 
   const s = feed([
     { type: "request_start", id: "r1", purpose: "step", step: 0, provider: "p", model: "m", at: 1 },
     { type: "text_delta", text: "Hello" },
+    { type: "request_first_token", id: "r1", firstTokenMs: 2 },
     { type: "request_end", id: "r1", purpose: "step", step: 0, outcome: "ok", durationMs: 5 },
   ]);
   assert.deepEqual(s.items, [{ kind: "assistant", reasoning: "", text: "Hello", live: true }]);

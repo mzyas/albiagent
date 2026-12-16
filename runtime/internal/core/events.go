@@ -33,9 +33,11 @@ const (
 	EventNotice           KernelEventType = "notice"
 	EventError            KernelEventType = "error"
 	// EventRequestStart and EventRequestEnd bracket one request to the model: a step of a turn or the summary
-	// request of a compaction. The end comes before the step's assistant_end.
-	EventRequestStart KernelEventType = "request_start"
-	EventRequestEnd   KernelEventType = "request_end"
+	// request of a compaction. The end comes before the step's assistant_end. EventRequestFirstToken comes
+	// between them once the model begins to answer, be it with text, reasoning or a tool call.
+	EventRequestStart      KernelEventType = "request_start"
+	EventRequestFirstToken KernelEventType = "request_first_token"
+	EventRequestEnd        KernelEventType = "request_end"
 )
 
 // RequestPurpose says why the session asked the model.
@@ -55,7 +57,49 @@ const (
 	RequestOutcomeAborted RequestOutcome = "aborted"
 )
 
-// IsTransient reports whether t is a streaming/ephemeral event excluded from Snapshot.Log.
+// RequestTotals sums up the requests a session has finished since it was opened. Each request_end carries them,
+// so they stay right for a client that has not seen every request.
+type RequestTotals struct {
+	Requests   int   `json:"requests"`
+	Failed     int   `json:"failed"`  // without the aborted ones
+	Aborted    int   `json:"aborted"` // the user stopped the turn
+	DurationMs int64 `json:"durationMs"`
+	// FirstTokenMs adds up the waits for the first token of the requests the model began to answer: Answered.
+	Answered        int   `json:"answered"`
+	FirstTokenMs    int64 `json:"firstTokenMs"`
+	InputTokens     int   `json:"inputTokens"` // without CacheReadTokens, as in types.Usage
+	OutputTokens    int   `json:"outputTokens"`
+	CacheReadTokens int   `json:"cacheReadTokens"`
+}
+
+// add counts the request that end reports.
+func (t *RequestTotals) add(end KernelEvent) {
+	t.Requests++
+	switch end.Outcome {
+	case RequestOutcomeError:
+		t.Failed++
+	case RequestOutcomeAborted:
+		t.Aborted++
+	}
+	t.DurationMs += end.DurationMs
+	if end.FirstTokenMs != nil {
+		t.Answered++
+		t.FirstTokenMs += *end.FirstTokenMs
+	}
+	t.InputTokens += end.Usage.InputTokens
+	t.OutputTokens += end.Usage.OutputTokens
+	if end.Usage.CacheReadTokens != nil {
+		t.CacheReadTokens += *end.Usage.CacheReadTokens
+	}
+}
+
+// IsRequestEvent reports whether t is about a request to the model. Such events are bookkeeping, not part of
+// the conversation, and go to Snapshot.Requests instead of Snapshot.Log.
+func IsRequestEvent(t KernelEventType) bool {
+	return t == EventRequestStart || t == EventRequestFirstToken || t == EventRequestEnd
+}
+
+// IsTransient reports whether t is a streaming/ephemeral event that no snapshot repeats.
 func IsTransient(t KernelEventType) bool {
 	switch t {
 	case EventTextDelta, EventReasoningDelta, EventToolUpdate, EventTaskUpdate, EventQueueChanged, EventHistoryReset:
@@ -119,14 +163,15 @@ type KernelEvent struct {
 	Instructions  []types.InstructionInfo
 	Skills        []types.SkillInfo
 
-	// request_start / request_end (ID, Provider, Model, Usage and StopReason above are shared). Step counts
-	// from 0 and is sent for step requests only.
+	// request_* (ID, Provider, Model, Usage and StopReason above are shared). Step counts from 0 and is sent
+	// for step requests only.
 	Step         int
 	Purpose      RequestPurpose
 	At           int64 // request_start: Unix milliseconds
 	Outcome      RequestOutcome
 	DurationMs   int64
-	FirstTokenMs *int64 // request_end: nil when nothing streamed
+	FirstTokenMs *int64         // request_first_token; request_end: nil when the model did not begin to answer
+	Totals       *RequestTotals // request_end
 }
 
 func marshalEventNoEscape(v any) ([]byte, error) {
@@ -277,6 +322,11 @@ func (e KernelEvent) toWireMap() map[string]any {
 		if e.Purpose == RequestPurposeStep {
 			m["step"] = e.Step
 		}
+	case EventRequestFirstToken:
+		m["id"] = e.ID
+		if e.FirstTokenMs != nil {
+			m["firstTokenMs"] = *e.FirstTokenMs
+		}
 	case EventRequestEnd:
 		m["id"] = e.ID
 		m["purpose"] = e.Purpose
@@ -291,6 +341,9 @@ func (e KernelEvent) toWireMap() map[string]any {
 		if e.Outcome == RequestOutcomeOK {
 			m["usage"] = e.Usage
 			m["stopReason"] = e.StopReason
+		}
+		if e.Totals != nil {
+			m["totals"] = e.Totals
 		}
 	default:
 		panic(fmt.Sprintf("unknown KernelEventType %q", e.Type))
@@ -340,6 +393,7 @@ func (b *liveBuffer) draft() *LiveDraft {
 // Snapshot is the state payload pushed on SSE attach and history resets.
 type Snapshot struct {
 	Log           []LoggedEvent               `json:"log"`
+	Requests      []LoggedEvent               `json:"requests,omitempty"` // the latest request_* events
 	Live          *LiveDraft                  `json:"live"`
 	LiveTools     []types.LiveToolState       `json:"liveTools,omitempty"`
 	Queues        *QueuesSnapshot             `json:"queues,omitempty"`

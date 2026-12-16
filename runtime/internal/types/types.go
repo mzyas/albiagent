@@ -529,9 +529,12 @@ type StreamEventType string
 const (
 	StreamTextDelta      StreamEventType = "text_delta"
 	StreamReasoningDelta StreamEventType = "reasoning_delta"
+	// StreamToolCallStart says that the model has begun a tool call, whose arguments do not stream.
+	StreamToolCallStart StreamEventType = "tool_call_start"
 )
 
-// StreamEvent carries a single text or reasoning token delta during RunTurn.
+// StreamEvent carries a single text or reasoning token delta during RunTurn, or the start of a tool call
+// (without Text).
 type StreamEvent struct {
 	Type StreamEventType `json:"type"`
 	Text string          `json:"text"`

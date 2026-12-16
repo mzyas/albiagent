@@ -276,6 +276,9 @@ func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.S
 				if v.ContentBlock.Signature != "" {
 					blk.signature.WriteString(v.ContentBlock.Signature)
 				}
+				if blk.typ == "tool_use" && !yield(llm.StreamEvent{Type: llm.EventToolCallStart}, nil) {
+					return
+				}
 				if v.ContentBlock.Text != "" {
 					blk.text.WriteString(v.ContentBlock.Text)
 					if !yield(llm.StreamEvent{Type: llm.EventTextDelta, Delta: v.ContentBlock.Text}, nil) {

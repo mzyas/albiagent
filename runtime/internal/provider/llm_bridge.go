@@ -82,6 +82,10 @@ func runLLMTurn(
 			if ev.Delta != "" && onEvent != nil {
 				onEvent(types.StreamEvent{Type: types.StreamReasoningDelta, Text: ev.Delta})
 			}
+		case llm.EventToolCallStart:
+			if onEvent != nil {
+				onEvent(types.StreamEvent{Type: types.StreamToolCallStart})
+			}
 		case llm.EventToolCall:
 			// Tool calls are collected into the final TurnResult.Message.Content,
 			// matching internal/provider's existing streaming contract.
