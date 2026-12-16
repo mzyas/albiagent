@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -145,25 +144,9 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 		}
 	}
 
-	providerID := args.provider
-	if providerID == "" {
-		providerID = defaultProviderID
-	}
-	modelID := args.model
-	if resumed != nil {
-		var rNote string
-		providerID, modelID, rNote = ResumeChoice(resumed.Meta, reg, defaultProviderID, args.provider, args.model)
-		if rNote != "" {
-			note(rNote)
-		}
-	}
-
-	if !cfg.Has(providerID) {
-		extra := ""
-		if cfgErr := cfg.Error(); cfgErr != "" {
-			extra = fmt.Sprintf(" (%s)", cfgErr)
-		}
-		return fail(fmt.Sprintf("unknown provider %q. Available: %s%s", providerID, strings.Join(cfg.IDs(), ", "), extra), 1)
+	providerID, modelID, provErr := resolveInteractiveProvider(args, resumed, reg, vstore, cfg, note)
+	if provErr != "" {
+		return fail(provErr, 1)
 	}
 
 	autoApprove := []core.Risk{core.RiskRead}
@@ -184,7 +167,8 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 		Store:                ss,
 		Save:                 &saveEnabled,
 		AutoCompact:          autoCompactFor(args),
-		Provider:             providerID,
+		Provider:             args.provider,
+		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
 		Cwd:                  cwd,
 		DefaultWorkspaceMode: wsMode,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),

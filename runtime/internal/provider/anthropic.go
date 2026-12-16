@@ -31,6 +31,7 @@ type AnthropicOptions struct {
 	ModelOverrides map[string]AnthropicModelOverride
 	Fallbacks      *bool
 	Effort         string
+	ThinkingEffort string
 	HTTPClient     *http.Client
 	Retry          *llm.RetryConfig
 }
@@ -61,6 +62,7 @@ type AnthropicProvider struct {
 	modelOverrides map[string]AnthropicModelOverride
 	fallbacks      bool
 	effort         string
+	thinkingEffort string
 	llmProv        llm.Provider
 }
 
@@ -131,6 +133,7 @@ func NewAnthropicProvider(opts AnthropicOptions) *AnthropicProvider {
 		modelOverrides: opts.ModelOverrides,
 		fallbacks:      fallbacks,
 		effort:         effort,
+		thinkingEffort: opts.ThinkingEffort,
 		llmProv:        prov,
 	}
 }
@@ -139,8 +142,15 @@ func (p *AnthropicProvider) ID() string           { return p.id }
 func (p *AnthropicProvider) DefaultModel() string { return p.defaultModel }
 
 func (p *AnthropicProvider) effectiveCompat(model string) (AnthropicCompat, *AnthropicModelOverride) {
+	compat, ov, _ := p.effectiveConfig(model)
+	return compat, ov
+}
+
+func (p *AnthropicProvider) effectiveConfig(model string) (AnthropicCompat, *AnthropicModelOverride, string) {
 	var ov *AnthropicModelOverride
 	compat := p.compat
+	var effort string
+	compat.ThinkingMode, effort = resolveAnthropicThinkingEffort(compat.ThinkingMode, p.effort, p.thinkingEffort, model)
 	if p.modelOverrides != nil {
 		if m, ok := p.modelOverrides[model]; ok {
 			ov = &m
@@ -161,11 +171,15 @@ func (p *AnthropicProvider) effectiveCompat(model string) (AnthropicCompat, *Ant
 			}
 		}
 	}
-	return compat, ov
+	if anthropicCapsFor(model).legacyThinking && (compat.ThinkingMode == "" || compat.ThinkingMode == anthropicThinkingAdaptive) {
+		// These models reject adaptive thinking; send the effort as a budget.
+		compat.ThinkingMode = anthropicThinkingEnabled
+	}
+	return compat, ov, effort
 }
 
 func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, onEvent func(types.StreamEvent)) (types.TurnResult, error) {
-	compat, ov := p.effectiveCompat(req.Model)
+	compat, ov, effort := p.effectiveConfig(req.Model)
 	maxTokens := anthropicDefaultMaxTokens
 	if ov != nil && ov.MaxTokens != nil {
 		maxTokens = *ov.MaxTokens
@@ -206,7 +220,7 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	}
 	thinkingMode := compat.ThinkingMode
 	if thinkingMode == "" {
-		thinkingMode = "adaptive"
+		thinkingMode = anthropicThinkingAdaptive
 	}
 
 	extra := map[string]any{
@@ -216,9 +230,21 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	if compat.CacheTTL != "" {
 		extra["cache_ttl"] = compat.CacheTTL
 	}
-	if thinkingMode == "adaptive" {
+	switch thinkingMode {
+	case anthropicThinkingAdaptive:
 		extra["thinking"] = map[string]any{"type": "adaptive", "display": "summarized"}
-		extra["output_config"] = map[string]any{"effort": p.effort}
+		extra["output_config"] = map[string]any{"effort": effort}
+	case anthropicThinkingEnabled:
+		if budget := anthropicThinkingBudget(effort, maxTokens); budget > 0 {
+			extra["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+		}
+		if anthropicCapsFor(req.Model).effort {
+			extra["output_config"] = map[string]any{"effort": effort}
+		}
+	case anthropicThinkingDisabled, anthropicThinkingBetweenTools:
+		// Effort is left to the model default, which is high or lower on
+		// every model that takes these modes.
+		extra["thinking"] = map[string]any{"type": thinkingMode}
 	}
 	if supportsFallbacks {
 		extra["fallbacks"] = "default"

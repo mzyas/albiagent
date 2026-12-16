@@ -939,6 +939,10 @@ func (s *PanelServer) handleSecrets(w http.ResponseWriter, r *http.Request, esca
 		replyJSON(w, http.StatusOK, status)
 		return
 
+	case "/providers/models":
+		s.handleProbeProviderModels(w, r, body)
+		return
+
 	case "/providers":
 		if _, fromPreset := body["preset"]; fromPreset {
 			status, err := secrets.AddPresetProvider(r.Context(), body)
@@ -977,7 +981,7 @@ func parseProviderUpdateBody(body map[string]any) (vault.ProviderUpdate, error) 
 	if p, ok := body["provider"].(string); ok {
 		upd.Provider = p
 	}
-	for _, field := range []string{"apiKey", "baseURL", "model"} {
+	for _, field := range []string{"apiKey", "baseURL", "model", "thinkingEffort"} {
 		raw, exists := body[field]
 		if !exists {
 			continue
@@ -994,6 +998,8 @@ func parseProviderUpdateBody(body map[string]any) (vault.ProviderUpdate, error) 
 			upd.BaseURL = &cp
 		case "model":
 			upd.Model = &cp
+		case "thinkingEffort":
+			upd.ThinkingEffort = &cp
 		}
 	}
 	if rawClear, exists := body["clearApiKey"]; exists {

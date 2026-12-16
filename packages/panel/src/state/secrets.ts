@@ -2,7 +2,14 @@ import { createEffect, createSignal, on } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import { attention } from "../lib/vault.ts";
-import type { ProviderPreset, ProviderPresetsResponse, SecretsResponse, SecretsStatus } from "../protocol.ts";
+import type {
+  ProviderPatchBody,
+  ProviderPreset,
+  ProviderPresetsResponse,
+  SecretsResponse,
+  SecretsStatus,
+  ThinkingEffort,
+} from "../protocol.ts";
 
 /** Latest `GET /secrets` answer; null until it has been fetched (or when the request failed). */
 export const [secrets, setSecrets] = createSignal<SecretsResponse | null>(null);
@@ -51,7 +58,12 @@ export function keysMsg(text: string, error = false): void {
  * Saves a provider (`POST /providers`: custom or from a preset) and then its optional first key. Returns whether
  * the provider was saved. A key that fails does not undo that: it can be entered in the provider's own form.
  */
-export async function addProvider(payload: object, providerId: string, apiKey: string): Promise<boolean> {
+export async function addProvider(
+  payload: object,
+  providerId: string,
+  apiKey: string,
+  extras?: { model?: string; thinkingEffort?: ThinkingEffort | "" },
+): Promise<boolean> {
   keysMsg("Saving provider…");
   try {
     setSecrets(await api<SecretsStatus>("/providers", payload));
@@ -60,11 +72,19 @@ export async function addProvider(payload: object, providerId: string, apiKey: s
     return false;
   }
   const key = apiKey.trim();
-  if (key !== "") {
+  const effort = extras?.thinkingEffort ?? "";
+  if (key !== "" || effort !== "") {
+    const patch: ProviderPatchBody = { provider: providerId };
+    if (key !== "") {
+      patch.apiKey = key;
+      if (extras?.model?.trim()) patch.model = extras.model.trim();
+    }
+    if (effort !== "") patch.thinkingEffort = effort;
     try {
-      setSecrets(await api<SecretsStatus>("/secrets/provider", { provider: providerId, apiKey: key }));
+      setSecrets(await api<SecretsStatus>("/secrets/provider", patch));
     } catch (err) {
-      keysMsg(`Saved provider "${providerId}", but not its key: ${errorMessage(err)}`, true);
+      const what = key !== "" ? "its key" : "its thinking effort";
+      keysMsg(`Saved provider "${providerId}", but not ${what}: ${errorMessage(err)}`, true);
       return true;
     }
   }

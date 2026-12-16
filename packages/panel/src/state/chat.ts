@@ -278,11 +278,13 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
       if (i >= 0) s.pending.splice(i, 1);
       return;
     }
-    case "provider_changed":
+    case "provider_changed": {
       s.provider = ev.provider;
       s.model = ev.model;
-      s.items.push({ kind: "notice", text: `Switched to ${ev.provider} · ${ev.model}` });
+      const label = !ev.provider ? "No model" : ev.model ? `${ev.provider} · ${ev.model}` : ev.provider;
+      s.items.push({ kind: "notice", text: `Switched to ${label}` });
       return;
+    }
     case "workspace_changed": {
       const prevMode = s.workspaceMode;
       s.cwd = ev.cwd ?? "";

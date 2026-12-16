@@ -11,15 +11,18 @@ import {
   buildCustomProviderPayload,
   buildPresetProviderPayload,
   type CustomProviderInput,
-  connectionNote,
+  fetchModelsBlock,
   formatContextUsage,
   formsUsable,
   type LiveModelsState,
   liveModelsStamp,
   modelListNote,
   modelSuggestions,
+  probeModelNote,
   providerBadge,
-  testConnectionBlock,
+  selectableModels,
+  thinkingEffortOptions,
+  validateProviderKeySave,
 } from "../src/lib/vault.ts";
 import type { ProviderPreset, ProviderSecretView, SecretsStatus } from "../src/protocol.ts";
 
@@ -182,28 +185,6 @@ test("modelListNote says where the suggestions come from and warns when the mode
   assert.match(warned.error ?? "", /gone is not in the provider's list/);
   // An empty answer proves nothing about the model in use.
   assert.equal(modelListNote(configured, ready([])).error, undefined);
-});
-
-test("the keys dialog tells how to ask until the connection was tested, then reports like the switcher", () => {
-  const configured = view({ configured: true, hasKey: true });
-  assert.match(connectionNote(configured, undefined).hint ?? "", /Test the connection/);
-  assert.deepEqual(connectionNote(undefined, undefined), {});
-  // Without a key there is nothing to test yet: the usual "save a key" note.
-  assert.match(connectionNote(view({ configured: false }), undefined).hint ?? "", /Save a key/);
-  const ready: LiveModelsState = { status: "ready", models: [{ id: "default-model" }, { id: "b" }], error: "" };
-  assert.deepEqual(connectionNote(configured, ready), { hint: "2 models from the provider." });
-  const failed = connectionNote(configured, { status: "failed", models: [], error: "HTTP 401" });
-  assert.match(failed.error ?? "", /HTTP 401/);
-});
-
-test("Test connection needs a saved key and tests only what is saved", () => {
-  const clean = { key: false, baseURL: false };
-  assert.equal(testConnectionBlock(view({ configured: true, hasKey: true }), clean), "");
-  // A provider that needs no key is testable at once.
-  assert.equal(testConnectionBlock(view({ auth: "none", configured: true }), clean), "");
-  assert.match(testConnectionBlock(view({ configured: false }), clean), /Save a key/);
-  assert.match(testConnectionBlock(view({ configured: true }), { key: true, baseURL: false }), /Save your changes/);
-  assert.match(testConnectionBlock(view({ configured: true }), { key: false, baseURL: true }), /Save your changes/);
 });
 
 test("a model list is only reused for the key and address it was asked with", () => {
@@ -401,4 +382,118 @@ test("activeModelContextWindow and formatContextUsage show window percentage whe
   assert.equal(activeModelContextWindow(st, "gem", "unlisted", live), undefined);
   assert.equal(formatContextUsage(50_000, 200_000), "50k / 200k (25%)");
   assert.equal(formatContextUsage(50_000, undefined), "50k");
+});
+
+test("attention requires setup when no provider is selected", () => {
+  const empty = attention(status({ state: "uninitialized" }), "");
+  assert.equal(empty.needed, true);
+  assert.match(empty.reason, /No keys saved/);
+
+  const locked = attention(status({ state: "locked", protection: "passphrase", needsUnlock: true }), "");
+  assert.equal(locked.needed, true);
+  assert.match(locked.reason, /locked/i);
+
+  const unlockedNone = attention(status({ state: "unlocked" }), "");
+  assert.equal(unlockedNone.needed, true);
+  assert.match(unlockedNone.reason, /No provider configured/);
+});
+
+test("validateProviderKeySave requires default model and thinking effort when saving an API key", () => {
+  assert.equal(validateProviderKeySave({ apiKey: "", model: "", thinkingEffort: "" }), "");
+  assert.match(
+    validateProviderKeySave({ apiKey: "sk-test", model: "", thinkingEffort: "" }),
+    /default model and thinking effort/i,
+  );
+  assert.match(validateProviderKeySave({ apiKey: "sk-test", model: "", thinkingEffort: "high" }), /default model/i);
+  assert.match(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "" }), /thinking effort/i);
+  assert.equal(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "high" }), "");
+  assert.equal(validateProviderKeySave({ apiKey: "sk-test", model: "gpt-5", thinkingEffort: "default" }), "");
+
+  for (const api of ["anthropic-messages", "google-generative-ai", "openai-completions", "openai-responses"] as const) {
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "default"));
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "xhigh"));
+  }
+  assert.ok(thinkingEffortOptions("openai-completions").some((o) => o.value === "minimal"));
+  for (const api of ["anthropic-messages", "openai-completions", "openai-responses"] as const) {
+    assert.ok(thinkingEffortOptions(api).some((o) => o.value === "max"));
+  }
+  assert.ok(!thinkingEffortOptions("google-generative-ai").some((o) => o.value === "max"));
+});
+
+test("a saved thinking effort that the list does not offer stays selectable", () => {
+  // A `<select>` without an option for its value shows another one, and the form would look as if nothing was set.
+  const values = (saved?: string) => thinkingEffortOptions("google-generative-ai", saved).map((o) => o.value);
+  assert.ok(!values().includes("max"));
+  assert.deepEqual(values("max"), [...values(), "max"]);
+  assert.deepEqual(values("high"), values());
+  assert.deepEqual(values(""), values());
+});
+
+test("selectableModels prefers fetched live models over static fallback", () => {
+  assert.deepEqual(selectableModels(["gpt-5", "gpt-5-mini", "gpt-5"], undefined), ["gpt-5", "gpt-5-mini"]);
+  assert.deepEqual(selectableModels(["gpt-5"], []), ["gpt-5"]);
+  assert.deepEqual(selectableModels(["gpt-5"], [{ id: "qwen-max" }, { id: "deepseek-v3" }]), [
+    "qwen-max",
+    "deepseek-v3",
+  ]);
+});
+
+test("fetchModelsBlock and probeModelNote reflect form readiness and fetch state", () => {
+  assert.match(fetchModelsBlock({ auth: "api-key", hasKey: true, hasBaseURL: false }), /Base URL/i);
+  assert.match(fetchModelsBlock({ auth: "api-key", hasKey: false, hasBaseURL: true }), /API key/i);
+  assert.equal(fetchModelsBlock({ auth: "none", hasKey: false, hasBaseURL: true }), "");
+  assert.equal(fetchModelsBlock({ auth: "api-key", hasKey: true, hasBaseURL: true }), "");
+  const unsavedBaseBlock = fetchModelsBlock({
+    auth: "api-key",
+    hasKey: true,
+    hasBaseURL: true,
+    unsavedBaseURLWithoutNewKey: true,
+  });
+  assert.match(unsavedBaseBlock, /Save the new Base URL first/);
+  assert.match(
+    fetchModelsBlock({
+      auth: "bearer",
+      hasKey: true,
+      hasBaseURL: true,
+      unsavedBaseURLWithoutNewKey: true,
+    }),
+    /Save the new Base URL first/,
+  );
+  assert.equal(
+    fetchModelsBlock({
+      auth: "none",
+      hasKey: false,
+      hasBaseURL: true,
+      unsavedBaseURLWithoutNewKey: true,
+    }),
+    "",
+  );
+  assert.deepEqual(probeModelNote(undefined, { canFetch: false, hasFallback: true, blockReason: unsavedBaseBlock }), {
+    hint: `${unsavedBaseBlock}.`,
+  });
+
+  assert.match(probeModelNote(undefined, { canFetch: true, hasFallback: false }).hint ?? "", /Fetch models/);
+  assert.match(
+    probeModelNote({ status: "loading", models: [], error: "" }, { canFetch: true, hasFallback: true }).hint ?? "",
+    /Fetching/,
+  );
+  assert.match(
+    probeModelNote({ status: "failed", models: [], error: "HTTP 401" }, { canFetch: true, hasFallback: true }).error ??
+      "",
+    /HTTP 401/,
+  );
+  assert.deepEqual(
+    probeModelNote(
+      { status: "ready", models: [{ id: "m1" }, { id: "m2" }], error: "" },
+      { canFetch: true, hasFallback: false, selected: "m1" },
+    ),
+    { hint: "2 models fetched from the provider." },
+  );
+  assert.match(
+    probeModelNote(
+      { status: "ready", models: [{ id: "m1" }], error: "" },
+      { canFetch: true, hasFallback: true, selected: "stale" },
+    ).error ?? "",
+    /stale is not in the fetched model list/,
+  );
 });

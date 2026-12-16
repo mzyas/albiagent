@@ -44,6 +44,7 @@ type OpenAIResponsesOptions struct {
 	Model          string
 	Headers        types.ProviderHeaders
 	Compat         OpenAIResponsesCompat
+	ThinkingEffort string
 	ModelOverrides map[string]OpenAIResponsesModelOverride
 	HTTPClient     *http.Client
 }
@@ -57,6 +58,7 @@ type OpenAIResponsesProvider struct {
 	auth           types.ProviderAuthMode
 	headers        types.ProviderHeaders
 	compat         OpenAIResponsesCompat
+	thinkingEffort string
 	modelOverrides map[string]OpenAIResponsesModelOverride
 	client         *http.Client
 }
@@ -87,6 +89,7 @@ func NewOpenAIResponsesProvider(opts OpenAIResponsesOptions) *OpenAIResponsesPro
 		auth:           auth,
 		headers:        types.CloneHeaders(opts.Headers),
 		compat:         opts.Compat,
+		thinkingEffort: opts.ThinkingEffort,
 		modelOverrides: opts.ModelOverrides,
 		client:         httpClientOrDefault(opts.HTTPClient),
 	}
@@ -98,6 +101,7 @@ func (p *OpenAIResponsesProvider) DefaultModel() string { return p.defaultModel 
 func (p *OpenAIResponsesProvider) effectiveCompat(model string) (OpenAIResponsesCompat, *OpenAIResponsesModelOverride) {
 	var ov *OpenAIResponsesModelOverride
 	compat := p.compat
+	compat.ReasoningEffort = resolveOpenAIThinkingEffort(compat.ReasoningEffort, p.thinkingEffort, model)
 	if p.modelOverrides != nil {
 		if m, ok := p.modelOverrides[model]; ok {
 			ov = &m

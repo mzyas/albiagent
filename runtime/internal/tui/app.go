@@ -492,7 +492,7 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, savePreviousDraft
 	}
 	width := max(10, a.terminal.Columns())
 	a.pendingScroll = append(a.pendingScroll,
-		a.style.Bold(SanitizeInlineText(fmt.Sprintf("Albiagent · %s · %s  (%s)", snap.Provider, snap.Model, cwdLabel))),
+		a.style.Bold(SanitizeInlineText(fmt.Sprintf("Albiagent · %s  (%s)", FormatProviderModel(snap.Provider, snap.Model), cwdLabel))),
 	)
 	if width > 20 {
 		a.pendingScroll = append(a.pendingScroll, a.style.Dim(strings.Repeat("─", min(width, 48))))
@@ -890,7 +890,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 		if req.Show {
 			status := a.opts.Secrets.Status()
 			lines := []string{
-				fmt.Sprintf("Active: %s · %s", a.state.Provider, a.state.Model),
+				fmt.Sprintf("Active: %s", FormatProviderModel(a.state.Provider, a.state.Model)),
 				fmt.Sprintf("Providers: %s", strings.Join(a.state.Providers, ", ")),
 			}
 			if prov, ok := status.Providers[a.state.Provider]; ok && len(prov.Models) > 0 {

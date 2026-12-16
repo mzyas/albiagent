@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/store"
+	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
 func strPtrTest(s string) *string { return &s }
@@ -265,4 +266,111 @@ func (w *syncWriter) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.buf.String()
+}
+
+func TestWebStartsWithNoModelWhenVaultEmptyAndDetectsFirstConfigured(t *testing.T) {
+	root := t.TempDir()
+	workDir := filepath.Join(root, "work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Empty vault -> web starts with "no model configured" and does not default to anthropic/claude.
+	emptyCfgDir := filepath.Join(root, "cfg-empty")
+	args, err := parseRootArgs([]string{"--web", "--cwd", workDir, "--config-dir", emptyCfgDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var outMu sync.Mutex
+	var outBuf, errBuf bytes.Buffer
+	safeOut := &syncWriter{mu: &outMu, buf: &outBuf}
+	safeErr := &syncWriter{mu: &outMu, buf: &errBuf}
+	readyCh := make(chan string, 1)
+	doneCh := make(chan int, 1)
+	go func() {
+		doneCh <- RunWebCommand(ctx, args, WebIO{
+			Stdout:           safeOut,
+			Stderr:           safeErr,
+			DisableProtector: true,
+			PanelHTML:        []byte("<html></html>"),
+			OnReady:          func(u string) { readyCh <- u },
+		})
+	}()
+	select {
+	case <-readyCh:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatalf("empty vault web did not start: err=%s", safeErr.String())
+	}
+	cancel()
+	if code := <-doneCh; code != 0 {
+		t.Fatalf("expected exit 0, got %d (%s)", code, safeErr.String())
+	}
+	banner := safeOut.String()
+	if !strings.Contains(banner, "Albiagent kernel running (no model configured)") {
+		t.Fatalf("expected 'no model configured' banner, got:\n%s", banner)
+	}
+	if strings.Contains(banner, "anthropic") || strings.Contains(banner, "claude") {
+		t.Fatalf("empty vault banner must not default to anthropic/claude, got:\n%s", banner)
+	}
+
+	// 2) Vault with only openai configured -> web selects openai and its saved model.
+	oaiCfgDir := filepath.Join(root, "cfg-openai")
+	prot := vault.NewMemoryKeyProtector(true)
+	vstore, err := vault.Open(context.Background(), vault.VaultStoreOptions{
+		Dir:       oaiCfgDir,
+		Protector: prot,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vstore.Initialize(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	oaiKey := "sk-openai-detect"
+	oaiModel := "gpt-5-mini"
+	oaiEffort := "low"
+	if err := vstore.UpdateProvider(context.Background(), "openai", vault.ProviderPatch{
+		APIKey:         &oaiKey,
+		Model:          &oaiModel,
+		ThinkingEffort: &oaiEffort,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	args2, err := parseRootArgs([]string{"--web", "--cwd", workDir, "--config-dir", oaiCfgDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	var outMu2 sync.Mutex
+	var outBuf2, errBuf2 bytes.Buffer
+	safeOut2 := &syncWriter{mu: &outMu2, buf: &outBuf2}
+	safeErr2 := &syncWriter{mu: &outMu2, buf: &errBuf2}
+	readyCh2 := make(chan string, 1)
+	doneCh2 := make(chan int, 1)
+	go func() {
+		doneCh2 <- RunWebCommand(ctx2, args2, WebIO{
+			Stdout:    safeOut2,
+			Stderr:    safeErr2,
+			Protector: prot,
+			PanelHTML: []byte("<html></html>"),
+			OnReady:   func(u string) { readyCh2 <- u },
+		})
+	}()
+	select {
+	case <-readyCh2:
+	case <-time.After(5 * time.Second):
+		cancel2()
+		t.Fatalf("openai vault web did not start: err=%s", safeErr2.String())
+	}
+	cancel2()
+	if code := <-doneCh2; code != 0 {
+		t.Fatalf("expected exit 0, got %d (%s)", code, safeErr2.String())
+	}
+	banner2 := safeOut2.String()
+	if !strings.Contains(banner2, "Albiagent kernel running (openai · gpt-5-mini)") {
+		t.Fatalf("expected openai · gpt-5-mini banner, got:\n%s", banner2)
+	}
 }

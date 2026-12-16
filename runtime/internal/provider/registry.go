@@ -18,15 +18,16 @@ type ProviderFactory func(cfg ResolvedProviderConfig) types.Provider
 
 // ResolvedProviderConfig holds the explicit endpoint, auth, model, and compat config used to build a Provider.
 type ResolvedProviderConfig struct {
-	ID      string
-	API     types.WireAPI
-	Auth    types.ProviderAuthMode
-	APIKey  string
-	BaseURL string
-	Model   string
-	Headers types.ProviderHeaders
-	Compat  vault.ProviderCompat
-	Models  []vault.ProviderModelConfig
+	ID             string
+	API            types.WireAPI
+	Auth           types.ProviderAuthMode
+	APIKey         string
+	BaseURL        string
+	Model          string
+	ThinkingEffort string
+	Headers        types.ProviderHeaders
+	Compat         vault.ProviderCompat
+	Models         []vault.ProviderModelConfig
 }
 
 // UnconfiguredProvider acts as a stand-in when a provider lacks a valid key or baseURL.
@@ -257,6 +258,7 @@ func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.P
 	model := def.DefaultModel
 	baseURL := def.BaseURL
 	apiKey := ""
+	thinkingEffort := ""
 	if secret != nil {
 		if secret.Model != "" {
 			model = secret.Model
@@ -264,20 +266,24 @@ func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.P
 		if secret.BaseURL != "" {
 			baseURL = secret.BaseURL
 		}
+		if secret.ThinkingEffort != "" {
+			thinkingEffort = secret.ThinkingEffort
+		}
 		if def.Auth != types.AuthModeNone {
 			apiKey = secret.APIKey
 		}
 	}
 	return ResolvedProviderConfig{
-		ID:      def.ID,
-		API:     def.API,
-		Auth:    def.Auth,
-		APIKey:  apiKey,
-		BaseURL: baseURL,
-		Model:   model,
-		Headers: types.CloneHeaders(def.Headers),
-		Compat:  def.Compat,
-		Models:  def.Models,
+		ID:             def.ID,
+		API:            def.API,
+		Auth:           def.Auth,
+		APIKey:         apiKey,
+		BaseURL:        baseURL,
+		Model:          model,
+		ThinkingEffort: thinkingEffort,
+		Headers:        types.CloneHeaders(def.Headers),
+		Compat:         def.Compat,
+		Models:         def.Models,
 	}
 }
 
@@ -307,6 +313,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Auth:           cfg.Auth,
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         anthropicCompatFromVault(cfg.Compat),
+			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 		}
 		if cfg.Auth == types.AuthModeBearer {
@@ -339,6 +346,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Auth:           cfg.Auth,
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         openAIResponsesCompatFromVault(cfg.Compat),
+			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 		}
 		if cfg.Auth != types.AuthModeNone {
@@ -369,6 +377,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Auth:           cfg.Auth,
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         googleCompatFromVault(cfg.Compat),
+			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 		}
 		if cfg.Auth != types.AuthModeNone {
@@ -399,6 +408,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Auth:           cfg.Auth,
 			Headers:        types.CloneHeaders(cfg.Headers),
 			Compat:         openAICompatFromVault(cfg.Compat),
+			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 		}
 		if cfg.Auth != types.AuthModeNone {

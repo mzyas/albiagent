@@ -1,4 +1,13 @@
-import type { LiveModel, PresetProviderBody, ProviderPreset, ProviderSecretView, SecretsStatus } from "../protocol.ts";
+import type {
+  LiveModel,
+  PresetProviderBody,
+  ProviderAuthMode,
+  ProviderPreset,
+  ProviderSecretView,
+  SecretsStatus,
+  ThinkingEffort,
+  WireApi,
+} from "../wire.ts";
 import { formatTokens } from "./format.ts";
 
 export function describeVault(s: SecretsStatus): string {
@@ -29,6 +38,13 @@ export function addProviderBlock(s: SecretsStatus): string {
 
 /** Whether the active provider needs the user to do something, and a one-line reason. */
 export function attention(s: SecretsStatus, currentProvider: string): { needed: boolean; reason: string } {
+  if (!currentProvider) {
+    const reason =
+      s.configError ||
+      s.error ||
+      (s.state !== "unlocked" ? describeVault(s) : "No provider configured. Add an API key or provider in Settings.");
+    return { needed: true, reason };
+  }
   const current = s.providers[currentProvider];
   const needsVault = current?.auth !== "none";
   const needed =
@@ -42,11 +58,151 @@ export function attention(s: SecretsStatus, currentProvider: string): { needed: 
   return { needed, reason };
 }
 
+export interface ThinkingEffortOption {
+  value: ThinkingEffort;
+  label: string;
+}
+
+/**
+ * Valid thinking effort choices for a provider wire API. A `saved` value that is not one of them (the kernel takes any
+ * effort for any API) comes last, so that a form shows what is in effect.
+ */
+export function thinkingEffortOptions(api: WireApi, saved = ""): readonly ThinkingEffortOption[] {
+  const offered = offeredThinkingEfforts(api);
+  if (!saved || offered.some((o) => o.value === saved)) return offered;
+  return [...offered, { value: saved as ThinkingEffort, label: `${saved} (saved)` }];
+}
+
+function offeredThinkingEfforts(api: WireApi): readonly ThinkingEffortOption[] {
+  switch (api) {
+    case "anthropic-messages":
+      return [
+        { value: "default", label: "Default (auto)" },
+        { value: "none", label: "None (off)" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
+        { value: "max", label: "Max" },
+      ];
+    case "google-generative-ai":
+      return [
+        { value: "default", label: "Default (auto)" },
+        { value: "none", label: "None (off)" },
+        { value: "minimal", label: "Minimal" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
+      ];
+    default:
+      return [
+        { value: "default", label: "Default (auto)" },
+        { value: "none", label: "None (off)" },
+        { value: "minimal", label: "Minimal" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
+        { value: "max", label: "Max" },
+      ];
+  }
+}
+
+/**
+ * Validates provider credential save: saving an API key requires an explicit default model and thinking effort
+ * for that provider.
+ */
+export function validateProviderKeySave(input: { apiKey: string; model: string; thinkingEffort: string }): string {
+  if (!input.apiKey.trim()) return "";
+  const hasModel = input.model.trim() !== "";
+  const hasEffort = input.thinkingEffort.trim() !== "";
+  if (!hasModel && !hasEffort) {
+    return "Set a default model and thinking effort before saving the API key.";
+  }
+  if (!hasModel) return "Set a default model before saving the API key.";
+  if (!hasEffort) return "Select a thinking effort before saving the API key.";
+  return "";
+}
+
 export function providerBadge(view: ProviderSecretView): { text: string; ok: boolean } {
   // Something other than the key keeps it from working, e.g. a base URL that fails the checks.
   if (view.problem) return { text: "unusable", ok: false };
   if (view.auth === "none") return { text: "no key needed", ok: true };
   return { text: view.hasKey ? "encrypted" : "not configured", ok: view.hasKey };
+}
+
+/**
+ * Model IDs available to choose from in provider forms. When the provider's live model list has been fetched
+ * (non-empty), it replaces the static fallback list so stale built-in defaults do not clutter proxy lists.
+ */
+export function selectableModels(fallback: readonly string[], live?: readonly LiveModel[]): string[] {
+  const source = live && live.length > 0 ? live.map((m) => m.id) : fallback;
+  const ids = new Set<string>();
+  for (const id of source) {
+    const trimmed = id.trim();
+    if (trimmed) ids.add(trimmed);
+  }
+  return [...ids];
+}
+
+/** Why "Fetch models" is disabled for a provider form, or "" when it can probe right now. */
+export function fetchModelsBlock(input: {
+  auth: ProviderAuthMode;
+  hasKey: boolean;
+  hasBaseURL: boolean;
+  unsavedBaseURLWithoutNewKey?: boolean;
+}): string {
+  if (!input.hasBaseURL) return "Enter a Base URL first";
+  if (input.auth !== "none" && input.unsavedBaseURLWithoutNewKey) {
+    return "Save the new Base URL first, or enter an API key to probe it";
+  }
+  if (input.auth !== "none" && !input.hasKey) return "Enter or save an API key first";
+  return "";
+}
+
+/** Hint or error shown under the Default model picker based on live fetch status. */
+export function probeModelNote(
+  live: LiveModelsState | undefined,
+  opts: { canFetch: boolean; hasFallback: boolean; selected?: string; blockReason?: string },
+): { hint?: string; error?: string } {
+  if (live?.status === "loading") return { hint: "Fetching models from the provider…" };
+  if (live?.status === "failed") {
+    return {
+      error: opts.hasFallback
+        ? `Could not fetch models (${live.error}). Showing built-in list.`
+        : `Could not fetch models (${live.error}).`,
+    };
+  }
+  if (live?.status === "ready") {
+    if (live.models.length === 0) {
+      return {
+        hint: opts.hasFallback
+          ? "Provider returned an empty model list. Showing built-in list."
+          : "Provider returned an empty model list. Enter a model ID.",
+      };
+    }
+    if (opts.selected && !live.models.some((m) => m.id === opts.selected)) {
+      // Only a warning: not every endpoint lists all it serves, so the form keeps the ID.
+      return { error: `${opts.selected} is not in the fetched model list. Pick a model from the list.` };
+    }
+    return { hint: `${live.models.length} models fetched from the provider.` };
+  }
+  if (opts.canFetch) {
+    return {
+      hint: opts.hasFallback
+        ? "Click Fetch models to load the provider's live model list."
+        : "Click Fetch models to load available models from this endpoint.",
+    };
+  }
+  if (opts.blockReason?.startsWith("Save the new Base URL")) {
+    return { hint: `${opts.blockReason}.` };
+  }
+  return {
+    hint: opts.hasFallback
+      ? "Enter an API key and click Fetch models to load the provider's live list."
+      : "Enter Base URL and API key, then click Fetch models.",
+  };
 }
 
 /**
@@ -96,28 +252,6 @@ export function modelListNote(
     return { error: `${inUse} is not in the provider's list. Pick one of the suggestions.` };
   }
   return { hint: `${live.models.length} models from the provider.` };
-}
-
-/**
- * `modelListNote` for the keys dialog, which asks the provider only when "Test connection" is pressed: until then
- * there is nothing to report, only how to get the provider's own list.
- */
-export function connectionNote(
-  view: ProviderSecretView | undefined,
-  live: LiveModelsState | undefined,
-): { hint?: string; error?: string } {
-  if (view?.configured && !live) return { hint: "Test the connection to list the models the provider itself offers." };
-  return modelListNote(view, live);
-}
-
-/**
- * Why "Test connection" can't run now, or "" if it can. The server asks with the saved key and address, so what
- * is typed but not saved would not be tested.
- */
-export function testConnectionBlock(view: ProviderSecretView, unsaved: { key: boolean; baseURL: boolean }): string {
-  if (!view.configured) return "Save a key first";
-  if (unsaved.key || unsaved.baseURL) return "Save your changes first: the test uses what is saved";
-  return "";
 }
 
 export interface CustomProviderInput {

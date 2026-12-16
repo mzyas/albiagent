@@ -435,7 +435,7 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 		s.Model = ev.Model
 		s.Items = append(s.Items, &ChatItem{
 			Kind: ItemNotice,
-			Text: fmt.Sprintf("Switched to %s · %s", ev.Provider, ev.Model),
+			Text: fmt.Sprintf("Switched to %s", FormatProviderModel(ev.Provider, ev.Model)),
 		})
 	case core.EventWorkspaceChanged:
 		prevMode := s.WorkspaceMode

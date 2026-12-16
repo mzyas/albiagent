@@ -57,5 +57,6 @@ export function resolveModelArgs(args: string[], providers: readonly string[], c
     return { open: false, provider: first, model: second };
   }
   if (providers.includes(first)) return { open: false, provider: first, model: "" };
+  if (!current) return { error: "No provider is selected. Specify one: /model <provider> [model]" };
   return { open: false, provider: current, model: first };
 }

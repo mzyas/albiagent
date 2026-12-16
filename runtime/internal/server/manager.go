@@ -79,12 +79,16 @@ func ResumeChoice(
 		} else {
 			provID = fallback
 			if meta.Provider != "" {
-				note = fmt.Sprintf("the saved session used provider %q, which is not available; using %s", meta.Provider, fallback)
+				if fallback != "" {
+					note = fmt.Sprintf("the saved session used provider %q, which is not available; using %s", meta.Provider, fallback)
+				} else {
+					note = fmt.Sprintf("the saved session used provider %q, which is not available; no configured provider is available", meta.Provider)
+				}
 			}
 		}
 	}
 	var savedModel string
-	if provID == meta.Provider {
+	if provID != "" && provID == meta.Provider {
 		if p, err := registry.Get(provID); err == nil && meta.Model != p.DefaultModel() {
 			savedModel = meta.Model
 		}
@@ -99,12 +103,14 @@ func ResumeChoice(
 
 // ManagerOptions configures NewSessionManager.
 type ManagerOptions struct {
-	Registry             *provider.Registry
-	Tools                []*core.Tool
-	AutoApprove          []core.Risk
-	Store                *store.SessionStore
-	Save                 *bool // defaults to true when Store != nil
-	Provider             string
+	Registry    *provider.Registry
+	Tools       []*core.Tool
+	AutoApprove []core.Risk
+	Store       *store.SessionStore
+	Save        *bool // defaults to true when Store != nil
+	Provider    string
+	// DefaultProvider dynamically resolves a fallback provider ID when Provider is empty.
+	DefaultProvider      func() string
 	Cwd                  string
 	DefaultWorkspaceMode types.WorkspaceMode
 	Artifacts            types.ArtifactStore
@@ -129,7 +135,8 @@ type CreateSessionOptions struct {
 	Cwd           string
 	WorkspaceMode types.WorkspaceMode
 	Provider      string
-	Model         string
+	// Model without any provider to run it waits for the one the session gets later.
+	Model string
 }
 
 // ForkSessionOptions configures cloning a prefix of an existing session into a new independent session.
@@ -166,6 +173,9 @@ type ManagedSession struct {
 	Snapshots  *snapshot.Manager
 
 	customTitle string
+	// pendingModel is the model asked for when no provider was available yet. The session itself stays unset;
+	// the first provider attached to it starts with this model.
+	pendingModel string
 }
 
 const (
@@ -272,8 +282,18 @@ func SingleSessionManager(sess *core.Session) *SessionManager {
 
 func (m *SessionManager) CanCreate() bool { return m.canCreate }
 func (m *SessionManager) Cwd() string     { return m.options.Cwd }
+func (m *SessionManager) defaultProvider() string {
+	if m.options.Provider != "" {
+		return m.options.Provider
+	}
+	if m.options.DefaultProvider != nil {
+		return m.options.DefaultProvider()
+	}
+	return ""
+}
+
 func (m *SessionManager) Provider() string {
-	return m.options.Provider
+	return m.defaultProvider()
 }
 
 func (m *SessionManager) Primary() *ManagedSession {
@@ -414,11 +434,12 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	}
 	provID := opts.Provider
 	if provID == "" {
-		provID = m.options.Provider
+		provID = m.defaultProvider()
 	}
-	if m.options.Registry == nil || !m.options.Registry.Has(provID) {
+	if provID != "" && (m.options.Registry == nil || !m.options.Registry.Has(provID)) {
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Unknown provider %q.", provID)}
 	}
+	model, pendingModel := splitPendingModel(provID, opts.Model)
 	buildCtx, stopBuild := m.untilClosing(ctx)
 	defer stopBuild()
 	sessionID := store.NewSessionID()
@@ -427,12 +448,20 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 		cwd:           cwd,
 		workspaceMode: wsMode,
 		provider:      provID,
-		model:         opts.Model,
+		model:         model,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return m.start(sessionID, sess, snapMgr, cwd, wsMode, nil)
+	return m.start(sessionID, sess, snapMgr, cwd, wsMode, pendingModel)
+}
+
+// splitPendingModel sets a model aside when there is no provider to run it.
+func splitPendingModel(provID, asked string) (model, pending string) {
+	if provID == "" {
+		return "", asked
+	}
+	return asked, ""
 }
 
 // UpdateWorkspace attaches a workspace to a `none` session or upgrades a `general` session to `coding`.
@@ -1207,7 +1236,7 @@ func (m *SessionManager) start(
 	snapMgr *snapshot.Manager,
 	cwd string,
 	mode types.WorkspaceMode,
-	forkedFrom *types.ForkOrigin,
+	pendingModel string,
 ) (*ManagedSession, error) {
 	var rec *store.Recording
 	id := sessionID
@@ -1219,19 +1248,18 @@ func (m *SessionManager) start(
 			ID:            id,
 			OnError:       m.options.OnSaveError,
 			WorkspaceMode: mode,
-			ForkedFrom:    forkedFrom,
 		})
 		id = rec.ID
 	}
-	ms := &ManagedSession{
-		ID:         id,
-		Session:    sess,
-		CreatedAt:  time.Now().UnixMilli(),
-		Recording:  rec,
-		ForkedFrom: cloneForkOriginPtr(forkedFrom),
-		Snapshots:  snapMgr,
-	}
-	return m.add(ms)
+	return m.add(&ManagedSession{
+		ID:        id,
+		Session:   sess,
+		CreatedAt: time.Now().UnixMilli(),
+		Recording: rec,
+		Snapshots: snapMgr,
+
+		pendingModel: pendingModel,
+	})
 }
 
 func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOverrides) (*ManagedSession, error) {
@@ -1286,7 +1314,8 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 		}
 	}
 
-	provID, modelID, _ := ResumeChoice(loaded.Meta, m.options.Registry, m.options.Provider, overrides.Provider, overrides.Model)
+	provID, modelID, _ := ResumeChoice(loaded.Meta, m.options.Registry, m.defaultProvider(), overrides.Provider, overrides.Model)
+	modelID, pendingModel := splitPendingModel(provID, modelID)
 	// Not the caller's context: others may be waiting for this same opening.
 	buildCtx, stopBuild := m.untilClosing(context.Background())
 	defer stopBuild()
@@ -1321,6 +1350,8 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 		Recording:  rec,
 		ForkedFrom: cloneForkOriginPtr(loaded.Meta.ForkedFrom),
 		Snapshots:  snapMgr,
+
+		pendingModel: pendingModel,
 	})
 }
 
@@ -1499,6 +1530,9 @@ func (h *secretSyncHook) ActiveProviderIDs() []string {
 	out := make([]string, 0, len(sessions))
 	for _, ms := range sessions {
 		pid := ms.Session.ProviderID()
+		if pid == "" {
+			continue
+		}
 		if _, ok := seen[pid]; !ok {
 			seen[pid] = struct{}{}
 			out = append(out, pid)
@@ -1509,8 +1543,18 @@ func (h *secretSyncHook) ActiveProviderIDs() []string {
 
 func (h *secretSyncHook) RefreshIdleSessions(v *vault.VaultStore, cfg *vault.ProviderConfigStore) bool {
 	provider.RegisterVaultProviders(h.registry, v, h.factories, cfg)
+	avail := vault.FirstConfiguredProvider(v, cfg)
 	waiting := false
 	for _, ms := range h.manager.Sessions() {
+		if ms.Session.ProviderID() == "" {
+			if avail == "" {
+				continue
+			}
+			if err := ms.Session.SwitchProvider(avail, ms.pendingModel); errors.Is(err, core.ErrTurnRunning) {
+				waiting = true
+			}
+			continue
+		}
 		// A running session refuses, also one whose turn starts during the refresh; it is tried
 		// again when the turn ends.
 		if err := ms.Session.RefreshProvider(); errors.Is(err, core.ErrTurnRunning) {
@@ -1903,14 +1947,17 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 		if baseProv != "" && m.options.Registry != nil && m.options.Registry.Has(baseProv) {
 			provID = baseProv
 		} else {
-			provID = m.options.Provider
+			provID = m.defaultProvider()
 		}
 	}
-	if m.options.Registry == nil || !m.options.Registry.Has(provID) {
+	if provID != "" && (m.options.Registry == nil || !m.options.Registry.Has(provID)) {
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Unknown provider %q.", provID)}
 	}
+	if provID == "" && opts.Model != "" {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Model cannot be set without a provider."}
+	}
 	modelID := opts.Model
-	if modelID == "" && provID == origProv {
+	if modelID == "" && provID != "" && provID == origProv {
 		modelID = baseModel
 	}
 
