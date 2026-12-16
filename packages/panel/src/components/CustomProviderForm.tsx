@@ -1,10 +1,11 @@
-import { createSignal, Match, Switch } from "solid-js";
+import { createSignal, Match, Show, Switch } from "solid-js";
 import {
   addProviderBlock,
   buildCustomProviderPayload,
   type CustomProviderInput,
   fetchModelsBlock,
   formsUsable,
+  noneEffortNote,
   PROVIDER_ID_PATTERN,
   probeModelNote,
   selectableModels,
@@ -71,6 +72,8 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
       hasFallback: false,
       selected: defaultModel().trim(),
     });
+  // The Thinking mode field below says when the other levels have no effect.
+  const noneNote = () => noneEffortNote(wire(), defaultModel().trim(), thinkingEffort());
 
   function fetchModels() {
     if (fetchBlock() !== "") return;
@@ -231,6 +234,9 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
           hidden={!vaultUsable()}
         />
       </div>
+      <Show when={noneNote()}>
+        <p class="muted">{noneNote()}</p>
+      </Show>
       <div class="grid2">
         <Field
           id="cp-models"

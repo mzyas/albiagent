@@ -111,25 +111,90 @@ function offeredThinkingEfforts(api: WireApi): readonly ThinkingEffortOption[] {
 }
 
 /**
- * Why the picked thinking effort does not reach `model`, or "" when it does. An Anthropic-compatible provider with
- * thinkingMode "none" (what custom ones start with) gets thinking fields only for Claude models; a model's own
- * thinkingMode goes before the provider's. The effort "none" is never sent for other models: no form of it is known
- * to work for them all. The kernel decides this in `resolveAnthropicThinkingEffort`.
+ * What the kernel makes of the effort "none" for a model: thinking is "off", nothing is sent and the model may think
+ * ("unsent"), or its "lowest" level is sent because it has no way to turn thinking off.
  */
-export function unsentEffortNote(
+export type NoneEffect = "off" | "unsent" | "lowest";
+
+/**
+ * Repeats the kernel's rules in `runtime/internal/provider/thinking.go`. Both sides are tested against
+ * `runtime/testdata/effort-none.json`.
+ */
+export function noneEffect(api: WireApi, model: string): NoneEffect {
+  const id = model.trim().toLowerCase().split("/").at(-1) ?? "";
+  switch (api) {
+    case "anthropic-messages":
+      return claudeNoneEffect(id);
+    case "google-generative-ai":
+      if (/^gemini-(?:1[.-]|2\.0)/.test(id)) return "off";
+      return id.startsWith("gemini-2.5") && !id.includes("pro") ? "off" : "lowest";
+    default:
+      return openAINoneEffect(id);
+  }
+}
+
+const OPENAI_ALWAYS_THINKING = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"];
+
+function openAINoneEffect(id: string): NoneEffect {
+  if (OPENAI_ALWAYS_THINKING.includes(id.replace(/-\d{4}-\d{2}-\d{2}$/, ""))) return "lowest";
+  // These never think.
+  if (/^(?:gpt-[34]|chatgpt-4o|gpt-5-chat)/.test(id)) return "off";
+  if (/^deepseek-(?:v(?:[4-9]|\d\d)|flash)/.test(id)) return "off";
+  const [, major, minor] = /^gpt-(\d+)(?:\.(\d+))?(?:$|[-_])/.exec(id) ?? [];
+  return Number(major) > 5 || (Number(major) === 5 && Number(minor ?? 0) >= 1) ? "off" : "unsent";
+}
+
+/** The Claude versions that can go without thinking. */
+const CLAUDE_OFF: Record<string, string[]> = {
+  opus: ["4.5", "4.6", "4.7", "4.8", "5.0"],
+  sonnet: ["4.5", "4.6", "5.0", "5.5"],
+  haiku: ["4.5", "5.5"],
+};
+
+/** "unsent" also means that the kernel does not know the model as a Claude. */
+function claudeNoneEffect(id: string): NoneEffect {
+  if (id.includes("claude-mythos-preview")) return "lowest";
+  const [, family = "", major, minor] =
+    /claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d{1,2}))?(?:$|\D)/.exec(id) ?? [];
+  const version = `${Number(major)}.${Number(minor ?? 0)}`;
+  if (CLAUDE_OFF[family]?.includes(version)) return "off";
+  const alwaysThinks = family === "opus" ? version === "5.5" : /^(?:fable|mythos)$/.test(family) && Number(major) === 5;
+  return alwaysThinks ? "lowest" : "unsent";
+}
+
+/**
+ * Says when the picked thinking effort does not do what it says for `model`, or "". An Anthropic-compatible provider
+ * with thinkingMode "none" (what custom ones start with) gets thinking fields only for Claude models; a model's own
+ * thinkingMode goes before the provider's. The kernel decides this in `resolveAnthropicThinkingEffort`.
+ */
+export function thinkingEffortNote(
   view: Pick<ProviderSecretView, "api" | "compat" | "models">,
   model: string,
   effort: string,
 ): string {
-  if (view.api !== "anthropic-messages" || !model || !effort || effort === "default") return "";
-  const claude = /claude-/i.test(model);
-  if (effort === "none" && !claude) {
-    return `Thinking effort "none" is not sent to ${model}, so the model may still think.`;
+  if (view.api === "anthropic-messages" && model && effort && effort !== "default") {
+    const claude = noneEffect(view.api, model) !== "unsent";
+    const own = thinkingModeOf((view.models ?? []).find((m) => m.id === model)?.compat);
+    const off = own ? own === "none" : thinkingModeOf(view.compat) === "none" && !claude;
+    // For models other than Claude, "none" is not sent under "adaptive" either, so they get the note for "none".
+    if (off && (claude || effort !== "none")) {
+      return `Thinking effort is not sent to ${model}: its thinkingMode is "none", so the model uses its own default. If the endpoint takes thinking settings, set thinkingMode to "adaptive" in providers.json.`;
+    }
   }
-  const own = thinkingModeOf((view.models ?? []).find((m) => m.id === model)?.compat);
-  const off = own ? own === "none" : thinkingModeOf(view.compat) === "none" && !claude;
-  if (!off) return "";
-  return `Thinking effort is not sent to ${model}: its thinkingMode is "none", so the model uses its own default. If the endpoint takes thinking settings, set thinkingMode to "adaptive" in providers.json.`;
+  return noneEffortNote(view.api, model, effort);
+}
+
+/** Says when the effort "none" does not turn thinking off for `model`, or "". */
+export function noneEffortNote(api: WireApi, model: string, effort: string): string {
+  if (effort !== "none" || !model) return "";
+  switch (noneEffect(api, model)) {
+    case "unsent":
+      return `Thinking effort "none" is not sent to ${model}, so the model may still think.`;
+    case "lowest":
+      return `Thinking effort "none" is sent to ${model} as its lowest level, so the model may still think.`;
+    default:
+      return "";
+  }
 }
 
 function thinkingModeOf(compat: ProviderCompat | undefined) {
