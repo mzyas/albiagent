@@ -39,6 +39,19 @@ func TestResolveAnthropicThinkingEffortFollowsModelDocs(t *testing.T) {
 	}
 }
 
+// thinkingMode "none" on a provider says that its endpoint takes no thinking fields. A saved effort may only
+// override that for models known to think.
+func TestSavedEffortKeepsThinkingOffForUnknownModels(t *testing.T) {
+	for _, effort := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		if mode, _ := resolveAnthropicThinkingEffort("none", "high", effort, "kimi-k3"); mode != "none" {
+			t.Errorf("kimi-k3 %s: mode %q, want none", effort, mode)
+		}
+	}
+	if mode, effort := resolveAnthropicThinkingEffort("none", "high", "medium", "claude-opus-5-5"); mode != "adaptive" || effort != "medium" {
+		t.Errorf("claude-opus-5-5 medium: got (%q, %q), want (adaptive, medium)", mode, effort)
+	}
+}
+
 func TestResolveOpenAIThinkingEffortFollowsModelPages(t *testing.T) {
 	cases := []struct{ model, effort, want string }{
 		{"gpt-6-astra", "none", "low"},
@@ -51,12 +64,27 @@ func TestResolveOpenAIThinkingEffortFollowsModelPages(t *testing.T) {
 		{"gpt-5.6-sol", "max", "max"},
 		{"gpt-6.2-sol", "none", "low"},
 		{"gpt-6.2-astra", "minimal", "minimal"},
-		// Unlisted models keep the version rule.
+		// Models without a row follow the values their GPT-5 version or o-series lists.
+		{"gpt-5", "max", "high"},
+		{"gpt-5-mini", "xhigh", "high"},
+		{"gpt-5-nano-2025-08-07", "minimal", "minimal"},
+		{"gpt-5-chat-latest", "high", ""},
+		{"gpt-5.1", "xhigh", "high"},
+		{"gpt-5.1", "minimal", "low"},
+		{"gpt-5.2", "max", "xhigh"},
+		{"openai/gpt-5.5", "max", "xhigh"},
+		{"gpt-5.6-terra", "max", "max"},
+		{"o4-mini", "max", "high"},
+		{"o3", "minimal", "low"},
+		// "none" keeps the version rule.
 		{"gpt-5.2", "none", "none"},
 		{"gpt-5", "none", ""},
+		{"o3", "none", ""},
 		{"gpt-6-astra-mini", "none", "none"},
 		{"gpt-4o", "high", ""},
+		// Models of other vendors keep what was asked.
 		{"deepseek-v4-pro", "max", "max"},
+		{"gpt-oss-120b", "max", "max"},
 	}
 	for _, c := range cases {
 		if got := resolveOpenAIThinkingEffort("", c.effort, c.model); got != c.want {
@@ -104,6 +132,23 @@ func TestApplyGoogleThinkingEffortMaxAndNone(t *testing.T) {
 	applyGoogleThinkingEffortForModel(&c, "max", "gemini-2.5-pro")
 	if c.ThinkingBudget == nil || *c.ThinkingBudget != 32768 {
 		t.Fatalf("max on gemini-2.5-pro: got %v, want 32768", c.ThinkingBudget)
+	}
+}
+
+// An alias names no version, so it must get a level that every model it may point to takes.
+func TestGoogleLatestAliasesGetALevelEveryVersionTakes(t *testing.T) {
+	for _, c := range []struct{ model, want string }{
+		{"gemini-flash-latest", "low"},
+		{"gemini-pro-latest", "low"},
+		{"gemini-flash-lite-latest", "minimal"},
+	} {
+		for _, effort := range []string{"none", "minimal"} {
+			var compat GoogleCompat
+			applyGoogleThinkingEffortForModel(&compat, effort, c.model)
+			if compat.ThinkingLevel != c.want {
+				t.Errorf("%s on %s: got %q, want %q", effort, c.model, compat.ThinkingLevel, c.want)
+			}
+		}
 	}
 }
 

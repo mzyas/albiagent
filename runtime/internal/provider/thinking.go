@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -18,27 +19,31 @@ func normalizeModelSlug(model string) string {
 	return id
 }
 
-func openAISupportsReasoningNone(id string) bool {
+// openAIGPTVersion reads the version out of a GPT model id: 5 and 4 for gpt-5.4-mini.
+func openAIGPTVersion(id string) (major, minor int, ok bool) {
 	m := openAIGPTVersionRe.FindStringSubmatch(id)
 	if m == nil {
-		return false
+		return 0, 0, false
 	}
-	major, err := strconv.Atoi(m[1])
-	if err != nil {
-		return false
-	}
-	minor := 0
-	if m[2] != "" {
-		minor, err = strconv.Atoi(m[2])
-		if err != nil {
-			return false
-		}
-	}
-	return major >= 6 || (major == 5 && minor >= 1)
+	return parseModelVersion(m[1], m[2])
+}
+
+// parseModelVersion converts the digits that a model id pattern matched. No minor version counts as 0.
+func parseModelVersion(majorDigits, minorDigits string) (major, minor int, ok bool) {
+	major, majorErr := strconv.Atoi(majorDigits)
+	minor, minorErr := strconv.Atoi(cmp.Or(minorDigits, "0"))
+	return major, minor, majorErr == nil && minorErr == nil
+}
+
+// openAIGPTAtLeast reports whether id names a GPT model of this version or a later one.
+func openAIGPTAtLeast(id string, wantMajor, wantMinor int) bool {
+	major, minor, ok := openAIGPTVersion(id)
+	return ok && (major > wantMajor || (major == wantMajor && minor >= wantMinor))
 }
 
 func isKnownNonReasoningOpenAIModel(id string) bool {
-	return strings.HasPrefix(id, "gpt-3") || strings.HasPrefix(id, "gpt-4") || strings.HasPrefix(id, "chatgpt-4o")
+	return strings.HasPrefix(id, "gpt-3") || strings.HasPrefix(id, "gpt-4") || strings.HasPrefix(id, "chatgpt-4o") ||
+		strings.HasPrefix(id, "gpt-5-chat")
 }
 
 // thinkingEffortOrder lists the shared effort levels from least to most effort.
@@ -120,6 +125,31 @@ func lookupOpenAIModelEfforts(id string) (openAIModelEfforts, bool) {
 	return openAIModelEfforts{}, false
 }
 
+var openAIOSeriesRe = regexp.MustCompile(`^o\d(?:$|[-_])`)
+
+// openAIFamilyEfforts returns the reasoning.effort values that the model pages list for the GPT-5 version or
+// o-series an id belongs to. It serves models without a row in openAIKnownModelEfforts, and returns nil where
+// it knows no limit: GPT-6 and later, and models of other vendors.
+func openAIFamilyEfforts(id string) []string {
+	if openAIOSeriesRe.MatchString(id) {
+		return []string{"low", "medium", "high"}
+	}
+	major, minor, ok := openAIGPTVersion(id)
+	if !ok || major != 5 {
+		return nil
+	}
+	switch {
+	case minor == 0:
+		return []string{"minimal", "low", "medium", "high"}
+	case minor == 1:
+		return []string{"none", "low", "medium", "high"}
+	case minor <= 5:
+		return []string{"none", "low", "medium", "high", "xhigh"}
+	default:
+		return []string{"none", "low", "medium", "high", "xhigh", "max"}
+	}
+}
+
 func resolveOpenAIThinkingEffort(baseEffort, vaultEffort, model string) string {
 	if vaultEffort == "" || vaultEffort == "default" {
 		return baseEffort
@@ -139,10 +169,14 @@ func resolveOpenAIThinkingEffort(baseEffort, vaultEffort, model string) string {
 		return vaultEffort
 	}
 	if vaultEffort == "none" {
-		if openAISupportsReasoningNone(id) {
+		if openAIGPTAtLeast(id, 5, 1) {
 			return "none"
 		}
+		// Earlier models always reason, and other vendors may not know the value.
 		return ""
+	}
+	if efforts := openAIFamilyEfforts(id); efforts != nil {
+		return clampThinkingEffort(vaultEffort, efforts)
 	}
 	return vaultEffort
 }
@@ -211,17 +245,8 @@ func parseAnthropicModel(id string) (family string, major, minor int, ok bool) {
 	if m == nil {
 		return "", 0, 0, false
 	}
-	major, err := strconv.Atoi(m[2])
-	if err != nil {
-		return "", 0, 0, false
-	}
-	if m[3] != "" {
-		minor, err = strconv.Atoi(m[3])
-		if err != nil {
-			return "", 0, 0, false
-		}
-	}
-	return m[1], major, minor, true
+	major, minor, ok = parseModelVersion(m[2], m[3])
+	return m[1], major, minor, ok
 }
 
 func anthropicCapsFor(model string) anthropicModelCaps {
@@ -283,6 +308,10 @@ func anthropicCapsFor(model string) anthropicModelCaps {
 func resolveAnthropicThinkingEffort(baseMode, baseEffort, vaultEffort, model string) (mode, effort string) {
 	mode, effort = baseMode, baseEffort
 	caps := anthropicCapsFor(model)
+	if baseMode == anthropicThinkingNone && !caps.known {
+		// The provider is configured as taking no thinking fields, and nothing says this model does.
+		return mode, effort
+	}
 	switch vaultEffort {
 	case "", "default":
 		return mode, effort
@@ -332,6 +361,10 @@ func geminiMajorVersion(id string) (int, bool) {
 func googleDisallowsMinimalLevel(id string) bool {
 	if strings.Contains(id, "pro") || strings.HasPrefix(id, "gemini-3.8") {
 		return true
+	}
+	if strings.HasSuffix(id, "-latest") {
+		// An alias moves to newer versions, which may not take MINIMAL; every Flash-Lite so far does.
+		return !strings.Contains(id, "flash-lite")
 	}
 	major, ok := geminiMajorVersion(id)
 	return ok && major >= 4
