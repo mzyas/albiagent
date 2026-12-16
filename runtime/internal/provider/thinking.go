@@ -89,31 +89,24 @@ func clampThinkingEffort(level string, supported []string) string {
 	return level
 }
 
-// openAIModelEfforts holds the reasoning.effort values that OpenAI's model
-// pages list for each model. complete is false where a page names only the
-// values a model rejects; those models keep every other value as asked.
-type openAIModelEfforts struct {
-	supported []string
-	rejects   []string
-	complete  bool
-}
-
-var openAIKnownModelEfforts = map[string]openAIModelEfforts{
-	"gpt-6-astra":   {supported: []string{"low", "medium", "high", "xhigh", "max"}, complete: true},
-	"gpt-6.1-sol":   {supported: []string{"low", "medium", "high", "xhigh", "max"}, complete: true},
-	"gpt-6.3-astra": {supported: []string{"low", "medium", "high", "xhigh", "max"}, complete: true},
-	"gpt-6-luna":    {supported: []string{"none", "low", "medium", "high", "xhigh", "max"}, complete: true},
-	"gpt-6.1-terra": {supported: []string{"none", "low", "medium", "high", "xhigh", "max"}, complete: true},
-	"gpt-5.6-sol":   {supported: []string{"none", "low", "medium", "high", "xhigh", "max"}, complete: true},
-	"gpt-6.2-astra": {rejects: []string{"none"}},
-	"gpt-6.2-sol":   {rejects: []string{"none"}},
+// openAIKnownModelEfforts holds the reasoning.effort values each model takes, from OpenAI's model pages. The
+// pages of the gpt-6.2 models name only the value they reject; their rows come from the API's own error.
+var openAIKnownModelEfforts = map[string][]string{
+	"gpt-6-astra":   {"low", "medium", "high", "xhigh", "max"},
+	"gpt-6.1-sol":   {"low", "medium", "high", "xhigh", "max"},
+	"gpt-6.2-astra": {"low", "medium", "high", "xhigh", "max"},
+	"gpt-6.2-sol":   {"low", "medium", "high", "xhigh", "max"},
+	"gpt-6.3-astra": {"low", "medium", "high", "xhigh", "max"},
+	"gpt-6-luna":    {"none", "low", "medium", "high", "xhigh", "max"},
+	"gpt-6.1-terra": {"none", "low", "medium", "high", "xhigh", "max"},
+	"gpt-5.6-sol":   {"none", "low", "medium", "high", "xhigh", "max"},
 }
 
 var datedSnapshotSuffixRe = regexp.MustCompile(`^-\d{4}-\d{2}-\d{2}$`)
 
 // lookupOpenAIModelEfforts matches a model id, or a dated snapshot of it such
 // as gpt-6-astra-2026-05-01, against openAIKnownModelEfforts.
-func lookupOpenAIModelEfforts(id string) (openAIModelEfforts, bool) {
+func lookupOpenAIModelEfforts(id string) ([]string, bool) {
 	if e, ok := openAIKnownModelEfforts[id]; ok {
 		return e, true
 	}
@@ -122,23 +115,26 @@ func lookupOpenAIModelEfforts(id string) (openAIModelEfforts, bool) {
 			return e, true
 		}
 	}
-	return openAIModelEfforts{}, false
+	return nil, false
 }
 
 var openAIOSeriesRe = regexp.MustCompile(`^o\d(?:$|[-_])`)
 
-// openAIFamilyEfforts returns the reasoning.effort values that the model pages list for the GPT-5 version or
-// o-series an id belongs to. It serves models without a row in openAIKnownModelEfforts, and returns nil where
-// it knows no limit: GPT-6 and later, and models of other vendors.
+// openAIFamilyEfforts returns the reasoning.effort values of the GPT version or o-series an id belongs to. It
+// serves models without a row in openAIKnownModelEfforts, and returns nil for models of other vendors, which
+// may take values that OpenAI's do not.
 func openAIFamilyEfforts(id string) []string {
 	if openAIOSeriesRe.MatchString(id) {
 		return []string{"low", "medium", "high"}
 	}
 	major, minor, ok := openAIGPTVersion(id)
-	if !ok || major != 5 {
+	if !ok || major < 5 {
 		return nil
 	}
 	switch {
+	case major > 5:
+		// No model since GPT-5 takes minimal, and the API refuses the whole request over it.
+		return []string{"none", "low", "medium", "high", "xhigh", "max"}
 	case minor == 0:
 		return []string{"minimal", "low", "medium", "high"}
 	case minor == 1:
@@ -158,15 +154,8 @@ func resolveOpenAIThinkingEffort(baseEffort, vaultEffort, model string) string {
 	if isKnownNonReasoningOpenAIModel(id) {
 		return ""
 	}
-	if known, ok := lookupOpenAIModelEfforts(id); ok {
-		if known.complete {
-			return clampThinkingEffort(vaultEffort, known.supported)
-		}
-		if slices.Contains(known.rejects, vaultEffort) {
-			// The lowest level the page leaves open.
-			return clampThinkingEffort(vaultEffort, []string{"low", "medium", "high", "xhigh", "max"})
-		}
-		return vaultEffort
+	if efforts, ok := lookupOpenAIModelEfforts(id); ok {
+		return clampThinkingEffort(vaultEffort, efforts)
 	}
 	if vaultEffort == "none" {
 		if openAIGPTAtLeast(id, 5, 1) {
