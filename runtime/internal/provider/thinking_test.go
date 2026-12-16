@@ -1,6 +1,10 @@
 package provider
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/mzyas/albiagent/runtime/internal/types"
+)
 
 func TestResolveAnthropicThinkingEffortFollowsModelDocs(t *testing.T) {
 	cases := []struct {
@@ -91,6 +95,13 @@ func TestResolveOpenAIThinkingEffortFollowsModelPages(t *testing.T) {
 		{"gpt-4o", "high", ""},
 		// Models of other vendors keep what was asked.
 		{"deepseek-v4-pro", "max", "max"},
+		// DeepSeek turns thinking off with none from V4 on; R1 always thinks, and other vendors refuse the value.
+		{"deepseek-v4.1-flash", "none", "none"},
+		{"deepseek-ai/DeepSeek-V4-Pro", "none", "none"},
+		{"deepseek-flash", "none", "none"},
+		{"deepseek-r1", "none", ""},
+		{"deepseek-v3", "none", ""},
+		{"mistral-large-4", "none", ""},
 		{"gpt-oss-120b", "max", "max"},
 		{"gpt-oss-120b", "minimal", "minimal"},
 		{"grok-4.7", "minimal", "minimal"},
@@ -170,6 +181,51 @@ func TestTurnsOffDeepSeekThinking(t *testing.T) {
 	}
 	if turnsOffDeepSeekThinking("https://openrouter.ai/api/v1", "none") {
 		t.Fatal("other hosts should not get the DeepSeek field")
+	}
+}
+
+// The budget follows the saved level itself. output_config.effort has fewer levels, so it may get a lower one.
+func TestClaude45BudgetFollowsTheSavedEffort(t *testing.T) {
+	cases := []struct {
+		model, effort string
+		wantBudget    float64
+		wantEffort    any
+	}{
+		{"claude-haiku-4-5", "minimal", 1024, nil},
+		{"claude-haiku-4-5", "low", 4096, nil},
+		{"claude-haiku-4-5", "default", 16384, nil},
+		{"claude-sonnet-4-5", "xhigh", 32000, nil},
+		{"claude-haiku-4-5", "max", 32000, nil},
+		{"claude-opus-4-5", "minimal", 1024, "low"},
+		{"claude-opus-4-5", "max", 32000, "high"},
+	}
+	for _, c := range cases {
+		body := captureAnthropicTurn(t, AnthropicOptions{ThinkingEffort: c.effort}, types.TurnRequest{Model: c.model, Messages: []types.Message{userText("hi")}})
+		thinking, _ := body["thinking"].(map[string]any)
+		if thinking["type"] != "enabled" || thinking["budget_tokens"] != c.wantBudget {
+			t.Errorf("%s %s: thinking = %v, want a budget of %v", c.model, c.effort, body["thinking"], c.wantBudget)
+		}
+		output, _ := body["output_config"].(map[string]any)
+		if output["effort"] != c.wantEffort {
+			t.Errorf("%s %s: output_config = %v, want effort %v", c.model, c.effort, body["output_config"], c.wantEffort)
+		}
+	}
+}
+
+// A model marked as taking adaptive thinking gets the saved effort, also where its provider takes none by default.
+func TestModelOverrideToAdaptiveSendsTheSavedEffort(t *testing.T) {
+	opts := AnthropicOptions{
+		Compat:         AnthropicCompat{ThinkingMode: "none"},
+		ThinkingEffort: "low",
+		ModelOverrides: map[string]AnthropicModelOverride{"qwen3.8-flash": {Compat: AnthropicCompat{ThinkingMode: "adaptive"}}},
+	}
+	body := captureAnthropicTurn(t, opts, types.TurnRequest{Model: "qwen3.8-flash", Messages: []types.Message{userText("hi")}})
+	if output, _ := body["output_config"].(map[string]any); output["effort"] != "low" {
+		t.Errorf("output_config = %v, want effort low", body["output_config"])
+	}
+	other := captureAnthropicTurn(t, opts, types.TurnRequest{Model: "qwen3.8-max", Messages: []types.Message{userText("hi")}})
+	if other["thinking"] != nil || other["output_config"] != nil {
+		t.Errorf("qwen3.8-max: thinking = %v, output_config = %v, want neither", other["thinking"], other["output_config"])
 	}
 }
 

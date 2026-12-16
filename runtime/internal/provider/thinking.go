@@ -146,6 +146,9 @@ func openAIFamilyEfforts(id string) []string {
 	}
 }
 
+// deepSeekNoneRe matches the DeepSeek models that think by default and stop at reasoning effort "none".
+var deepSeekNoneRe = regexp.MustCompile(`^deepseek-(?:v(?:[4-9]|\d\d)|flash)`)
+
 func resolveOpenAIThinkingEffort(baseEffort, vaultEffort, model string) string {
 	if vaultEffort == "" || vaultEffort == "default" {
 		return baseEffort
@@ -158,10 +161,10 @@ func resolveOpenAIThinkingEffort(baseEffort, vaultEffort, model string) string {
 		return clampThinkingEffort(vaultEffort, efforts)
 	}
 	if vaultEffort == "none" {
-		if openAIGPTAtLeast(id, 5, 1) {
+		if openAIGPTAtLeast(id, 5, 1) || deepSeekNoneRe.MatchString(id) {
 			return "none"
 		}
-		// Earlier models always reason, and other vendors may not know the value.
+		// Earlier models always reason, and models of other vendors refuse the value or ignore it.
 		return ""
 	}
 	if efforts := openAIFamilyEfforts(id); efforts != nil {

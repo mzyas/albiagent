@@ -124,6 +124,22 @@ func TestOpenAIToolTurnsOnResponsesKeepTheProviderSettings(t *testing.T) {
 	}
 }
 
+// Gateways know reasoning_effort, not DeepSeek's own field.
+func TestDeepSeekNoneOnAGatewaySendsTheEffort(t *testing.T) {
+	const gateway = "https://gateway.example.com/v1"
+	off := runOpenAITurn(t, OpenAIOptions{BaseURL: gateway, ThinkingEffort: "none"}, "deepseek-v4.1-flash", true)
+	if off.body["reasoning_effort"] != "none" {
+		t.Errorf("reasoning_effort = %v, want none", off.body["reasoning_effort"])
+	}
+	if _, has := off.body["thinking"]; has {
+		t.Errorf("unexpected thinking %v", off.body["thinking"])
+	}
+	other := runOpenAITurn(t, OpenAIOptions{BaseURL: gateway, ThinkingEffort: "none"}, "glm-5.3-flash", true)
+	if _, has := other.body["reasoning_effort"]; has {
+		t.Errorf("glm-5.3-flash: unexpected reasoning_effort %v", other.body["reasoning_effort"])
+	}
+}
+
 func TestDeepSeekNoneTurnsThinkingOffInTheRequest(t *testing.T) {
 	const deepSeek = "https://api.deepseek.com/v1"
 	off := runOpenAITurn(t, OpenAIOptions{BaseURL: deepSeek, ThinkingEffort: "none"}, "deepseek-v4-pro", true)
