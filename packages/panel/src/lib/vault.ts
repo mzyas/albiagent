@@ -2,6 +2,7 @@ import type {
   LiveModel,
   PresetProviderBody,
   ProviderAuthMode,
+  ProviderCompat,
   ProviderPreset,
   ProviderSecretView,
   SecretsStatus,
@@ -107,6 +108,32 @@ function offeredThinkingEfforts(api: WireApi): readonly ThinkingEffortOption[] {
         { value: "max", label: "Max" },
       ];
   }
+}
+
+/**
+ * Why the picked thinking effort does not reach `model`, or "" when it does. An Anthropic-compatible provider with
+ * thinkingMode "none" (what custom ones start with) gets thinking fields only for Claude models; a model's own
+ * thinkingMode goes before the provider's. The effort "none" is never sent for other models: no form of it is known
+ * to work for them all. The kernel decides this in `resolveAnthropicThinkingEffort`.
+ */
+export function unsentEffortNote(
+  view: Pick<ProviderSecretView, "api" | "compat" | "models">,
+  model: string,
+  effort: string,
+): string {
+  if (view.api !== "anthropic-messages" || !model || !effort || effort === "default") return "";
+  const claude = /claude-/i.test(model);
+  if (effort === "none" && !claude) {
+    return `Thinking effort "none" is not sent to ${model}, so the model may still think.`;
+  }
+  const own = thinkingModeOf((view.models ?? []).find((m) => m.id === model)?.compat);
+  const off = own ? own === "none" : thinkingModeOf(view.compat) === "none" && !claude;
+  if (!off) return "";
+  return `Thinking effort is not sent to ${model}: its thinkingMode is "none", so the model uses its own default. If the endpoint takes thinking settings, set thinkingMode to "adaptive" in providers.json.`;
+}
+
+function thinkingModeOf(compat: ProviderCompat | undefined) {
+  return compat && "thinkingMode" in compat ? compat.thinkingMode : undefined;
 }
 
 /**
