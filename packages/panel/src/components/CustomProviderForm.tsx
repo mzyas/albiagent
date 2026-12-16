@@ -1,4 +1,4 @@
-import { createSignal, For, Match, Switch } from "solid-js";
+import { createSignal, Match, Switch } from "solid-js";
 import {
   addProviderBlock,
   buildCustomProviderPayload,
@@ -16,6 +16,7 @@ import { createModelProbe } from "../state/models.ts";
 import { addProvider, createSecretSignal, keysMsg } from "../state/secrets.ts";
 import { Button, Checkbox, Field, Select } from "../ui/index.ts";
 import { ModelSelect } from "./ModelSelect.tsx";
+import { ThinkingEffortSelect } from "./ThinkingEffortSelect.tsx";
 
 /**
  * The form for a provider that fits no preset: the wire API, endpoint and compat toggles by hand. It lives in
@@ -71,22 +72,14 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
       selected: defaultModel().trim(),
     });
 
-  async function fetchModels() {
+  function fetchModels() {
     if (fetchBlock() !== "") return;
-    const fetched = await probe.run({
+    void probe.run({
       api: wire(),
       auth: auth(),
       baseURL: baseURL().trim(),
       ...(effectiveKey() ? { apiKey: effectiveKey() } : {}),
     });
-    if (
-      fetched &&
-      fetched.length > 0 &&
-      defaultModel().trim() &&
-      !fetched.some((m) => m.id === defaultModel().trim())
-    ) {
-      setDefaultModel("");
-    }
   }
 
   function onWireChange(nextWire: CustomProviderInput["api"]) {
@@ -225,25 +218,18 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
           hint={modelNote().hint}
           error={modelNote().error}
           required
-          onFetch={() => void fetchModels()}
+          onFetch={fetchModels}
           fetching={probe.current()?.status === "loading"}
           fetchDisabled={fetchBlock() !== ""}
           fetchTitle={fetchBlock() || "Queries the endpoint's /models list using the Base URL and API key above."}
         />
-        <Field id="cp-effort" label="Thinking effort" hidden={!vaultUsable()}>
-          <Select id="cp-effort" value={thinkingEffort()} onChange={(e) => setThinkingEffort(e.currentTarget.value)}>
-            <option value="" selected={thinkingEffort() === ""}>
-              Select effort…
-            </option>
-            <For each={thinkingEffortOptions(wire())}>
-              {(opt) => (
-                <option value={opt.value} selected={opt.value === thinkingEffort()}>
-                  {opt.label}
-                </option>
-              )}
-            </For>
-          </Select>
-        </Field>
+        <ThinkingEffortSelect
+          id="cp-effort"
+          api={wire()}
+          value={thinkingEffort()}
+          onChange={setThinkingEffort}
+          hidden={!vaultUsable()}
+        />
       </div>
       <div class="grid2">
         <Field
@@ -265,7 +251,15 @@ export function CustomProviderForm(props: { status: SecretsStatus; onSaved: (sav
       <Switch>
         <Match when={wire() === "anthropic-messages"}>
           <div class="stack">
-            <Field id="cp-thinking" label="Thinking mode">
+            <Field
+              id="cp-thinking"
+              label="Thinking mode"
+              hint={
+                thinkingMode() === "none"
+                  ? "Thinking effort has no effect on models that are not Claude until this is adaptive."
+                  : undefined
+              }
+            >
               <Select id="cp-thinking" value={thinkingMode()} onChange={(e) => setThinkingMode(e.currentTarget.value)}>
                 <option value="none">none (compatible default)</option>
                 <option value="adaptive">adaptive</option>

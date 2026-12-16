@@ -63,8 +63,17 @@ export interface ThinkingEffortOption {
   label: string;
 }
 
-/** Valid thinking effort choices for a provider wire API. */
-export function thinkingEffortOptions(api: WireApi): readonly ThinkingEffortOption[] {
+/**
+ * Valid thinking effort choices for a provider wire API. A `saved` value that is not one of them (the kernel takes any
+ * effort for any API) comes last, so that a form shows what is in effect.
+ */
+export function thinkingEffortOptions(api: WireApi, saved = ""): readonly ThinkingEffortOption[] {
+  const offered = offeredThinkingEfforts(api);
+  if (!saved || offered.some((o) => o.value === saved)) return offered;
+  return [...offered, { value: saved as ThinkingEffort, label: `${saved} (saved)` }];
+}
+
+function offeredThinkingEfforts(api: WireApi): readonly ThinkingEffortOption[] {
   switch (api) {
     case "anthropic-messages":
       return [
@@ -174,6 +183,7 @@ export function probeModelNote(
       };
     }
     if (opts.selected && !live.models.some((m) => m.id === opts.selected)) {
+      // Only a warning: not every endpoint lists all it serves, so the form keeps the ID.
       return { error: `${opts.selected} is not in the fetched model list. Pick a model from the list.` };
     }
     return { hint: `${live.models.length} models fetched from the provider.` };
@@ -242,28 +252,6 @@ export function modelListNote(
     return { error: `${inUse} is not in the provider's list. Pick one of the suggestions.` };
   }
   return { hint: `${live.models.length} models from the provider.` };
-}
-
-/**
- * `modelListNote` for the keys dialog, which asks the provider only when "Test connection" is pressed: until then
- * there is nothing to report, only how to get the provider's own list.
- */
-export function connectionNote(
-  view: ProviderSecretView | undefined,
-  live: LiveModelsState | undefined,
-): { hint?: string; error?: string } {
-  if (view?.configured && !live) return { hint: "Test the connection to list the models the provider itself offers." };
-  return modelListNote(view, live);
-}
-
-/**
- * Why "Test connection" can't run now, or "" if it can. The server asks with the saved key and address, so what
- * is typed but not saved would not be tested.
- */
-export function testConnectionBlock(view: ProviderSecretView, unsaved: { key: boolean; baseURL: boolean }): string {
-  if (!view.configured) return "Save a key first";
-  if (unsaved.key || unsaved.baseURL) return "Save your changes first: the test uses what is saved";
-  return "";
 }
 
 export interface CustomProviderInput {

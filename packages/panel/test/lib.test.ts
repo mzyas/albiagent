@@ -11,7 +11,6 @@ import {
   buildCustomProviderPayload,
   buildPresetProviderPayload,
   type CustomProviderInput,
-  connectionNote,
   fetchModelsBlock,
   formatContextUsage,
   formsUsable,
@@ -22,7 +21,6 @@ import {
   probeModelNote,
   providerBadge,
   selectableModels,
-  testConnectionBlock,
   thinkingEffortOptions,
   validateProviderKeySave,
 } from "../src/lib/vault.ts";
@@ -187,28 +185,6 @@ test("modelListNote says where the suggestions come from and warns when the mode
   assert.match(warned.error ?? "", /gone is not in the provider's list/);
   // An empty answer proves nothing about the model in use.
   assert.equal(modelListNote(configured, ready([])).error, undefined);
-});
-
-test("the keys dialog tells how to ask until the connection was tested, then reports like the switcher", () => {
-  const configured = view({ configured: true, hasKey: true });
-  assert.match(connectionNote(configured, undefined).hint ?? "", /Test the connection/);
-  assert.deepEqual(connectionNote(undefined, undefined), {});
-  // Without a key there is nothing to test yet: the usual "save a key" note.
-  assert.match(connectionNote(view({ configured: false }), undefined).hint ?? "", /Save a key/);
-  const ready: LiveModelsState = { status: "ready", models: [{ id: "default-model" }, { id: "b" }], error: "" };
-  assert.deepEqual(connectionNote(configured, ready), { hint: "2 models from the provider." });
-  const failed = connectionNote(configured, { status: "failed", models: [], error: "HTTP 401" });
-  assert.match(failed.error ?? "", /HTTP 401/);
-});
-
-test("Test connection needs a saved key and tests only what is saved", () => {
-  const clean = { key: false, baseURL: false };
-  assert.equal(testConnectionBlock(view({ configured: true, hasKey: true }), clean), "");
-  // A provider that needs no key is testable at once.
-  assert.equal(testConnectionBlock(view({ auth: "none", configured: true }), clean), "");
-  assert.match(testConnectionBlock(view({ configured: false }), clean), /Save a key/);
-  assert.match(testConnectionBlock(view({ configured: true }), { key: true, baseURL: false }), /Save your changes/);
-  assert.match(testConnectionBlock(view({ configured: true }), { key: false, baseURL: true }), /Save your changes/);
 });
 
 test("a model list is only reused for the key and address it was asked with", () => {
@@ -442,6 +418,15 @@ test("validateProviderKeySave requires default model and thinking effort when sa
     assert.ok(thinkingEffortOptions(api).some((o) => o.value === "max"));
   }
   assert.ok(!thinkingEffortOptions("google-generative-ai").some((o) => o.value === "max"));
+});
+
+test("a saved thinking effort that the list does not offer stays selectable", () => {
+  // A `<select>` without an option for its value shows another one, and the form would look as if nothing was set.
+  const values = (saved?: string) => thinkingEffortOptions("google-generative-ai", saved).map((o) => o.value);
+  assert.ok(!values().includes("max"));
+  assert.deepEqual(values("max"), [...values(), "max"]);
+  assert.deepEqual(values("high"), values());
+  assert.deepEqual(values(""), values());
 });
 
 test("selectableModels prefers fetched live models over static fallback", () => {

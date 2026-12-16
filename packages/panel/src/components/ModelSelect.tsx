@@ -30,13 +30,14 @@ export function ModelSelect(props: ModelSelectProps) {
   const [manual, setManual] = createSignal(false);
 
   // When a live fetch populates models for a previously empty list (e.g. Custom API), switch straight to <Select>.
+  // Not deferred: a deferred `on` does not remember the length it started with, so the first change of a list that
+  // was never empty would look like this too and take the box away from someone typing an ID.
   createEffect(
     on(
       () => props.models.length,
       (len, prev) => {
-        if ((prev ?? 0) === 0 && len > 0) setManual(false);
+        if (prev === 0 && len > 0) setManual(false);
       },
-      { defer: true },
     ),
   );
 

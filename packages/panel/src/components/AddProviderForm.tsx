@@ -8,7 +8,6 @@ import {
   PROVIDER_ID_PATTERN,
   probeModelNote,
   selectableModels,
-  thinkingEffortOptions,
   validateProviderKeySave,
 } from "../lib/vault.ts";
 import type { ProviderPreset, SecretsStatus, ThinkingEffort } from "../protocol.ts";
@@ -17,6 +16,7 @@ import { addProvider, createSecretSignal, keysMsg, presets } from "../state/secr
 import { Button, Field, Select } from "../ui/index.ts";
 import { CustomProviderForm } from "./CustomProviderForm.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
+import { ThinkingEffortSelect } from "./ThinkingEffortSelect.tsx";
 
 /** The picker's last entry: a provider that fits no preset, set up by hand. */
 const CUSTOM = "custom";
@@ -50,17 +50,14 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
       selected: model().trim(),
     });
 
-  async function fetchModels() {
+  function fetchModels() {
     if (fetchBlock() !== "") return;
-    const fetched = await probe.run({
+    void probe.run({
       api: props.preset.api,
       auth: props.preset.auth,
       baseURL: baseURL().trim(),
       ...(key().trim() ? { apiKey: key().trim() } : {}),
     });
-    if (fetched && fetched.length > 0 && !fetched.some((m) => m.id === model().trim())) {
-      setModel("");
-    }
   }
 
   async function submit(e: SubmitEvent) {
@@ -118,25 +115,18 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
           hint={note().hint}
           error={note().error}
           required
-          onFetch={() => void fetchModels()}
+          onFetch={fetchModels}
           fetching={probe.current()?.status === "loading"}
           fetchDisabled={fetchBlock() !== ""}
           fetchTitle={fetchBlock() || "Queries the provider's /models endpoint using the Base URL and API key above."}
         />
-        <Field id="ap-effort" label="Thinking effort" hidden={!vaultUsable()}>
-          <Select id="ap-effort" value={thinkingEffort()} onChange={(e) => setThinkingEffort(e.currentTarget.value)}>
-            <option value="" selected={thinkingEffort() === ""}>
-              Select effort…
-            </option>
-            <For each={thinkingEffortOptions(props.preset.api)}>
-              {(opt) => (
-                <option value={opt.value} selected={opt.value === thinkingEffort()}>
-                  {opt.label}
-                </option>
-              )}
-            </For>
-          </Select>
-        </Field>
+        <ThinkingEffortSelect
+          id="ap-effort"
+          api={props.preset.api}
+          value={thinkingEffort()}
+          onChange={setThinkingEffort}
+          hidden={!vaultUsable()}
+        />
       </div>
       <Field
         id="ap-id"

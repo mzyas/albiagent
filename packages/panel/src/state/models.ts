@@ -89,22 +89,20 @@ export function createModelProbe(stamp: () => string) {
     return s && s.stamp === stamp() ? s : undefined;
   };
 
-  async function run(body: ProbeModelsBody): Promise<LiveModel[] | undefined> {
+  async function run(body: ProbeModelsBody): Promise<void> {
     const targetStamp = stamp();
     const prev = state();
     const kept = prev?.stamp === targetStamp ? prev.models : [];
+    // Compared with the newest request, not with the form: `current` hides an answer while the form says something
+    // else, and dropping it would leave this state "loading" for when the edit is undone.
+    const settle = (next: LiveModelsState) => {
+      if (state()?.stamp === targetStamp) setState({ ...next, stamp: targetStamp });
+    };
     setState({ status: "loading", models: kept, error: "", stamp: targetStamp });
     try {
-      const models = await probeProviderModels(body);
-      if (stamp() === targetStamp) {
-        setState({ status: "ready", models, error: "", stamp: targetStamp });
-      }
-      return models;
+      settle({ status: "ready", models: await probeProviderModels(body), error: "" });
     } catch (err) {
-      if (stamp() === targetStamp) {
-        setState({ status: "failed", models: kept, error: errorMessage(err), stamp: targetStamp });
-      }
-      return undefined;
+      settle({ status: "failed", models: kept, error: errorMessage(err) });
     }
   }
 

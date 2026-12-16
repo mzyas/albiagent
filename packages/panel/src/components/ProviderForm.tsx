@@ -1,4 +1,4 @@
-import { createEffect, For, Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
 import { api } from "../api.ts";
 import { errorMessage } from "../lib/format.ts";
 import {
@@ -7,15 +7,15 @@ import {
   probeModelNote,
   providerBadge,
   selectableModels,
-  thinkingEffortOptions,
   validateProviderKeySave,
 } from "../lib/vault.ts";
 import type { ProviderPatchBody, ProviderSecretView, SecretsStatus, ThinkingEffort } from "../protocol.ts";
 import { clearDraft, getDraft, setDraft } from "../state/drafts.ts";
 import { createModelProbe, liveModelsAsked, loadLiveModels, seedLiveModels } from "../state/models.ts";
 import { createSecretSignal, keysMsg, setSecrets } from "../state/secrets.ts";
-import { Badge, Button, Field, Select } from "../ui/index.ts";
+import { Badge, Button, Field } from "../ui/index.ts";
 import { ModelSelect } from "./ModelSelect.tsx";
+import { ThinkingEffortSelect } from "./ThinkingEffortSelect.tsx";
 
 type Editable = "baseURL" | "model" | "thinkingEffort";
 
@@ -48,18 +48,20 @@ export function ProviderForm(props: {
 
   const savedStamp = () => liveModelsStamp(props.view);
   const hasUnsavedConn = () => key().trim() !== "" || getDraft(props.id)?.baseURL !== undefined;
+  /** The server can ask with what it has saved; anything else goes through the probe. */
+  const usesSavedConn = () => !hasUnsavedConn() && props.view.configured;
   const effectiveBaseURL = () => shown("baseURL").trim() || props.view.defaultBaseURL;
   const probe = createModelProbe(() => `${props.id}|${key().trim()}|${effectiveBaseURL()}`);
 
   // When already configured (and no unsaved key/URL overrides are being typed), fetch the live model list
   // automatically so the Default model dropdown shows what the provider actually serves.
   createEffect(() => {
-    if (props.usable && props.view.configured && !hasUnsavedConn()) {
+    if (props.usable && usesSavedConn()) {
       loadLiveModels(props.id, savedStamp());
     }
   });
 
-  const live = () => (hasUnsavedConn() ? probe.current() : liveModelsAsked(props.id, savedStamp()));
+  const live = () => (usesSavedConn() ? liveModelsAsked(props.id, savedStamp()) : probe.current());
   const fallbackModels = () => {
     const ids: string[] = [];
     if (props.view.model) ids.push(props.view.model);
@@ -87,7 +89,7 @@ export function ProviderForm(props: {
 
   function fetchModels() {
     if (fetchBlock() !== "") return;
-    if (!hasUnsavedConn() && props.view.configured) {
+    if (usesSavedConn()) {
       loadLiveModels(props.id, savedStamp(), true);
       return;
     }
@@ -230,24 +232,13 @@ export function ProviderForm(props: {
               fetchDisabled={fetchBlock() !== ""}
               fetchTitle={fetchBlock() || "Queries the provider's /models endpoint using the current key and Base URL."}
             />
-            <Field id={`prov-${props.id}-effort`} label="Thinking effort">
-              <Select
-                id={`prov-${props.id}-effort`}
-                value={shown("thinkingEffort")}
-                onChange={(e) => edit("thinkingEffort", e.currentTarget.value)}
-              >
-                <option value="" selected={shown("thinkingEffort") === ""}>
-                  Select effort…
-                </option>
-                <For each={thinkingEffortOptions(props.view.api)}>
-                  {(opt) => (
-                    <option value={opt.value} selected={opt.value === shown("thinkingEffort")}>
-                      {opt.label}
-                    </option>
-                  )}
-                </For>
-              </Select>
-            </Field>
+            <ThinkingEffortSelect
+              id={`prov-${props.id}-effort`}
+              api={props.view.api}
+              value={shown("thinkingEffort")}
+              saved={saved("thinkingEffort")}
+              onChange={(v) => edit("thinkingEffort", v)}
+            />
           </div>
           <div class="actions">
             <Button type="submit" variant="primary">
