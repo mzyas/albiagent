@@ -394,6 +394,7 @@ func (b *liveBuffer) draft() *LiveDraft {
 type Snapshot struct {
 	Log           []LoggedEvent               `json:"log"`
 	Requests      []LoggedEvent               `json:"requests,omitempty"` // the latest request_* events
+	Step          *int                        `json:"step,omitempty"`     // the step the running turn is at
 	Live          *LiveDraft                  `json:"live"`
 	LiveTools     []types.LiveToolState       `json:"liveTools,omitempty"`
 	Queues        *QueuesSnapshot             `json:"queues,omitempty"`

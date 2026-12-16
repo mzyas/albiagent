@@ -32,6 +32,22 @@ func TestApplyEventStreamsOntoSnapshotDraft(t *testing.T) {
 	}
 }
 
+// request_end comes before the step's assistant_end: were it to settle the answer, assistant_end would add it again.
+func TestApplyEventLeavesTheStreamingAnswerAloneOnRequestEvents(t *testing.T) {
+	s := &TuiChatState{}
+	for _, ev := range []core.KernelEvent{
+		{Type: core.EventRequestStart, ID: "r1"},
+		{Type: core.EventTextDelta, Text: "Hello"},
+		{Type: core.EventRequestFirstToken, ID: "r1"},
+		{Type: core.EventRequestEnd, ID: "r1"},
+	} {
+		ApplyEvent(s, ev)
+	}
+	if item := lastChatItem(s); len(s.Items) != 1 || item.Text != "Hello" || !item.Live {
+		t.Fatalf("items = %+v, want the one answer, still streaming", s.Items)
+	}
+}
+
 // `item.Text += delta` copies everything streamed so far on every delta: 20k deltas of 16 bytes
 // would allocate ~3.2 GB.
 func TestApplyEventTextAccumulationIsLinear(t *testing.T) {

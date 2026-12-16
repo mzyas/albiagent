@@ -33,24 +33,20 @@ function phaseLabel(call: ToolCall, phase: Phase): string {
 /** How long the "just finished" mark stays on a row: as long as its animation. */
 const SETTLED_MS = 900;
 
-function ToolRow(props: { call: ToolCall; enter?: boolean }) {
-  const phase = () => phaseOf(props.call);
+function ToolRow(props: { call: ToolCall }) {
+  const phase = createMemo(() => phaseOf(props.call));
   // A row that finishes while it is on screen gets a moment of feedback. Rows that mount already finished
   // (history, or scrolled back into view) do not: nothing came before their first phase. Not `on` with `defer`,
   // which does not remember the phase it skipped: a call that runs and finishes would look like a first one.
   const [settled, setSettled] = createSignal<"done" | "failed" | undefined>();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  createEffect<Phase | undefined>((before) => {
+  createEffect<Phase>((before) => {
     const now = phase();
     if ((before === "running" || before === "waiting") && (now === "done" || now === "failed")) {
       setSettled(now);
-      if (timer !== undefined) clearTimeout(timer);
-      timer = setTimeout(() => setSettled(undefined), SETTLED_MS);
+      const timer = setTimeout(() => setSettled(undefined), SETTLED_MS);
+      onCleanup(() => clearTimeout(timer));
     }
     return now;
-  }, undefined);
-  onCleanup(() => {
-    if (timer !== undefined) clearTimeout(timer);
   });
   return (
     <Disclosure
@@ -58,7 +54,6 @@ function ToolRow(props: { call: ToolCall; enter?: boolean }) {
       class="tool"
       data-phase={phase()}
       data-settled={settled()}
-      data-enter={props.enter ? "true" : undefined}
       unmountOnClose
       bodyClass="tool-body"
       summary={
@@ -94,18 +89,14 @@ function ToolRow(props: { call: ToolCall; enter?: boolean }) {
 }
 
 /** A block of tool calls: one call is a row; several read-only calls fold into one summary. */
-export function ToolRun(props: { calls: ToolCall[]; enter?: boolean }) {
+export function ToolRun(props: { calls: ToolCall[] }) {
   const failed = createMemo(() => props.calls.filter((c) => c.result?.isError).length);
   const active = createMemo(() => props.calls.filter((c) => !c.result).length);
   return (
-    <Show
-      when={props.calls.length > 1}
-      fallback={<ToolRow call={props.calls[0] as ToolCall} enter={props.enter === true} />}
-    >
+    <Show when={props.calls.length > 1} fallback={<ToolRow call={props.calls[0] as ToolCall} />}>
       <Disclosure
         variant="card"
         class="tool-group"
-        data-enter={props.enter ? "true" : undefined}
         unmountOnClose
         bodyClass="tool-group-body"
         summary={

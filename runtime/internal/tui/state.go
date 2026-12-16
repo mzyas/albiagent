@@ -297,11 +297,12 @@ func ApplySnapshot(s *TuiChatState, snap core.Snapshot) {
 
 // ApplyEvent updates TuiChatState for one emitted KernelEvent.
 func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
-	switch ev.Type {
-	case core.EventRequestStart, core.EventRequestFirstToken, core.EventRequestEnd:
+	if core.IsRequestEvent(ev.Type) {
 		// Bookkeeping about model requests. request_end comes before the step's assistant_end, so it must not
 		// settle the answer that is streaming: assistant_end would then print it a second time.
 		return
+	}
+	switch ev.Type {
 	case core.EventTextDelta:
 		item := liveAssistant(s)
 		appendStreamed(&item.textBuf, &item.Text, ev.Text)

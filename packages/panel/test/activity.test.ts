@@ -10,7 +10,7 @@ import {
   MAX_REQUESTS,
   meanFirstTokenMs,
 } from "../src/state/activity.ts";
-import type { LoggedEvent } from "../src/wire.ts";
+import type { LoggedEvent, Snapshot } from "../src/wire.ts";
 
 let seq = 0;
 
@@ -59,10 +59,7 @@ function feed(events: ServerEvent[], state: ActivityState = createActivityState(
   return state;
 }
 
-function snapshot(
-  requests: LoggedEvent[],
-  over: { status?: "idle" | "running"; log?: LoggedEvent[] } = {},
-): Extract<ServerEvent, { type: "snapshot" }> {
+function snapshot(requests: LoggedEvent[], over: Partial<Snapshot> = {}): Extract<ServerEvent, { type: "snapshot" }> {
   return {
     type: "snapshot",
     log: [],
@@ -159,14 +156,10 @@ test("the step is that of the running turn, not of the one before it", () => {
 });
 
 test("a snapshot tells the step of the turn that runs", () => {
-  const earlier = [status("running"), start("r1", 4), end("r1"), status("idle")];
-  const requests = earlier.filter((e) => e.type !== "status");
-  const log = [...earlier.filter((e) => e.type === "status"), status("running")];
-  assert.equal(feed([snapshot(requests, { log })]).step, undefined);
-  assert.equal(feed([snapshot([...requests, start("r2", 0)], { log })]).step, 0);
-  assert.equal(feed([snapshot(requests, { log, status: "idle" })]).step, undefined);
-  // After a compaction the log no longer says when the turn began.
-  assert.equal(feed([snapshot(requests)]).step, 4);
+  const requests = [start("r1", 4), end("r1")];
+  assert.equal(feed([snapshot(requests, { step: 4 })]).step, 4);
+  // The latest request may be one of an earlier turn.
+  assert.equal(feed([snapshot(requests)], feed([start("r1", 4)])).step, undefined);
 });
 
 test("averages over the totals", () => {

@@ -120,21 +120,9 @@ test("derivePhase carries the step and start of the request in flight, and nothi
   } as ServerEvent);
   const tools: Item[] = [{ kind: "tools", merge: false, calls: [call("a")] }];
   assert.deepEqual(derivePhase(source(tools), activity), { phase: "tools", step: 2 });
+  // A new turn has no step yet, whichever step the last one ended at.
+  assert.deepEqual(derivePhase(source([]), { ...activity, step: undefined }), { phase: "waiting" });
   assert.deepEqual(derivePhase({ ...source([]), status: "idle" }, activity), { phase: "idle" });
-});
-
-test("derivePhase: a new turn does not start at the step the last one ended at", () => {
-  const activity = createActivityState();
-  const request = { id: "r1", purpose: "step", step: 4, provider: "p", model: "m", at: 1 };
-  const feed = (ev: object) => applyActivity(activity, ev as ServerEvent);
-  feed({ type: "request_start", ...request });
-  feed({ type: "request_end", ...request, outcome: "ok", durationMs: 1 });
-  feed({ type: "status", state: "idle" });
-  assert.deepEqual(derivePhase({ ...source([]), connected: false, status: "idle" }, activity), {
-    phase: "disconnected",
-  });
-  feed({ type: "status", state: "running" });
-  assert.deepEqual(derivePhase(source([]), activity), { phase: "waiting" });
 });
 
 test("samePhase tells a view that would render differently from one that would not", () => {

@@ -77,9 +77,6 @@ func TestRequestEventsBracketEachStepBeforeItsAnswer(t *testing.T) {
 			t.Fatalf("step %d: end %+v", step, end)
 		}
 	}
-	if got[1].FirstTokenMs == nil || got[4].FirstTokenMs == nil {
-		t.Fatal("a step the model answered reports no first token")
-	}
 }
 
 // A step that only calls tools has no text to stream, so the start of the call has to count as the first token:
@@ -111,6 +108,28 @@ func TestFirstTokenIsReportedOnceWithTheStartOfTheAnswer(t *testing.T) {
 	}
 	if got[1].ID != got[0].ID || got[1].FirstTokenMs == nil || *got[1].FirstTokenMs != *got[2].FirstTokenMs {
 		t.Fatalf("the first token %+v does not match its request %+v", got[1], got[2])
+	}
+}
+
+func TestSnapshotTellsTheStepOfTheRunningTurn(t *testing.T) {
+	var sess *Session
+	var during []*int
+	look := func(context.Context) error {
+		during = append(during, sess.Snapshot().Step)
+		return nil
+	}
+	sess, _ = compactionSession(t, []provider.ScriptStep{
+		{DelayFn: look, ToolCalls: []provider.ScriptedToolCall{{Name: "lookup", Input: map[string]any{"q": "x"}}}},
+		{DelayFn: look, Text: "done"},
+	})
+	if err := sess.Send(context.Background(), "look it up"); err != nil {
+		t.Fatal(err)
+	}
+	if len(during) != 2 || during[0] == nil || *during[0] != 0 || during[1] == nil || *during[1] != 1 {
+		t.Fatalf("the steps while the model ran were %v, want 0 and 1", during)
+	}
+	if step := sess.Snapshot().Step; step != nil {
+		t.Fatalf("an idle session is at step %d", *step)
 	}
 }
 

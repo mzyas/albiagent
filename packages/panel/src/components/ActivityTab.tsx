@@ -7,9 +7,6 @@ import { derivePhase, phaseLabel, samePhase } from "../state/phase.ts";
 import { activity, chat } from "../state/store.ts";
 import { ContextStack } from "./ContextStack.tsx";
 
-/** Rows in the request list; older ones are still in the totals, which the kernel keeps. */
-const SHOWN = 60;
-
 interface Timing {
   totalMs: number;
   /** Until the model began to answer, or the whole request when it has not (yet). */
@@ -115,12 +112,8 @@ export function ActivityTab() {
   );
   const open = () => inFlight(activity);
   const now = createNow(() => open() !== undefined);
-  const rows = createMemo(() => activity.requests.slice(-SHOWN).reverse());
-  const scaleMs = () => {
-    let max = 1000;
-    for (const r of rows()) max = Math.max(max, timingOf(r, now()).totalMs);
-    return max;
-  };
+  const rows = createMemo(() => activity.requests.slice().reverse());
+  const scaleMs = createMemo(() => Math.max(1000, ...rows().map((r) => timingOf(r, now()).totalMs)));
   // Rows that are there when the tab opens are history: only the ones that arrive after it slide in.
   const [settled, setSettled] = createSignal(false);
   onMount(() => requestAnimationFrame(() => setSettled(true)));

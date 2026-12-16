@@ -188,6 +188,8 @@ export interface Snapshot {
   log: LoggedEvent[];
   /** The latest `request_*` events, oldest first; `log` has none. Missing before the first request. */
   requests?: LoggedEvent[];
+  /** The step the running turn is at, from 0. Missing between turns and before a turn's first request. */
+  step?: number;
   live: { text: string; reasoning: string } | null;
   liveTools?: LiveToolState[];
   queues?: { steer: QueuedInput[]; insert?: QueuedInput[]; followUp: QueuedInput[] };

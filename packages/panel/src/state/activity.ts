@@ -37,8 +37,8 @@ export interface ActivityState {
   step: number | undefined;
 }
 
-/** Enough for a long turn; older ones fall off the front. */
-export const MAX_REQUESTS = 100;
+/** How many the Activity tab lists. Older ones fall off the front, but not out of the totals. */
+export const MAX_REQUESTS = 60;
 
 export function createActivityState(): ActivityState {
   return { requests: [], totals: undefined, step: undefined };
@@ -67,7 +67,7 @@ function recordOf(ev: RequestStart): RequestRecord {
   };
 }
 
-/** Takes over the requests of a snapshot. Records this page already has stay the same objects, and so their rows. */
+/** Takes over what a snapshot says. Records this page already has stay the same objects, and so their rows. */
 function adopt(s: ActivityState, snap: Snapshot): void {
   const events = snap.requests ?? [];
   const known = new Map(s.requests.map((r) => [r.id, r]));
@@ -77,14 +77,7 @@ function adopt(s: ActivityState, snap: Snapshot): void {
     .map((e) => known.get(e.id) ?? recordOf(e));
   s.totals = undefined;
   for (const e of events) if (e.type !== "request_start") applyActivity(s, e);
-}
-
-/** The step a snapshot's turn is at: that of the latest request since the turn began. */
-function stepOf(snap: Snapshot): number | undefined {
-  if (snap.status !== "running") return undefined;
-  const began = snap.log.findLast((e) => e.type === "status" && e.state === "running")?.seq ?? 0;
-  const latest = snap.requests?.findLast((e) => e.type === "request_start" && e.step !== undefined);
-  return latest?.type === "request_start" && latest.seq > began ? latest.step : undefined;
+  s.step = snap.step;
 }
 
 /** Applies one event. */
@@ -92,17 +85,15 @@ export function applyActivity(s: ActivityState, ev: ServerEvent): void {
   switch (ev.type) {
     case "snapshot":
       adopt(s, ev);
-      s.step = stepOf(ev);
       return;
     case "history_reset":
-      adopt(s, ev.snapshot); // the turn, if one is running, goes on at the step it was at
+      adopt(s, ev.snapshot);
       return;
     case "status":
       s.step = undefined; // a turn begins or ends
       return;
     case "request_start":
       if (ev.step !== undefined) s.step = ev.step;
-      if (find(s, ev.id)) return;
       s.requests.push(recordOf(ev));
       if (s.requests.length > MAX_REQUESTS) s.requests.splice(0, s.requests.length - MAX_REQUESTS);
       return;

@@ -75,6 +75,7 @@ type Session struct {
 	log               []LoggedEvent
 	requestLog        []LoggedEvent // request_* events; unlike log, it outlives a rewrite of the history
 	requestTotals     RequestTotals
+	turnStep          *int // the step the running turn is at; nil between turns and before its first request
 	seq               int64
 	running           bool
 	turnCancel        context.CancelFunc
@@ -706,8 +707,6 @@ func (s *Session) SnapshotAndSubscribe(listener func(LoggedEvent)) (Snapshot, fu
 func (s *Session) snapshotLocked() Snapshot {
 	logCopy := make([]LoggedEvent, len(s.log))
 	copy(logCopy, s.log)
-	requests := make([]LoggedEvent, len(s.requestLog))
-	copy(requests, s.requestLog)
 
 	var liveCopy *LiveDraft
 	if s.live != nil {
@@ -736,7 +735,8 @@ func (s *Session) snapshotLocked() Snapshot {
 
 	return Snapshot{
 		Log:           logCopy,
-		Requests:      requests,
+		Requests:      slices.Clone(s.requestLog),
+		Step:          s.turnStep,
 		Live:          liveCopy,
 		LiveTools:     liveTools,
 		Queues:        &q,
@@ -1739,6 +1739,7 @@ func (s *Session) endTurnLocked() *turnEnd {
 	}
 	s.running = false
 	s.turnCancel = nil
+	s.turnStep = nil
 	end.idle = s.idleCh
 	canRetry := s.canRetryLocked()
 	s.publishLocked(KernelEvent{Type: EventStatus, State: "idle", CanRetry: &canRetry}, end.idle)
@@ -1845,19 +1846,20 @@ func (s *Session) runSteps(ctx context.Context) (bool, error) {
 			Messages: messages,
 			Tools:    tools,
 		}, RequestPurposeStep, step, func(ev types.StreamEvent) {
-			s.emitApplying(func() {
-				if s.live == nil {
-					return
-				}
-				if ev.Type == types.StreamTextDelta {
-					s.live.text.WriteString(ev.Text)
-				} else {
-					s.live.reasoning.WriteString(ev.Text)
-				}
-			}, KernelEvent{
-				Type: KernelEventType(ev.Type),
-				Text: ev.Text,
-			})
+			switch ev.Type {
+			case types.StreamTextDelta:
+				s.emitApplying(func() {
+					if s.live != nil {
+						s.live.text.WriteString(ev.Text)
+					}
+				}, KernelEvent{Type: EventTextDelta, Text: ev.Text})
+			case types.StreamReasoningDelta:
+				s.emitApplying(func() {
+					if s.live != nil {
+						s.live.reasoning.WriteString(ev.Text)
+					}
+				}, KernelEvent{Type: EventReasoningDelta, Text: ev.Text})
+			}
 		})
 
 		s.mu.Lock()
@@ -3287,7 +3289,7 @@ func (s *Session) appendEventLocked(e KernelEvent) LoggedEvent {
 	logged := LoggedEvent{KernelEvent: e, Seq: s.seq}
 	switch {
 	case IsRequestEvent(e.Type):
-		s.requestLog = appendBounded(s.requestLog, logged, maxRequestLog)
+		s.noteRequestLocked(&logged)
 	case !IsTransient(e.Type):
 		s.log = appendBounded(s.log, logged, maxEventLog)
 	}

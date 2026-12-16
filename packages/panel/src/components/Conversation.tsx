@@ -15,14 +15,11 @@ import { Welcome } from "./Welcome.tsx";
 
 type Of<K extends Item["kind"]> = Extract<Item, { kind: K }>;
 
-/** How long a new row is marked as entering: a little longer than the animation (`--al-motion-slow`). */
-const ENTER_MS = 400;
-
-function UserMessage(props: { item: Of<"user">; editable: boolean; enter: boolean }) {
+function UserMessage(props: { item: Of<"user">; editable: boolean }) {
   const canFork = () => Boolean(props.item.nodeId && sessions()?.canCreate !== false && activeId());
   const canRollback = () => Boolean(props.item.nodeId);
   return (
-    <div class="msg-row user" data-enter={props.enter ? "true" : undefined}>
+    <div class="msg-row user">
       <div class="msg user" data-insert={props.item.insertKind === "insert" ? "true" : undefined}>
         <Show when={props.item.insertKind === "insert"}>
           <div class="insert-tag-row">
@@ -80,7 +77,7 @@ function UserMessage(props: { item: Of<"user">; editable: boolean; enter: boolea
   );
 }
 
-function AssistantMessage(props: { item: Of<"assistant">; enter: boolean }) {
+function AssistantMessage(props: { item: Of<"assistant"> }) {
   const [reasoningOpen, setReasoningOpen] = createSignal(props.item.live);
   const [copied, setCopied] = createSignal(false);
   let copyTimer: number | undefined;
@@ -112,7 +109,7 @@ function AssistantMessage(props: { item: Of<"assistant">; enter: boolean }) {
   }
 
   return (
-    <div class="msg-row assistant" data-enter={props.enter ? "true" : undefined}>
+    <div class="msg-row assistant">
       <div class="msg assistant">
         <Show when={props.item.reasoning}>
           <Disclosure
@@ -187,45 +184,38 @@ function AssistantMessage(props: { item: Of<"assistant">; enter: boolean }) {
 }
 
 function ItemView(props: { item: Item; editable: boolean }) {
-  // Whether the row slides in is decided once, when it is created. The mark comes off afterwards: a row that
-  // changes its animation (a tool that finishes) or its element (calls that fold into a group) would play the
-  // entrance again.
-  const [enter, setEnter] = createSignal(takeEntrance(unwrap(props.item)));
-  if (enter()) {
-    const timer = setTimeout(() => setEnter(false), ENTER_MS);
-    onCleanup(() => clearTimeout(timer));
-  }
-  const enterAttr = () => (enter() ? "true" : undefined);
+  // Whether the item slides in is decided once, when its row is created. The mark sits on an element of its own:
+  // what is inside may change its animation (a tool that finishes) or be replaced (calls that fold into a group),
+  // and either would play an entrance that is set there again.
+  const enter = takeEntrance(unwrap(props.item));
   return (
-    <Switch>
-      <Match when={props.item.kind === "user" && props.item}>
-        {(i) => <UserMessage item={i() as Of<"user">} editable={props.editable} enter={enter()} />}
-      </Match>
-      <Match when={props.item.kind === "assistant" && props.item}>
-        {(i) => <AssistantMessage item={i() as Of<"assistant">} enter={enter()} />}
-      </Match>
-      <Match when={props.item.kind === "tools" && props.item}>
-        {(i) => <ToolRun calls={(i() as Of<"tools">).calls} enter={enter()} />}
-      </Match>
-      <Match when={props.item.kind === "notice" && props.item}>
-        {(i) => (
-          <div
-            class="notice"
-            data-enter={enterAttr()}
-            data-lines={(i() as Of<"notice">).text.includes("\n") ? "many" : "one"}
-          >
-            {(i() as Of<"notice">).text}
-          </div>
-        )}
-      </Match>
-      <Match when={props.item.kind === "error" && props.item}>
-        {(i) => (
-          <div class="msg error" role="alert" data-enter={enterAttr()}>
-            {(i() as Of<"error">).text}
-          </div>
-        )}
-      </Match>
-    </Switch>
+    <div class="item" data-enter={enter ? "true" : undefined}>
+      <Switch>
+        <Match when={props.item.kind === "user" && props.item}>
+          {(i) => <UserMessage item={i() as Of<"user">} editable={props.editable} />}
+        </Match>
+        <Match when={props.item.kind === "assistant" && props.item}>
+          {(i) => <AssistantMessage item={i() as Of<"assistant">} />}
+        </Match>
+        <Match when={props.item.kind === "tools" && props.item}>
+          {(i) => <ToolRun calls={(i() as Of<"tools">).calls} />}
+        </Match>
+        <Match when={props.item.kind === "notice" && props.item}>
+          {(i) => (
+            <div class="notice" data-lines={(i() as Of<"notice">).text.includes("\n") ? "many" : "one"}>
+              {(i() as Of<"notice">).text}
+            </div>
+          )}
+        </Match>
+        <Match when={props.item.kind === "error" && props.item}>
+          {(i) => (
+            <div class="msg error" role="alert">
+              {(i() as Of<"error">).text}
+            </div>
+          )}
+        </Match>
+      </Switch>
+    </div>
   );
 }
 
