@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { formatTokens, truncate } from "../src/lib/format.ts";
 import { decodeEntities, safeHref } from "../src/lib/markdown.ts";
@@ -18,14 +19,17 @@ import {
   liveModelsStamp,
   modelListNote,
   modelSuggestions,
+  noneEffect,
+  noneEffortNote,
   probeModelNote,
   providerBadge,
   selectableModels,
+  thinkingEffortNote,
   thinkingEffortOptions,
-  unsentEffortNote,
   validateProviderKeySave,
 } from "../src/lib/vault.ts";
 import type { ProviderPreset, ProviderSecretView, SecretsStatus } from "../src/protocol.ts";
+import type { WireApi } from "../src/wire.ts";
 
 test("decodeEntities handles the entities the lexer leaves in text", () => {
   assert.equal(decodeEntities("a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39; &#x41;"), `a & b <c> "d" 'e' A`);
@@ -499,7 +503,7 @@ test("fetchModelsBlock and probeModelNote reflect form readiness and fetch state
   );
 });
 
-test("unsentEffortNote: says when an Anthropic-compatible provider leaves the effort out", () => {
+test("thinkingEffortNote: says when an Anthropic-compatible provider leaves the effort out", () => {
   const view = {
     api: "anthropic-messages" as const,
     compat: { thinkingMode: "none" as const },
@@ -509,23 +513,65 @@ test("unsentEffortNote: says when an Anthropic-compatible provider leaves the ef
       { id: "qwen-plain" },
     ],
   };
-  assert.match(unsentEffortNote(view, "qwen3.8-flash", "high"), /not sent to qwen3\.8-flash/);
-  assert.match(unsentEffortNote(view, "qwen-plain", "low"), /"adaptive" in providers\.json/);
+  assert.match(thinkingEffortNote(view, "qwen3.8-flash", "high"), /not sent to qwen3\.8-flash/);
+  assert.match(thinkingEffortNote(view, "qwen-plain", "low"), /"adaptive" in providers\.json/);
   // Turning thinking off has no form that works for every vendor, so "adaptive" would not help there.
   for (const id of ["qwen-plain", "qwen-adaptive"]) {
-    assert.match(unsentEffortNote(view, id, "none"), /"none" is not sent to .*may still think\.$/);
+    assert.match(thinkingEffortNote(view, id, "none"), /"none" is not sent to .*may still think\.$/);
   }
-  assert.equal(unsentEffortNote(view, "claude-haiku-5-5", "none"), "");
+  assert.equal(thinkingEffortNote(view, "claude-haiku-5-5", "none"), "");
   // Claude models get the effort either way, and a model's own setting goes first.
-  assert.equal(unsentEffortNote(view, "anthropic/claude-haiku-5-5", "high"), "");
-  assert.equal(unsentEffortNote(view, "qwen-adaptive", "high"), "");
-  assert.match(unsentEffortNote(view, "claude-off", "high"), /not sent/);
+  assert.equal(thinkingEffortNote(view, "anthropic/claude-haiku-5-5", "high"), "");
+  assert.equal(thinkingEffortNote(view, "qwen-adaptive", "high"), "");
+  assert.match(thinkingEffortNote(view, "claude-off", "high"), /not sent/);
+  // Claude takes a form of "none", so there "adaptive" does help.
+  const claudeOff = { ...view, models: [{ id: "claude-haiku-5-5", compat: { thinkingMode: "none" as const } }] };
+  assert.match(thinkingEffortNote(claudeOff, "claude-haiku-5-5", "none"), /"adaptive" in providers\.json/);
+  // The kernel knows Claude models by version, and treats the rest like any other model.
+  assert.match(thinkingEffortNote(view, "claude-3-7-sonnet-latest", "high"), /not sent/);
   // The kernel sends null for a provider without a model list.
-  assert.match(unsentEffortNote({ ...view, models: null as unknown as [] }, "qwen3.8-flash", "high"), /not sent/);
+  assert.match(thinkingEffortNote({ ...view, models: null as unknown as [] }, "qwen3.8-flash", "high"), /not sent/);
   // Nothing was picked, so nothing is lost.
-  assert.equal(unsentEffortNote(view, "qwen3.8-flash", "default"), "");
-  assert.equal(unsentEffortNote(view, "qwen3.8-flash", ""), "");
-  assert.equal(unsentEffortNote(view, "", "high"), "");
-  assert.equal(unsentEffortNote({ ...view, compat: { thinkingMode: "adaptive" } }, "qwen3.8-flash", "high"), "");
-  assert.equal(unsentEffortNote({ ...view, api: "openai-completions", compat: {} }, "qwen3.8-flash", "high"), "");
+  assert.equal(thinkingEffortNote(view, "qwen3.8-flash", "default"), "");
+  assert.equal(thinkingEffortNote(view, "qwen3.8-flash", ""), "");
+  assert.equal(thinkingEffortNote(view, "", "high"), "");
+  assert.equal(thinkingEffortNote({ ...view, compat: { thinkingMode: "adaptive" } }, "qwen3.8-flash", "high"), "");
+  assert.equal(thinkingEffortNote({ ...view, api: "openai-completions", compat: {} }, "qwen3.8-flash", "high"), "");
+});
+
+// The kernel's tests check the same table, so the two sides cannot drift apart on these models.
+test("noneEffect agrees with the kernel", () => {
+  const file = new URL("../../../runtime/testdata/effort-none.json", import.meta.url);
+  const table: Record<string, Record<string, string[]>> = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(Object.keys(table).sort(), ["anthropic-messages", "google-generative-ai", "openai-completions"]);
+  for (const [api, effects] of Object.entries(table)) {
+    for (const [effect, models] of Object.entries(effects)) {
+      for (const id of models) {
+        assert.equal(noneEffect(api as WireApi, id), effect, `${api} ${id}`);
+        // Both OpenAI APIs follow one rule in the kernel.
+        if (api === "openai-completions") assert.equal(noneEffect("openai-responses", id), effect, id);
+      }
+    }
+  }
+});
+
+test("noneEffortNote: says when none does not turn thinking off", () => {
+  assert.match(noneEffortNote("openai-completions", "grok-4.7", "none"), /not sent to grok-4\.7, .*may still think\.$/);
+  const lowest = [
+    ["openai-responses", "gpt-6.3-astra"],
+    ["anthropic-messages", "claude-opus-5-5"],
+    ["google-generative-ai", "gemini-3.8-flash"],
+  ] as const;
+  for (const [api, id] of lowest) {
+    assert.match(noneEffortNote(api, id, "none"), /is sent to .* as its lowest level, .*may still think\.$/, id);
+    assert.equal(noneEffortNote(api, id, "low"), "", id);
+  }
+  assert.equal(noneEffortNote("openai-completions", "gpt-5.2", "none"), "");
+  assert.equal(noneEffortNote("openai-completions", "", "none"), "");
+  // A saved provider shows the same note.
+  const view = { api: "google-generative-ai" as const, compat: {}, models: [] };
+  assert.equal(
+    thinkingEffortNote(view, "gemini-3.8-flash", "none"),
+    noneEffortNote("google-generative-ai", "gemini-3.8-flash", "none"),
+  );
 });

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -208,6 +209,37 @@ func TestClaude45BudgetFollowsTheSavedEffort(t *testing.T) {
 		output, _ := body["output_config"].(map[string]any)
 		if output["effort"] != c.wantEffort {
 			t.Errorf("%s %s: output_config = %v, want effort %v", c.model, c.effort, body["output_config"], c.wantEffort)
+		}
+	}
+}
+
+// Gateways such as OpenRouter write claude-opus-5.5 where Anthropic writes claude-opus-5-5.
+func TestDottedClaudeNamesGetTheSameRequest(t *testing.T) {
+	names := map[string]string{
+		"anthropic/claude-opus-5.5":       "claude-opus-5-5",
+		"anthropic/claude-opus-5.5:batch": "claude-opus-5-5",
+		"anthropic/claude-opus-5.5-fast":  "claude-opus-5-5",
+		"anthropic/claude-sonnet-5.5":     "claude-sonnet-5-5",
+		"anthropic/claude-haiku-5.5":      "claude-haiku-5-5",
+		"anthropic/claude-fable-5.2":      "claude-fable-5-2",
+		"anthropic/claude-opus-4.8":       "claude-opus-4-8",
+		"anthropic/claude-opus-4.6":       "claude-opus-4-6",
+		"anthropic/claude-opus-4.5":       "claude-opus-4-5",
+		"anthropic/claude-sonnet-4.5":     "claude-sonnet-4-5",
+		"anthropic/claude-haiku-4.5":      "claude-haiku-4-5",
+	}
+	for dotted, dashed := range names {
+		for _, effort := range append([]string{"default"}, thinkingEffortOrder...) {
+			send := func(model string) map[string]any {
+				opts := AnthropicOptions{Compat: AnthropicCompat{ThinkingMode: "none"}, ThinkingEffort: effort}
+				return captureAnthropicTurn(t, opts, types.TurnRequest{Model: model, Messages: []types.Message{userText("hi")}})
+			}
+			got, want := send(dotted), send(dashed)
+			for _, field := range []string{"thinking", "output_config"} {
+				if !reflect.DeepEqual(got[field], want[field]) {
+					t.Errorf("%s %s: %s = %v, want %v as for %s", dotted, effort, field, got[field], want[field], dashed)
+				}
+			}
 		}
 	}
 }

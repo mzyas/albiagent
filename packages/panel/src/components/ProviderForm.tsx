@@ -7,7 +7,7 @@ import {
   probeModelNote,
   providerBadge,
   selectableModels,
-  unsentEffortNote,
+  thinkingEffortNote,
   validateProviderKeySave,
 } from "../lib/vault.ts";
 import type { ProviderPatchBody, ProviderSecretView, SecretsStatus, ThinkingEffort } from "../protocol.ts";
@@ -88,7 +88,7 @@ export function ProviderForm(props: {
     });
   const fetching = () => live()?.status === "loading";
   const effortNote = () =>
-    unsentEffortNote(props.view, shown("model").trim() || props.view.defaultModel, shown("thinkingEffort"));
+    thinkingEffortNote(props.view, shown("model").trim() || props.view.defaultModel, shown("thinkingEffort"));
 
   function fetchModels() {
     if (fetchBlock() !== "") return;

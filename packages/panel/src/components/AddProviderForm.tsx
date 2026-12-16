@@ -8,6 +8,7 @@ import {
   PROVIDER_ID_PATTERN,
   probeModelNote,
   selectableModels,
+  thinkingEffortNote,
   validateProviderKeySave,
 } from "../lib/vault.ts";
 import type { ProviderPreset, SecretsStatus, ThinkingEffort } from "../protocol.ts";
@@ -49,6 +50,7 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
       hasFallback: fallbackModels().length > 0,
       selected: model().trim(),
     });
+  const effortNote = () => thinkingEffortNote(props.preset, model().trim(), thinkingEffort());
 
   function fetchModels() {
     if (fetchBlock() !== "") return;
@@ -128,6 +130,9 @@ function PresetFields(props: { preset: ProviderPreset; status: SecretsStatus; on
           hidden={!vaultUsable()}
         />
       </div>
+      <Show when={effortNote()}>
+        <p class="muted">{effortNote()}</p>
+      </Show>
       <Field
         id="ap-id"
         label="Provider ID"
