@@ -118,3 +118,32 @@ func TestTurnsOffDeepSeekThinking(t *testing.T) {
 		t.Fatal("other hosts should not get the DeepSeek field")
 	}
 }
+
+func TestAnthropicLegacyModelsUseThinkingBudget(t *testing.T) {
+	cases := []struct {
+		model, effort string
+		wantMode      string
+	}{
+		{"claude-opus-4-5-20251101", "high", "enabled"},
+		{"claude-sonnet-4-5", "max", "enabled"},
+		{"claude-haiku-4-5", "default", "enabled"},
+		{"claude-haiku-4-5", "none", "none"},
+		{"claude-opus-4-6", "high", "adaptive"},
+	}
+	for _, c := range cases {
+		p := &AnthropicProvider{effort: "high", thinkingEffort: c.effort}
+		compat, _, _ := p.effectiveConfig(c.model)
+		if compat.ThinkingMode != c.wantMode {
+			t.Errorf("%s %s: mode %q, want %q", c.model, c.effort, compat.ThinkingMode, c.wantMode)
+		}
+	}
+	if got := anthropicThinkingBudget("low", 64000); got != 4096 {
+		t.Errorf("low budget = %d, want 4096", got)
+	}
+	if got := anthropicThinkingBudget("max", 8000); got != 7999 {
+		t.Errorf("max budget under 8000 max tokens = %d, want 7999", got)
+	}
+	if got := anthropicThinkingBudget("high", 1000); got != 0 {
+		t.Errorf("budget under 1000 max tokens = %d, want 0", got)
+	}
+}

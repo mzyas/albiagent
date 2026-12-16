@@ -510,6 +510,32 @@ func TestThinkingEffortWireMapping(t *testing.T) {
 		}
 	}
 
+	// Opus 4.5 takes only extended thinking: thinking.type=enabled with a budget, and effort capped at high.
+	// Sonnet 4.5 gets the budget without output_config, which it does not accept.
+	for _, m := range []string{"claude-opus-4-5-20251101", "claude-sonnet-4-5"} {
+		if _, err := anthMax.RunTurn(context.Background(), types.TurnRequest{
+			Model:    m,
+			Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
+		}, func(types.StreamEvent) {}); err != nil {
+			t.Fatalf("anthMax RunTurn(%s) failed: %v", m, err)
+		}
+	}
+	for i, wantEffort := range []any{"high", nil} {
+		body := anthBodies[len(anthBodies)-2+i]
+		th, _ := body["thinking"].(map[string]any)
+		if th == nil || th["type"] != "enabled" || th["budget_tokens"] != float64(16384) {
+			t.Fatalf("anthropic legacy step %d: expected enabled thinking with budget 16384 (xhigh clamps to high), got %#v", i, body["thinking"])
+		}
+		oc, _ := body["output_config"].(map[string]any)
+		if wantEffort == nil {
+			if oc != nil {
+				t.Fatalf("anthropic legacy step %d: unexpected output_config %#v", i, oc)
+			}
+		} else if oc == nil || oc["effort"] != wantEffort {
+			t.Fatalf("anthropic legacy step %d: expected effort %v, got %#v", i, wantEffort, body["output_config"])
+		}
+	}
+
 	// 4. Google Gemini: per-model generation routing on the same provider instance (including wire payload verification).
 	var googleBodies []map[string]any
 	googSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

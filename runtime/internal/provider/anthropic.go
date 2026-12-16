@@ -171,6 +171,10 @@ func (p *AnthropicProvider) effectiveConfig(model string) (AnthropicCompat, *Ant
 			}
 		}
 	}
+	if anthropicCapsFor(model).legacyThinking && (compat.ThinkingMode == "" || compat.ThinkingMode == anthropicThinkingAdaptive) {
+		// These models reject adaptive thinking; send the effort as a budget.
+		compat.ThinkingMode = anthropicThinkingEnabled
+	}
 	return compat, ov, effort
 }
 
@@ -230,6 +234,13 @@ func (p *AnthropicProvider) RunTurn(ctx context.Context, req types.TurnRequest, 
 	case anthropicThinkingAdaptive:
 		extra["thinking"] = map[string]any{"type": "adaptive", "display": "summarized"}
 		extra["output_config"] = map[string]any{"effort": effort}
+	case anthropicThinkingEnabled:
+		if budget := anthropicThinkingBudget(effort, maxTokens); budget > 0 {
+			extra["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+		}
+		if anthropicCapsFor(req.Model).effort {
+			extra["output_config"] = map[string]any{"effort": effort}
+		}
 	case anthropicThinkingDisabled, anthropicThinkingBetweenTools:
 		// Effort is left to the model default, which is high or lower on
 		// every model that takes these modes.

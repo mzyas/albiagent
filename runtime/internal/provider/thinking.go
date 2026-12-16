@@ -154,7 +154,35 @@ const (
 	anthropicThinkingNone         = "none"          // omit thinking and output_config
 	anthropicThinkingDisabled     = "disabled"      // thinking: {type: disabled}, no effort
 	anthropicThinkingBetweenTools = "between_tools" // thinking: {type: between_tools}, no effort
+	anthropicThinkingEnabled      = "enabled"       // thinking: {type: enabled, budget_tokens}, for models without adaptive
 )
+
+// anthropicThinkingBudgets maps an effort level to budget_tokens for models
+// that only take extended thinking. The docs set 1024 as the smallest budget.
+var anthropicThinkingBudgets = map[string]int{
+	"minimal": 1024,
+	"low":     4096,
+	"medium":  8192,
+	"high":    16384,
+	"xhigh":   32000,
+	"max":     32000,
+}
+
+// anthropicThinkingBudget returns budget_tokens for effort, kept below
+// maxTokens as the docs require. It returns 0 when no budget fits.
+func anthropicThinkingBudget(effort string, maxTokens int) int {
+	b, ok := anthropicThinkingBudgets[effort]
+	if !ok {
+		b = anthropicThinkingBudgets["high"]
+	}
+	if b >= maxTokens {
+		b = maxTokens - 1
+	}
+	if b < 1024 {
+		return 0
+	}
+	return b
+}
 
 var anthropicModelRe = regexp.MustCompile(`claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:$|[^\d])`)
 
@@ -170,6 +198,9 @@ type anthropicModelCaps struct {
 	// anthropicThinkingBetweenTools, anthropicThinkingDisabled, or
 	// anthropicThinkingNone where thinking is off unless asked for.
 	noneMode string
+	// legacyThinking marks models that reject adaptive thinking and take only
+	// thinking: {type: enabled, budget_tokens}.
+	legacyThinking bool
 }
 
 func parseAnthropicModel(id string) (family string, major, minor int, ok bool) {
@@ -222,7 +253,7 @@ func anthropicCapsFor(model string) anthropicModelCaps {
 		case "4.6":
 			return anthropicModelCaps{known: true, effort: true, max: true, noneMode: anthropicThinkingNone}
 		case "4.5":
-			return anthropicModelCaps{known: true, effort: true, noneMode: anthropicThinkingNone}
+			return anthropicModelCaps{known: true, effort: true, noneMode: anthropicThinkingNone, legacyThinking: true}
 		}
 	case "sonnet":
 		switch v {
@@ -234,11 +265,16 @@ func anthropicCapsFor(model string) anthropicModelCaps {
 			return full
 		case "4.6":
 			return anthropicModelCaps{known: true, effort: true, max: true, noneMode: anthropicThinkingNone}
+		case "4.5":
+			return anthropicModelCaps{known: true, noneMode: anthropicThinkingNone, legacyThinking: true}
 		}
 	case "haiku":
-		if v == "5.5" {
+		switch v {
+		case "5.5":
 			full.noneMode = anthropicThinkingDisabled
 			return full
+		case "4.5":
+			return anthropicModelCaps{known: true, noneMode: anthropicThinkingNone, legacyThinking: true}
 		}
 	}
 	return anthropicModelCaps{}
