@@ -57,6 +57,7 @@ export function connect(session: string): () => void {
     // Vault, provider and session-list changes are not kernel events: re-fetch instead of reducing.
     if (ev.type === "secrets_changed") {
       void loadSecrets();
+      noteContextEvent(ev);
       return;
     }
     if (ev.type === "sessions_changed") {

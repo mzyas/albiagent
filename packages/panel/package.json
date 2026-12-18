@@ -8,7 +8,7 @@
     "build": "vite build",
     "dev": "vite build --watch",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --conditions=browser --test \"test/**/*.test.ts\""
   },
   "dependencies": {
     "marked": "^18.2.1",

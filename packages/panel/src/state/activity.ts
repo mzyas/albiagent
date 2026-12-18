@@ -89,8 +89,9 @@ export function applyActivity(s: ActivityState, ev: ServerEvent): void {
     case "history_reset":
       adopt(s, ev.snapshot);
       return;
-    case "status":
-      s.step = undefined; // a turn begins or ends
+    case "status": // a turn begins or ends
+    case "user": // a queued message starts the next turn without a status
+      s.step = undefined;
       return;
     case "request_start":
       if (ev.step !== undefined) s.step = ev.step;

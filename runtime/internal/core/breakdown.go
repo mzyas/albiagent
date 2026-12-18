@@ -146,6 +146,7 @@ func addMessage(add func(ContextPartKey, int, int), m types.Message, cleared map
 	}
 	ownTokens := perMessageTokens
 	ownCount := 0
+	var results ContextPartKey // the part the message's tool results are in; toolResults if they are in both
 	for _, p := range m.Content {
 		switch p.Type {
 		case "tool_call":
@@ -154,6 +155,9 @@ func addMessage(add func(ContextPartKey, int, int), m types.Message, cleared map
 			key := ContextPartToolResults
 			if _, ok := cleared[p.CallID]; ok {
 				key = ContextPartCleared
+			}
+			if results != ContextPartToolResults {
+				results = key
 			}
 			add(key, estimatePartTokens(p), 1)
 		default:
@@ -164,8 +168,8 @@ func addMessage(add func(ContextPartKey, int, int), m types.Message, cleared map
 		}
 	}
 	// A user message made only of tool results is the results' message: its overhead goes with them.
-	if ownCount == 0 && own == ContextPartUser && msgHasToolResult(m) {
-		add(ContextPartToolResults, ownTokens, 0)
+	if ownCount == 0 && own == ContextPartUser && results != "" {
+		add(results, ownTokens, 0)
 		return
 	}
 	if own == ContextPartAssistant && ownCount == 0 && msgHasToolCall(m) {

@@ -155,6 +155,13 @@ test("the step is that of the running turn, not of the one before it", () => {
   assert.equal(s.step, undefined, "the new turn has not sent a request yet");
 });
 
+test("a queued message starts a turn of its own, without a status event in between", () => {
+  const s = feed([status("running"), start("r1", 3), end("r1"), { type: "user", text: "and then", seq: ++seq }]);
+  assert.equal(s.step, undefined);
+  feed([start("r2", 0)], s);
+  assert.equal(s.step, 0);
+});
+
 test("a snapshot tells the step of the turn that runs", () => {
   const requests = [start("r1", 4), end("r1")];
   assert.equal(feed([snapshot(requests, { step: 4 })]).step, 4);

@@ -75,7 +75,7 @@ type Session struct {
 	log               []LoggedEvent
 	requestLog        []LoggedEvent // request_* events; unlike log, it outlives a rewrite of the history
 	requestTotals     RequestTotals
-	turnStep          *int // the step the running turn is at; nil between turns and before its first request
+	turnStep          *int // the step of the latest request since the last user message; nil before it and between turns
 	seq               int64
 	running           bool
 	turnCancel        context.CancelFunc
@@ -2693,7 +2693,8 @@ func (s *Session) commitInsertedText(text, source string) string {
 
 func (s *Session) commitUserMessage(text, kind, source string) string {
 	nodeID := s.commit(types.Message{Role: "user", Kind: kind, Content: []types.ContentPart{{Type: "text", Text: text}}})
-	s.emit(KernelEvent{Type: EventUser, Text: text, NodeID: nodeID, Kind: kind, Source: source})
+	// A queued message starts another turn without a status event, so the message itself ends the last one's step.
+	s.emitApplying(func() { s.turnStep = nil }, KernelEvent{Type: EventUser, Text: text, NodeID: nodeID, Kind: kind, Source: source})
 	return nodeID
 }
 

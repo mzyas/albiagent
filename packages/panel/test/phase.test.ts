@@ -123,6 +123,16 @@ test("derivePhase carries the step and start of the request in flight, and nothi
   // A new turn has no step yet, whichever step the last one ended at.
   assert.deepEqual(derivePhase(source([]), { ...activity, step: undefined }), { phase: "waiting" });
   assert.deepEqual(derivePhase({ ...source([]), status: "idle" }, activity), { phase: "idle" });
+  // What was in flight when the stream broke off may be long over.
+  applyActivity(activity, {
+    type: "request_start",
+    id: "r2",
+    purpose: "step",
+    step: 3,
+    at: 5678,
+    seq: 3,
+  } as ServerEvent);
+  assert.deepEqual(derivePhase({ ...source([]), connected: false }, activity), { phase: "disconnected" });
 });
 
 test("samePhase tells a view that would render differently from one that would not", () => {

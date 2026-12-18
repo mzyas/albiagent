@@ -15,7 +15,7 @@ export function RunPhase() {
     samePhase,
   );
   const busy = () => view().phase !== "idle";
-  const now = createNow(busy);
+  const now = createNow(() => view().since !== undefined);
   const label = createMemo(() => phaseLabel(view().phase, chat.ready));
   const elapsed = () => {
     const since = view().since;

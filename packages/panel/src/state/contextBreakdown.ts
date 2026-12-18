@@ -37,6 +37,7 @@ async function load(): Promise<void> {
     if (id === generation) setContextBreakdown({ state: "ready", data: next });
   } catch (err) {
     if (id !== generation) return;
+    stale = true; // the next view or event asks again; scheduling it here would retry for as long as it fails
     setContextBreakdown(
       data ? { state: "error", error: errorMessage(err), data } : { state: "error", error: errorMessage(err) },
     );
@@ -64,6 +65,7 @@ export function noteContextEvent(ev: ServerEvent): void {
     case "assistant_end":
     case "workspace_changed":
     case "provider_changed":
+    case "secrets_changed": // also sent when a provider's configuration is saved, which holds the models' windows
       break;
     case "status":
       if (ev.state !== "idle") return;

@@ -133,6 +133,40 @@ func TestSnapshotTellsTheStepOfTheRunningTurn(t *testing.T) {
 	}
 }
 
+// A queued message starts the next turn without the session going idle in between, so no status event tells the
+// two turns apart.
+func TestStepOfATurnDoesNotCarryOverToAFollowUp(t *testing.T) {
+	var sess *Session
+	sess, _ = compactionSession(t, []provider.ScriptStep{
+		{ToolCalls: []provider.ScriptedToolCall{{Name: "lookup", Input: map[string]any{"q": "x"}}}},
+		{Text: "done", DelayFn: func(context.Context) error {
+			_, err := sess.FollowUp("and then")
+			return err
+		}},
+		{Text: "second turn"},
+	})
+	var atStart []*int
+	sess.mu.Lock()
+	sess.hooks = append(sess.hooks, hookEntry{hook: SessionHooks{
+		BeforeTurn: func(context.Context, BeforeTurnContext) (*BeforeTurnResult, error) {
+			atStart = append(atStart, sess.Snapshot().Step)
+			return nil, nil
+		},
+	}})
+	sess.mu.Unlock()
+	if err := sess.Send(context.Background(), "look it up"); err != nil {
+		t.Fatal(err)
+	}
+	if len(atStart) != 2 {
+		t.Fatalf("%d turns ran, want 2", len(atStart))
+	}
+	for i, step := range atStart {
+		if step != nil {
+			t.Fatalf("turn %d starts at step %d, before it has made a request", i+1, *step)
+		}
+	}
+}
+
 func requestIDs(snap Snapshot) []string {
 	var ids []string
 	for _, ev := range snap.Requests {

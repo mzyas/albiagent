@@ -86,8 +86,8 @@ func TestContextBreakdownSortsTheContextIntoParts(t *testing.T) {
 	if cleared[ContextPartCleared].Count != 1 {
 		t.Fatalf("the cleared result is not counted as cleared: %+v", cleared)
 	}
-	if _, ok := cleared[ContextPartToolResults]; ok && cleared[ContextPartToolResults].Count != 0 {
-		t.Fatalf("the cleared result is still counted in full: %+v", cleared)
+	if p, ok := cleared[ContextPartToolResults]; ok {
+		t.Fatalf("every result is cleared, but tool results are still listed: %+v", p)
 	}
 	sess.mu.Lock()
 	sess.clearedCalls = nil

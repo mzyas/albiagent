@@ -121,7 +121,7 @@ export function samePhase(a: PhaseView, b: PhaseView): boolean {
 /** The phase and the context the indicator shows with it. */
 export function derivePhase(chat: PhaseSource, activity: ActivityState): PhaseView {
   const phase = pickPhase(phaseInput(chat, activity));
-  if (phase === "idle") return { phase };
+  if (phase === "idle" || phase === "disconnected") return { phase }; // the step and the request may be long over
   const open = inFlight(activity);
   const step = open ? open.step : activity.step; // between requests: running tools, say
   return {
