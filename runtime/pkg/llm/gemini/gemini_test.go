@@ -129,13 +129,13 @@ func TestGeminiStreamAndCachedContentStripping(t *testing.T) {
 	if _, has := seenBody["tools"]; has {
 		t.Fatalf("tools must be stripped with cachedContent")
 	}
-	if len(events) != 4 {
-		t.Fatalf("expected thinking, text, tool_call, done; got %d: %+v", len(events), events)
+	if len(events) != 5 || events[2].Type != llm.EventToolCallStart || events[3].Type != llm.EventToolCall {
+		t.Fatalf("expected thinking, text, tool_call_start, tool_call, done; got %d: %+v", len(events), events)
 	}
-	if events[2].ToolCall.ToolCallID != "gemini_call_1" {
-		t.Fatalf("expected fallback tool call ID, got %+v", events[2].ToolCall)
+	if events[3].ToolCall.ToolCallID != "gemini_call_1" {
+		t.Fatalf("expected fallback tool call ID, got %+v", events[3].ToolCall)
 	}
-	done := events[3]
+	done := events[4]
 	if done.Usage.OutputTokens != 5 || done.Usage.ReasoningTokens != 2 {
 		t.Fatalf("unexpected usage: %+v", done.Usage)
 	}

@@ -118,16 +118,20 @@ func TestOpenAIStreamMultiToolAggregationAndErrors(t *testing.T) {
 		}
 		events = append(events, ev)
 	}
-	if len(events) != 5 {
-		t.Fatalf("expected 5 events (text, thinking, 2 tool calls, done), got %d: %+v", len(events), events)
+	if len(events) != 7 {
+		t.Fatalf("expected 7 events (text, thinking, 2 tool call starts, 2 tool calls, done), got %d: %+v", len(events), events)
 	}
-	if events[2].Type != llm.EventToolCall || events[2].ToolCall.ToolCallID != "c1" {
-		t.Fatalf("expected index 0 tool call first, got %+v", events[2])
+	// One start for each call, however many chunks its arguments take.
+	if events[2].Type != llm.EventToolCallStart || events[3].Type != llm.EventToolCallStart {
+		t.Fatalf("expected the calls to be announced before they are complete, got %+v", events[2:4])
 	}
-	if events[3].Type != llm.EventToolCall || events[3].ToolCall.ToolCallID != "c2" || string(events[3].ToolCall.ToolArgs) != `{"x":2}` {
-		t.Fatalf("expected index 1 aggregated tool call, got %+v", events[3])
+	if events[4].Type != llm.EventToolCall || events[4].ToolCall.ToolCallID != "c1" {
+		t.Fatalf("expected index 0 tool call first, got %+v", events[4])
 	}
-	done := events[4]
+	if events[5].Type != llm.EventToolCall || events[5].ToolCall.ToolCallID != "c2" || string(events[5].ToolCall.ToolArgs) != `{"x":2}` {
+		t.Fatalf("expected index 1 aggregated tool call, got %+v", events[5])
+	}
+	done := events[6]
 	if done.Type != llm.EventDone || done.Usage.InputTokens != 30 || done.Usage.CachedTokens == nil || *done.Usage.CachedTokens != 70 {
 		t.Fatalf("unexpected done event: %+v", done)
 	}

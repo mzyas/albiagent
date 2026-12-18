@@ -232,6 +232,11 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 			if ev.Delta != "" {
 				onEvent(types.StreamEvent{Type: types.StreamReasoningDelta, Text: ev.Delta})
 			}
+		case "response.output_item.added":
+			var item rawResponseOutputItem
+			if json.Unmarshal(ev.Item, &item) == nil && item.Type == "function_call" {
+				onEvent(types.StreamEvent{Type: types.StreamToolCallStart})
+			}
 		case "response.output_item.done":
 			if len(ev.Item) > 0 {
 				doneItems = append(doneItems, ev.Item)

@@ -143,10 +143,10 @@ func TestAnthropicStreamAndErrorClassification(t *testing.T) {
 		}
 		events = append(events, ev)
 	}
-	if len(events) != 4 {
-		t.Fatalf("expected thinking, text, tool_call, done; got %d: %+v", len(events), events)
+	if len(events) != 5 || events[2].Type != llm.EventToolCallStart || events[3].Type != llm.EventToolCall {
+		t.Fatalf("expected thinking, text, tool_call_start, tool_call, done; got %d: %+v", len(events), events)
 	}
-	done := events[3]
+	done := events[4]
 	if done.Usage.InputTokens != 60 || done.Usage.CachedTokens == nil || *done.Usage.CachedTokens != 40 || done.Usage.OutputTokens != 9 {
 		t.Fatalf("unexpected usage: %+v", done.Usage)
 	}

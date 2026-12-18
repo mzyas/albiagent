@@ -24,6 +24,7 @@ import (
 
 const (
 	maxEventLog    = 5000
+	maxRequestLog  = 300 // request_* events, three for each request
 	maxToolOutput  = 30000
 	defaultMaxStep = 30
 )
@@ -72,6 +73,9 @@ type Session struct {
 	nodeOrder         []string
 	headID            *string
 	log               []LoggedEvent
+	requestLog        []LoggedEvent // request_* events; unlike log, it outlives a rewrite of the history
+	requestTotals     RequestTotals
+	turnStep          *int // the step of the latest request since the last user message; nil before it and between turns
 	seq               int64
 	running           bool
 	turnCancel        context.CancelFunc
@@ -731,6 +735,8 @@ func (s *Session) snapshotLocked() Snapshot {
 
 	return Snapshot{
 		Log:           logCopy,
+		Requests:      slices.Clone(s.requestLog),
+		Step:          s.turnStep,
 		Live:          liveCopy,
 		LiveTools:     liveTools,
 		Queues:        &q,
@@ -1733,6 +1739,7 @@ func (s *Session) endTurnLocked() *turnEnd {
 	}
 	s.running = false
 	s.turnCancel = nil
+	s.turnStep = nil
 	end.idle = s.idleCh
 	canRetry := s.canRetryLocked()
 	s.publishLocked(KernelEvent{Type: EventStatus, State: "idle", CanRetry: &canRetry}, end.idle)
@@ -1833,25 +1840,26 @@ func (s *Session) runSteps(ctx context.Context) (bool, error) {
 		s.live = &liveBuffer{}
 		s.mu.Unlock()
 
-		res, turnErr := prov.RunTurn(ctx, types.TurnRequest{
+		res, turnErr := s.trackedRunTurn(ctx, prov, types.TurnRequest{
 			Model:    model,
 			System:   system,
 			Messages: messages,
 			Tools:    tools,
-		}, func(ev types.StreamEvent) {
-			s.emitApplying(func() {
-				if s.live == nil {
-					return
-				}
-				if ev.Type == types.StreamTextDelta {
-					s.live.text.WriteString(ev.Text)
-				} else {
-					s.live.reasoning.WriteString(ev.Text)
-				}
-			}, KernelEvent{
-				Type: KernelEventType(ev.Type),
-				Text: ev.Text,
-			})
+		}, RequestPurposeStep, step, func(ev types.StreamEvent) {
+			switch ev.Type {
+			case types.StreamTextDelta:
+				s.emitApplying(func() {
+					if s.live != nil {
+						s.live.text.WriteString(ev.Text)
+					}
+				}, KernelEvent{Type: EventTextDelta, Text: ev.Text})
+			case types.StreamReasoningDelta:
+				s.emitApplying(func() {
+					if s.live != nil {
+						s.live.reasoning.WriteString(ev.Text)
+					}
+				}, KernelEvent{Type: EventReasoningDelta, Text: ev.Text})
+			}
 		})
 
 		s.mu.Lock()
@@ -2685,27 +2693,44 @@ func (s *Session) commitInsertedText(text, source string) string {
 
 func (s *Session) commitUserMessage(text, kind, source string) string {
 	nodeID := s.commit(types.Message{Role: "user", Kind: kind, Content: []types.ContentPart{{Type: "text", Text: text}}})
-	s.emit(KernelEvent{Type: EventUser, Text: text, NodeID: nodeID, Kind: kind, Source: source})
+	// A queued message starts another turn without a status event, so the message itself ends the last one's step.
+	s.emitApplying(func() { s.turnStep = nil }, KernelEvent{Type: EventUser, Text: text, NodeID: nodeID, Kind: kind, Source: source})
 	return nodeID
 }
 
-func (s *Session) buildSystemPrompt() string {
+// systemPromptParts are the pieces the system prompt is made of, in order: the session's own prompt (and the
+// workspace sentence), the capability packs' prompts, then the workspace's instruction files.
+type systemPromptParts struct {
+	base         []string
+	packs        []PackPrompt
+	instructions []InstructionFile
+}
+
+func (s *Session) systemPromptParts() systemPromptParts {
 	s.mu.Lock()
 	cwd := s.cwd
 	wsMode := s.workspaceMode
 	rawInst := append([]InstructionFile(nil), s.rawInstructions...)
 	s.mu.Unlock()
 
-	parts := []string{s.baseSystem}
+	base := []string{s.baseSystem}
 	if !s.customSystem {
 		if wsMode == types.WorkspaceModeNone {
-			parts = append(parts, "No workspace folder is attached to this session. Answer directly when no local files are needed; if the task requires reading or writing local files, or saving intermediate or final artifacts (such as Markdown, HTML, data, or code), ask the user to attach a workspace folder first.")
+			base = append(base, "No workspace folder is attached to this session. Answer directly when no local files are needed; if the task requires reading or writing local files, or saving intermediate or final artifacts (such as Markdown, HTML, data, or code), ask the user to attach a workspace folder first.")
 		} else if !s.toolRegistry.HasPack("workspace") && !s.toolRegistry.HasPack("coding") {
-			parts = append(parts, fmt.Sprintf("Workspace: %s (platform: %s). Use the provided workspace tools to inspect and change files inside this directory.", cwd, runtime.GOOS))
+			base = append(base, fmt.Sprintf("Workspace: %s (platform: %s). Use the provided workspace tools to inspect and change files inside this directory.", cwd, runtime.GOOS))
 		}
 	}
-	parts = append(parts, s.toolRegistry.Prompts()...)
-	return WithInstructions(strings.Join(parts, "\n\n"), rawInst)
+	return systemPromptParts{base: base, packs: s.toolRegistry.PackPrompts(), instructions: rawInst}
+}
+
+func (s *Session) buildSystemPrompt() string {
+	p := s.systemPromptParts()
+	parts := slices.Clone(p.base)
+	for _, pp := range p.packs {
+		parts = append(parts, pp.Prompt)
+	}
+	return WithInstructions(strings.Join(parts, "\n\n"), p.instructions)
 }
 
 // WorkspaceUpdate describes an atomic workspace attachment or one-way upgrade on an idle Session.
@@ -3263,13 +3288,22 @@ func (s *Session) notifyHistory(ev types.HistoryEvent) {
 func (s *Session) appendEventLocked(e KernelEvent) LoggedEvent {
 	s.seq++
 	logged := LoggedEvent{KernelEvent: e, Seq: s.seq}
-	if !IsTransient(e.Type) {
-		s.log = append(s.log, logged)
-		if len(s.log) > maxEventLog {
-			s.log = s.log[1:]
-		}
+	switch {
+	case IsRequestEvent(e.Type):
+		s.noteRequestLocked(&logged)
+	case !IsTransient(e.Type):
+		s.log = appendBounded(s.log, logged, maxEventLog)
 	}
 	return logged
+}
+
+// appendBounded appends ev to log and drops the oldest event once there are more than limit.
+func appendBounded(log []LoggedEvent, ev LoggedEvent, limit int) []LoggedEvent {
+	log = append(log, ev)
+	if len(log) > limit {
+		log = log[1:]
+	}
+	return log
 }
 
 func safeInvokeMsg(fn func(types.Message), m types.Message) {

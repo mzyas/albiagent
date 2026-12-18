@@ -282,14 +282,30 @@ func (r *ToolRegistry) PackIDs() []string {
 }
 
 func (r *ToolRegistry) Prompts() []string {
+	packs := r.PackPrompts()
+	out := make([]string, 0, len(packs))
+	for _, p := range packs {
+		out = append(out, p.Prompt)
+	}
+	return out
+}
+
+// PackPrompt is the non-empty system prompt text one capability pack adds.
+type PackPrompt struct {
+	ID     string
+	Prompt string
+}
+
+// PackPrompts lists the packs' prompts in pack order, trimmed, leaving out packs without one.
+func (r *ToolRegistry) PackPrompts() []PackPrompt {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	var out []string
+	var out []PackPrompt
 	for _, id := range r.packOrder {
 		if p, ok := r.packs[id]; ok {
 			trimmed := strings.TrimSpace(p.Prompt)
 			if trimmed != "" {
-				out = append(out, trimmed)
+				out = append(out, PackPrompt{ID: id, Prompt: trimmed})
 			}
 		}
 	}

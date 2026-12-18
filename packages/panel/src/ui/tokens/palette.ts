@@ -39,6 +39,13 @@ export const palette = {
   motion: {
     fast: "120ms",
     normal: "180ms",
+    slow: "320ms",
+  },
+  easing: {
+    /** Settles quickly without overshoot: entrances, width changes. */
+    standard: "cubic-bezier(0.2, 0, 0, 1)",
+    /** A small overshoot for confirmations (a check that pops). */
+    emphasized: "cubic-bezier(0.34, 1.56, 0.64, 1)",
   },
   layout: {
     column: "780px",

@@ -35,6 +35,18 @@ test("reasoning streams into the same message as the text", () => {
   assert.deepEqual(s.items, [{ kind: "assistant", reasoning: "think", text: "answer", live: true }]);
 });
 
+test("request events leave the streaming answer whole (request_end comes before assistant_end)", () => {
+  const s = feed([
+    { type: "request_start", id: "r1", purpose: "step", step: 0, provider: "p", model: "m", at: 1 },
+    { type: "text_delta", text: "Hello" },
+    { type: "request_first_token", id: "r1", firstTokenMs: 2 },
+    { type: "request_end", id: "r1", purpose: "step", step: 0, outcome: "ok", durationMs: 5 },
+  ]);
+  assert.deepEqual(s.items, [{ kind: "assistant", reasoning: "", text: "Hello", live: true }]);
+  feed([{ type: "assistant_end", text: "Hello", usage, provider: "p", model: "m", stopReason: "end_turn" }], s);
+  assert.equal(s.items.length, 1, "the answer is shown once");
+});
+
 test("an aborted turn does not leave a message streaming forever", () => {
   const s = feed([
     { type: "text_delta", text: "partial" },

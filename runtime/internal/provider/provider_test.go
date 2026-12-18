@@ -157,7 +157,7 @@ func TestAnthropicProviderStreamingAndAuthHeaders(t *testing.T) {
 	if res.StopReason != types.StopReasonToolUse || res.Usage.InputTokens != 10 || res.Usage.OutputTokens != 7 || *res.Usage.CacheReadTokens != 4 {
 		t.Fatalf("unexpected TurnResult: %+v", res)
 	}
-	if len(deltas) != 2 || deltas[0].Type != types.StreamReasoningDelta || deltas[1].Type != types.StreamTextDelta {
+	if len(deltas) != 3 || deltas[0].Type != types.StreamReasoningDelta || deltas[1].Type != types.StreamTextDelta || deltas[2].Type != types.StreamToolCallStart {
 		t.Fatalf("unexpected stream deltas: %+v", deltas)
 	}
 	if res.Message.Native == nil || !strings.Contains(string(res.Message.Native.Payload), "sig_123") {
@@ -203,7 +203,7 @@ func TestOpenAICompletionsStreamingAndNullContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(deltas) != 2 || res.StopReason != types.StopReasonToolUse || len(res.Message.Content) != 2 {
+	if len(deltas) != 3 || deltas[2].Type != types.StreamToolCallStart || res.StopReason != types.StopReasonToolUse || len(res.Message.Content) != 2 {
 		t.Fatalf("unexpected OpenAI result: deltas=%+v res=%+v", deltas, res)
 	}
 	if string(res.Message.Content[1].Input) != `{"d":"."}` {
@@ -241,16 +241,22 @@ func TestOpenAIResponsesAndGoogleStreaming(t *testing.T) {
 		w.Header().Set("content-type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"sum\"}\n\n")
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\",\"id\":\"m1\"}}\n\n")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"f1\",\"name\":\"ls\"}}\n\n")
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"id\":\"r1\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}],\"usage\":{\"input_tokens\":8,\"output_tokens\":2}}}\n\n")
 	}))
 	defer respSrv.Close()
 
 	rp := NewOpenAIResponsesProvider(OpenAIResponsesOptions{APIKey: "k", BaseURL: respSrv.URL + "/v1"})
+	var rDeltas []types.StreamEvent
 	resR, err := rp.RunTurn(context.Background(), types.TurnRequest{
 		Model:    "gpt-5",
 		System:   "sys",
 		Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
-	}, func(types.StreamEvent) {})
+	}, func(ev types.StreamEvent) { rDeltas = append(rDeltas, ev) })
+	if len(rDeltas) != 3 || rDeltas[2].Type != types.StreamToolCallStart {
+		t.Fatalf("want reasoning, text and the start of the tool call, got %+v", rDeltas)
+	}
 	if err != nil || resR.StopReason != types.StopReasonEndTurn || resR.Message.Native == nil {
 		t.Fatalf("unexpected responses result: res=%+v err=%v", resR, err)
 	}
@@ -290,7 +296,7 @@ func TestOpenAIResponsesAndGoogleStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resG.StopReason != types.StopReasonToolUse || resG.Usage.OutputTokens != 5 || len(gDeltas) != 2 {
+	if resG.StopReason != types.StopReasonToolUse || resG.Usage.OutputTokens != 5 || len(gDeltas) != 3 || gDeltas[2].Type != types.StreamToolCallStart {
 		t.Fatalf("unexpected google result: res=%+v deltas=%+v", resG, gDeltas)
 	}
 	// Follow-up google turn replays native thoughtSignature and passes both ID and Name on functionResponse.

@@ -1,9 +1,9 @@
-import { createEffect, createMemo, Match, on, Switch } from "solid-js";
-import { activeId } from "../state/sessions.ts";
+import { createMemo, Match, Switch } from "solid-js";
 import { chat } from "../state/store.ts";
 import { type PaneTab, paneTab, paneWide, setPaneOpen, setPaneTab, setPaneWide } from "../state/ui.ts";
 import { changes, dataOf } from "../state/workspace.ts";
 import { Button, Tabs } from "../ui/index.ts";
+import { ActivityTab } from "./ActivityTab.tsx";
 import { ChangesTab } from "./ChangesTab.tsx";
 import { ContextTab } from "./ContextTab.tsx";
 import { FilesTab } from "./FilesTab.tsx";
@@ -11,35 +11,22 @@ import { TimelineTab } from "./TimelineTab.tsx";
 
 /** The right-hand pane: what changed, the workspace's files, and what the model is working with. */
 export function SidePane() {
-  const count = () => dataOf(changes())?.files.length ?? 0;
-  const hasGit = () => dataOf(changes())?.git === true;
-
-  createEffect(
-    on(
-      () => [activeId(), chat.workspaceMode] as const,
-      ([, mode]) => {
-        if (mode === "none") {
-          setPaneTab("context");
-        } else if (mode === "general") {
-          setPaneTab("files");
-        } else if (mode === "coding" && paneTab() === "context" && chat.cwd) {
-          // Keep user's explicit context tab unless coming from a fresh session if desired.
-        }
-      },
-    ),
-  );
+  // Memos, so that a refresh that finds the same changes does not build the tabs again.
+  const count = createMemo(() => dataOf(changes())?.files.length ?? 0);
+  const hasGit = createMemo(() => dataOf(changes())?.git === true);
 
   const tabItems = createMemo(() => {
     const timeline = { id: "timeline" as PaneTab, label: "Timeline" };
+    const activity = { id: "activity" as PaneTab, label: "Activity" };
     if (chat.workspaceMode === "none") {
-      return [{ id: "context" as PaneTab, label: "Context" }, timeline];
+      return [{ id: "context" as PaneTab, label: "Context" }, activity, timeline];
     }
     if (chat.workspaceMode === "general") {
       const items: { id: PaneTab; label: string; badge?: number }[] = [{ id: "files", label: "Files" }];
       if (hasGit()) {
         items.push({ id: "changes", label: "Changes", badge: count() > 0 ? count() : undefined });
       }
-      items.push(timeline, { id: "context", label: "Context" });
+      items.push(timeline, { id: "context", label: "Context" }, activity);
       return items;
     }
     return [
@@ -47,6 +34,7 @@ export function SidePane() {
       { id: "files" as PaneTab, label: "Files" },
       timeline,
       { id: "context" as PaneTab, label: "Context" },
+      activity,
     ];
   });
 
@@ -93,6 +81,9 @@ export function SidePane() {
           </Match>
           <Match when={activeTab() === "context"}>
             <ContextTab />
+          </Match>
+          <Match when={activeTab() === "activity"}>
+            <ActivityTab />
           </Match>
         </Switch>
       </Tabs>

@@ -1,4 +1,4 @@
-import { createUniqueId, For, type JSX, Show } from "solid-js";
+import { createEffect, createUniqueId, For, type JSX, Show } from "solid-js";
 import { Badge } from "./Badge.tsx";
 import { nextTabIndex } from "./navigation.ts";
 import styles from "./Tabs.module.css";
@@ -27,6 +27,12 @@ export function Tabs<T extends string>(props: TabsProps<T>) {
   const tabRefs: (HTMLButtonElement | undefined)[] = [];
   const tabId = (id: T) => `${baseId}-tab-${id}`;
   const panelId = () => props.panelId ?? `${baseId}-panel`;
+
+  // The selected tab may be one that the list has scrolled out of sight, if something else than a click chose it.
+  createEffect(() => {
+    const selected = props.items.findIndex((t) => t.id === props.value);
+    tabRefs[selected]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
 
   return (
     <div class={[styles.root, props.class].filter(Boolean).join(" ")}>

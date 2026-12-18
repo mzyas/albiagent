@@ -151,12 +151,12 @@ func (s *Session) requestSummary(
 	prompt := summarizerPrompt(instructions)
 	instruction := types.Message{Role: "user", Content: []types.ContentPart{{Type: "text", Text: prompt}}}
 	ask := func(messages []types.Message) (types.TurnResult, error) {
-		return prov.RunTurn(ctx, types.TurnRequest{
+		return s.trackedRunTurn(ctx, prov, types.TurnRequest{
 			Model:    model,
 			System:   system,
 			Messages: append(slices.Clone(messages), instruction),
 			Tools:    tools,
-		}, func(types.StreamEvent) {})
+		}, RequestPurposeSummary, 0, nil)
 	}
 
 	fixed := promptOverhead(system, tools) + estimateTextTokens(prompt)

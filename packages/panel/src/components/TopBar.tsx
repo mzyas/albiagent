@@ -6,20 +6,11 @@ import { changes, dataOf } from "../state/workspace.ts";
 import { Badge, Button } from "../ui/index.ts";
 import { Logo } from "./Logo.tsx";
 import { ModelSwitcher } from "./ModelSwitcher.tsx";
+import { RunPhase } from "./RunPhase.tsx";
 
 export function TopBar() {
-  const state = () => {
-    if (!chat.connected) return chat.ready ? "disconnected" : "connecting…";
-    return chat.status;
-  };
-  const statusTone = () => {
-    const s = state();
-    if (s === "running") return "working";
-    if (s === "disconnected") return "danger";
-    return "neutral";
-  };
   return (
-    <header class="topbar">
+    <header class="topbar" data-offline={chat.connected ? undefined : "true"}>
       <Button
         variant="ghost"
         iconOnly
@@ -35,11 +26,7 @@ export function TopBar() {
         <Logo />
         <span>Albiagent</span>
       </div>
-      <Show when={state() !== "idle"}>
-        <Badge variant="pill" tone={statusTone()} data-state={state()} role="status">
-          {state()}
-        </Badge>
-      </Show>
+      <RunPhase />
       <Show when={chat.ready}>
         <Switch>
           <Match when={chat.workspaceMode === "none"}>

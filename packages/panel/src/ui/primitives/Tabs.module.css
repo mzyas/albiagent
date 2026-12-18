@@ -1,3 +1,17 @@
+/* Typed so the fade widths below interpolate instead of flipping halfway. Percentages, because the minifier
+   rewrites a 0px initial value to 0, which a <length> registration rejects. */
+@property --tabs-fade-start {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --tabs-fade-end {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
 @layer primitives {
   .root {
     display: flex;
@@ -10,16 +24,56 @@
     display: flex;
     align-items: center;
     gap: 2px;
+    min-width: 0;
     padding: var(--al-space-2) var(--al-space-2) var(--al-space-1);
     border-bottom: 0;
   }
 
+  /* More tabs than fit scroll sideways inside the list, so focusing one never scrolls the container the tabs
+     sit in, and the trailing buttons stay where they are. The padding keeps a tab's focus ring inside the
+     scroll box, which clips. */
   .list {
     display: flex;
+    flex: 0 1 auto;
     gap: 2px;
+    min-width: 0;
+    margin: -4px;
+    padding: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-padding-inline: 10%; /* as wide as the fade below, so a tab scrolled to is clear of it */
+  }
+
+  /* The edge where tabs are cut off fades out, a cue that the list scrolls. The fade follows the scroll
+     position; with nothing to scroll the timeline is inactive and neither edge fades. */
+  @supports (animation-timeline: scroll()) {
+    .list {
+      mask-image: linear-gradient(
+        90deg,
+        transparent,
+        #000 var(--tabs-fade-start),
+        #000 calc(100% - var(--tabs-fade-end)),
+        transparent
+      );
+      animation: edges linear both;
+      animation-timeline: scroll(self inline);
+    }
+  }
+
+  @keyframes edges {
+    from {
+      --tabs-fade-start: 0%;
+      --tabs-fade-end: 10%;
+    }
+    to {
+      --tabs-fade-start: 10%;
+      --tabs-fade-end: 0%;
+    }
   }
 
   .tab {
+    flex: none;
+    white-space: nowrap;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -45,6 +99,7 @@
   }
 
   .trailing {
+    flex: none;
     margin-left: auto;
     display: flex;
     align-items: center;

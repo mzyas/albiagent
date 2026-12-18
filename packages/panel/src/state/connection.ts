@@ -1,6 +1,7 @@
 import { apiToken, apiUrl } from "../api.ts";
 import { createEventBatcher } from "../engine/batcher.ts";
 import type { ServerEvent } from "../protocol.ts";
+import { noteContextEvent, resetContextBreakdown } from "./contextBreakdown.ts";
 import { loadSecrets } from "./secrets.ts";
 import { loadSessions } from "./sessions.ts";
 import { dispatchBatch, resetChat, setChat } from "./store.ts";
@@ -16,11 +17,13 @@ export function connect(session: string): () => void {
   resetChat();
   resetWorkspace();
   resetTimeline();
+  resetContextBreakdown();
   const batcher = createEventBatcher((events) => {
     dispatchBatch(events);
     let shouldRefreshTimeline = false;
     for (const ev of events) {
       noteEvent(ev);
+      noteContextEvent(ev);
       if (ev.type === "snapshot") {
         void loadSecrets();
         shouldRefreshTimeline = true;
@@ -54,6 +57,7 @@ export function connect(session: string): () => void {
     // Vault, provider and session-list changes are not kernel events: re-fetch instead of reducing.
     if (ev.type === "secrets_changed") {
       void loadSecrets();
+      noteContextEvent(ev);
       return;
     }
     if (ev.type === "sessions_changed") {

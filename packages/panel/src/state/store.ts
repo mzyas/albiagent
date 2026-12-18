@@ -1,25 +1,44 @@
-import { createStore, produce, reconcile } from "solid-js/store";
+import { batch } from "solid-js";
+import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { ServerEvent } from "../protocol.ts";
+import { applyActivity, createActivityState } from "./activity.ts";
 import { applyEvent, createChatState } from "./chat.ts";
+import { markHistory } from "./entrance.ts";
 
 export const [chat, setChat] = createStore(createChatState());
+/** The model requests of the session shown (`activity.ts`). It outlives compactions, not a change of session. */
+export const [activity, setActivity] = createStore(createActivityState());
 
 /** Back to a page that has heard nothing yet: another session is about to be shown. */
 export function resetChat(): void {
   setChat(reconcile(createChatState()));
+  setActivity(reconcile(createActivityState()));
 }
 
 export function dispatch(ev: ServerEvent): void {
-  setChat(produce((s) => applyEvent(s, ev)));
+  dispatchBatch([ev]);
 }
 
 export function dispatchBatch(events: readonly ServerEvent[]): void {
   if (events.length === 0) return;
-  setChat(
-    produce((s) => {
-      for (const ev of events) applyEvent(s, ev);
-    }),
-  );
+  // One update for both stores: between two separate writes the run phase would be derived from a chat that has
+  // seen a request end and a request list that has not, and flash a phase that never was.
+  batch(() => {
+    setChat(
+      produce((s) => {
+        for (const ev of events) {
+          applyEvent(s, ev);
+          // Marked here, before a row exists for any of them; what later events add still slides in.
+          if (ev.type === "snapshot" || ev.type === "history_reset") markHistory(unwrap(s.items));
+        }
+      }),
+    );
+    setActivity(
+      produce((s) => {
+        for (const ev of events) applyActivity(s, ev);
+      }),
+    );
+  });
 }
 
 /** A line of the panel's own, e.g. the answer to a slash command. It is not in the kernel's log. */

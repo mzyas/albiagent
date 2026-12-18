@@ -54,4 +54,8 @@ test("exportDtcgTokens emits base and all 4 visual style groups with $value", ()
   assert.equal(darkBg.canvas?.$value, "#0d1017");
   assert.equal(acrylicBg.canvas?.$value, "#edf2fb");
   assert.equal(candyAccent.attention?.$value, "#8b5cf6");
+  // The format wants the four numbers of a curve, not the CSS function.
+  const easing = dtcg.base.easing as Record<string, { $value: number[]; $type: string }>;
+  assert.deepEqual(easing.standard, { $type: "cubicBezier", $value: [0.2, 0, 0, 1] });
+  assert.deepEqual(easing.emphasized?.$value, [0.34, 1.56, 0.64, 1]);
 });

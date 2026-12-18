@@ -12,6 +12,7 @@ import { TaskTray } from "./components/TaskTray.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { WorkspaceDialog } from "./components/WorkspaceDialog.tsx";
 import { waitingCount } from "./lib/sessions.ts";
+import { followHomeTab } from "./state/homeTab.ts";
 import { vaultAttention } from "./state/secrets.ts";
 import { sessions } from "./state/sessions.ts";
 import { chat } from "./state/store.ts";
@@ -23,6 +24,7 @@ import {
   paneWide,
   paneWidth,
   setNewSessionOpen,
+  setPaneTab,
   setPaneWidth,
   setSidebarWidth,
   settingsOpen,
@@ -39,6 +41,7 @@ export function App() {
     const waiting = waitingCount(sessions()?.sessions ?? []);
     document.title = waiting > 0 ? `(${waiting}) Albiagent: needs your answer` : "Albiagent";
   });
+  followHomeTab(chat, setPaneTab);
   const vaultAlert = () => vaultAttention(chat.provider);
 
   return (

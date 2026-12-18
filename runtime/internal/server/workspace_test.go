@@ -35,7 +35,9 @@ func requireGit(t *testing.T) {
 
 func runTestGit(t *testing.T, cwd string, args ...string) string {
 	t.Helper()
-	full := append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com"}, args...)
+	// Without maintenance.auto=false a commit leaves `git maintenance` running in the background, which can write
+	// to the repository while the test removes it.
+	full := append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "maintenance.auto=false"}, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = cwd
 	hideCmdWindow(cmd)

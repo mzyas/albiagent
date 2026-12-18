@@ -142,7 +142,7 @@ export const [switcherOpen, setSwitcherOpen] = createSignal(false);
 
 // ---- side pane ---------------------------------------------------------------------------------
 
-export type PaneTab = "changes" | "files" | "timeline" | "context";
+export type PaneTab = "changes" | "files" | "timeline" | "context" | "activity";
 
 const PREF = "albiagent.pane";
 const PANE_WIDTH_PREF = "albiagent.pane.width";

@@ -89,6 +89,7 @@ func (s *ScriptedProvider) RunTurn(ctx context.Context, req types.TurnRequest, o
 		content = append(content, types.ContentPart{Type: "text", Text: step.Text})
 	}
 	for _, tc := range step.ToolCalls {
+		onEvent(types.StreamEvent{Type: types.StreamToolCallStart})
 		s.mu.Lock()
 		s.callSeq++
 		seq := s.callSeq

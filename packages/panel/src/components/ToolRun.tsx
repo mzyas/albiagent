@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { toJson } from "../lib/format.ts";
 import { toolSummary } from "../lib/tools.ts";
 import type { ToolCall } from "../state/chat.ts";
@@ -30,13 +30,30 @@ function phaseLabel(call: ToolCall, phase: Phase): string {
   return parts.length > 0 ? `running · ${parts.join(" · ")}` : PHASE_LABEL.running;
 }
 
+/** How long the "just finished" mark stays on a row: as long as its animation. */
+const SETTLED_MS = 900;
+
 function ToolRow(props: { call: ToolCall }) {
-  const phase = () => phaseOf(props.call);
+  const phase = createMemo(() => phaseOf(props.call));
+  // A row that finishes while it is on screen gets a moment of feedback. Rows that mount already finished
+  // (history, or scrolled back into view) do not: nothing came before their first phase. Not `on` with `defer`,
+  // which does not remember the phase it skipped: a call that runs and finishes would look like a first one.
+  const [settled, setSettled] = createSignal<"done" | "failed" | undefined>();
+  createEffect<Phase>((before) => {
+    const now = phase();
+    if ((before === "running" || before === "waiting") && (now === "done" || now === "failed")) {
+      setSettled(now);
+      const timer = setTimeout(() => setSettled(undefined), SETTLED_MS);
+      onCleanup(() => clearTimeout(timer));
+    }
+    return now;
+  });
   return (
     <Disclosure
       variant="card"
       class="tool"
       data-phase={phase()}
+      data-settled={settled()}
       unmountOnClose
       bodyClass="tool-body"
       summary={

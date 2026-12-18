@@ -14,7 +14,13 @@
     transition:
       background-color var(--al-motion-fast),
       color var(--al-motion-fast),
-      filter var(--al-motion-fast);
+      filter var(--al-motion-fast),
+      transform var(--al-motion-fast);
+  }
+
+  /* A press is felt. Under reduced motion the reset makes this instant, which is still a cue. */
+  .btn:active:not(:disabled) {
+    transform: scale(0.97);
   }
 
   .btn:hover:not(:disabled) {

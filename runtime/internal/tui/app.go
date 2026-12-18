@@ -306,6 +306,9 @@ func (a *TuiApp) processBatch(msgs []uiMsg) (flushNow, schedule bool) {
 			if a.active == nil || m.sessionID != a.active.ID {
 				continue
 			}
+			if core.IsRequestEvent(m.event.Type) {
+				continue // the TUI shows nothing of them
+			}
 			ApplyEvent(a.state, m.event.KernelEvent)
 			switch m.event.Type {
 			case core.EventTextDelta, core.EventReasoningDelta, core.EventToolUpdate, core.EventTaskUpdate, core.EventQueueChanged:
