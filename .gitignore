@@ -8,7 +8,17 @@ runtime/bin/
 runtime/*.exe
 runtime/internal/server/panel_dist/index.html
 
-# Wails desktop shell: the panel copy that gets embedded, the bindings Wails generates, and its build output
+# Wails desktop shell: the panel copy that gets embedded, the bindings Wails generates, its build output, and
+# the files it writes into build/ from its own templates (the ones changed for Albiagent are committed)
 runtime/desktop/frontend/*
 !runtime/desktop/frontend/.gitkeep
 runtime/desktop/build/bin/
+runtime/desktop/build/windows/icon.ico
+runtime/desktop/build/windows/wails.exe.manifest
+runtime/desktop/build/windows/installer/wails_tools.nsh
+runtime/desktop/build/windows/installer/tmp/
+runtime/desktop/*-res.syso
+
+# The desktop packages: package.ps1 writes them here, and the release workflow downloads them here for GoReleaser,
+# which refuses to run when git sees an untracked file
+desktop-dist/

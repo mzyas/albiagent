@@ -78,15 +78,13 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
-      # Some Go tests (the server's panel lookup, the desktop shell's CSP check) read the built panel.
+      # Some Go tests (the server's panel lookup) read the built panel.
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - uses: actions/setup-go@v7
         with:
           go-version-file: runtime/go.mod
-          cache-dependency-path: |
-            runtime/go.sum
-            runtime/desktop/go.sum
+          cache-dependency-path: runtime/go.sum
       - name: Check Go formatting
         if: runner.os == 'Linux'
         working-directory: runtime
@@ -130,12 +128,35 @@ jobs:
         if: runner.os != 'Linux'
         working-directory: runtime
         run: go test ./...
-      # runtime/desktop is a module of its own (Wails), so the steps above skip it. It needs a WebView:
-      # Windows has one, Linux would need CGO and WebKitGTK. The panel is already built, which one of its tests uses.
-      - name: Vet and test the desktop shell
-        if: runner.os == 'Windows'
+
+  # runtime/desktop is a module of its own (Wails), so the go job skips it. It needs a WebView: Windows has one,
+  # Linux would need CGO and WebKitGTK.
+  desktop:
+    # windows-latest has no NSIS, which builds the installer.
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      # The shell embeds the built panel, and one of its tests reads it.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime/go.mod
+          cache-dependency-path: |
+            runtime/go.sum
+            runtime/desktop/go.sum
+      - run: go vet ./...
         working-directory: runtime/desktop
-        shell: bash
-        run: |
-          go vet ./...
-          go test ./...
+      - run: go test ./...
+        working-directory: runtime/desktop
+      # The Wails command line can stop working with a new Go while vet and test still pass, so build the real
+      # packages, as a release does.
+      - name: Build the packages
+        shell: pwsh
+        run: ./runtime/desktop/package.ps1

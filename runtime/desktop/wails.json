@@ -7,5 +7,12 @@
   "frontend:build": "",
   "author": {
     "name": "mzyas"
+  },
+  "info": {
+    "companyName": "mzyas",
+    "productName": "Albiagent",
+    "productVersion": "0.0.0",
+    "copyright": "Copyright (c) 2026 mzyas",
+    "comments": "https://github.com/mzyas/albiagent"
   }
 }

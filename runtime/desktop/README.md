@@ -16,12 +16,25 @@ pnpm build
 cp packages/panel/dist/index.html runtime/desktop/frontend/index.html
 ```
 
-3. Build or run with Wails v2 from `runtime/desktop/`:
+3. Build with Wails v2 from `runtime/desktop/`, with the version named in `go.mod` (an older command line may not work
+   with the Go version used here):
 
 ```bash
 cd runtime/desktop
-wails build
+go run github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2) build
 ```
+
+## Packages
+
+`package.ps1` does all of the above on Windows and puts an installer and a zip for amd64 and arm64 into `desktop-dist/`
+in the repository root. It needs PowerShell 7 and, for the installers, [NSIS](https://nsis.sourceforge.io):
+
+```powershell
+pnpm build
+./runtime/desktop/package.ps1 -Version 1.2.0   # -SkipInstaller builds only the zips
+```
+
+The release workflow runs the same script for every `v*` tag.
 
 ## Notes
 

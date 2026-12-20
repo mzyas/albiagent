@@ -3,14 +3,48 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # A manual run builds every target and keeps the archives as a workflow artifact, but publishes nothing.
+  # A manual run builds every target and keeps the archives as workflow artifacts, but publishes nothing.
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  # The desktop shell needs Windows for its installer, so it is packaged first and handed to the release job, which
+  # publishes everything at once. If it fails, nothing is released.
+  desktop:
+    # windows-latest has no NSIS.
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime/go.mod
+          cache-dependency-path: |
+            runtime/go.sum
+            runtime/desktop/go.sum
+      - name: Build the desktop packages
+        shell: pwsh
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+        run: ./runtime/desktop/package.ps1 -Version $env:VERSION
+      - uses: actions/upload-artifact@v7
+        with:
+          name: albiagent-desktop
+          path: desktop-dist/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
+    needs: desktop
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -37,6 +71,11 @@ jobs:
         with:
           go-version-file: runtime/go.mod
           cache-dependency-path: runtime/go.sum
+      # .goreleaser.yaml picks the desktop packages up from here.
+      - uses: actions/download-artifact@v8
+        with:
+          name: albiagent-desktop
+          path: desktop-dist
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"

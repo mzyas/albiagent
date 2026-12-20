@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 
+	"github.com/mzyas/albiagent/runtime/internal/provider"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -12,7 +13,13 @@ import (
 //go:embed all:frontend
 var assets embed.FS
 
+// version is "dev" for a plain build. package.ps1 sets it with -ldflags "-X main.version=<version>".
+var version = "dev"
+
 func main() {
+	// Every request to a model provider names this build in its User-Agent, as the command line does.
+	provider.SetAgentVersion(version)
+
 	app := NewApp()
 
 	err := wails.Run(&options.App{
