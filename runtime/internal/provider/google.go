@@ -88,11 +88,11 @@ func NewGoogleProvider(opts GoogleOptions) *GoogleProvider {
 	}
 
 	baseHeaders := types.CloneHeaders(opts.Headers)
-	httpClient := httpClientOrDefault(opts.HTTPClient)
+	httpClient := providerHTTPClient(opts.HTTPClient, id, opts.AllowPlaintextCredentials)
 	cfg := llmgemini.Config{
 		Name:       id,
 		BaseURL:    baseURL,
-		HTTPClient: bridgeHTTPClient(httpClient, id, opts.AllowPlaintextCredentials),
+		HTTPClient: bridgeHTTPClient(httpClient),
 	}
 	switch auth {
 	case types.AuthModeNone:
@@ -117,7 +117,7 @@ func NewGoogleProvider(opts GoogleOptions) *GoogleProvider {
 		compat:         opts.Compat,
 		thinkingEffort: opts.ThinkingEffort,
 		modelOverrides: opts.ModelOverrides,
-		client:         guardPlaintextCredentials(httpClient, id, opts.AllowPlaintextCredentials), // for the cache calls
+		client:         httpClient, // for the cache calls, which carry the key too
 		cache:          newGoogleCacheIndex(),
 		llmProv:        prov,
 	}

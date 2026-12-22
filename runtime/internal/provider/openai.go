@@ -74,7 +74,7 @@ func NewOpenAIProvider(opts OpenAIOptions) *OpenAIProvider {
 		APIKey:     opts.APIKey,
 		NoAuth:     opts.Auth == types.AuthModeNone,
 		BaseURL:    opts.BaseURL,
-		HTTPClient: bridgeHTTPClient(opts.HTTPClient, opts.ID, opts.AllowPlaintextCredentials),
+		HTTPClient: bridgeHTTPClient(providerHTTPClient(opts.HTTPClient, opts.ID, opts.AllowPlaintextCredentials)),
 	})
 	if opts.Retry != nil {
 		prov = llm.WithRetry(prov, *opts.Retry)

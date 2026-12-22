@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/mzyas/albiagent/runtime/internal/vault"
 	"github.com/mzyas/albiagent/runtime/pkg/llm"
 )
 
@@ -14,13 +16,13 @@ import (
 // vault.RedactError, which keeps Is and nothing else.
 var ErrPlaintextCredentials = errors.New("credentials refused over plaintext HTTP to another machine")
 
-// credentialHeaders are the headers that carry a provider's credentials: those the adapters and the model list
-// put on, and Azure's api-key, which a provider's configured headers may hold.
-var credentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key"}
-
-// guardPlaintextCredentials returns a copy of c whose requests go through plaintextCredentialGuard, or c itself
-// when allow is set (the provider's compat.allowPlaintextCredentials).
-func guardPlaintextCredentials(c *http.Client, providerID string, allow bool) *http.Client {
+// providerHTTPClient is the client a provider sends with: c (DefaultHTTPClient when nil) behind
+// plaintextCredentialGuard, unless allow (the provider's compat.allowPlaintextCredentials). Every provider
+// request goes out through one of these, so none can skip the guard.
+func providerHTTPClient(c *http.Client, providerID string, allow bool) *http.Client {
+	if c == nil {
+		c = DefaultHTTPClient
+	}
 	if allow {
 		return c
 	}
@@ -36,7 +38,7 @@ func guardPlaintextCredentials(c *http.Client, providerID string, allow bool) *h
 // plaintextCredentialGuard refuses, without sending it, a request that would carry credentials over plain
 // http:// to another machine: what openai-go v4 does for its own requests, for every request a provider makes.
 // It is the innermost layer of a provider's client, after every layer that puts a header on, so it sees what
-// goes out: the adapter's key, the provider's configured headers, the per-call URL, and each redirect hop
+// goes out: the adapter's key, the headers bridgeTransport adds, the per-call URL, and each redirect hop
 // (net/http calls the transport again for every hop).
 type plaintextCredentialGuard struct {
 	provider string
@@ -60,17 +62,16 @@ func (g *plaintextCredentialGuard) RoundTrip(req *http.Request) (*http.Response,
 	return g.base.RoundTrip(req)
 }
 
-// exposesCredentials reports whether req carries credentials (a header in credentialHeaders, or the key query
-// parameter Google accepts) over plain http:// to a host that is not this machine.
+// exposesCredentials reports whether req carries credentials over plain http:// to a host that is not this
+// machine: a header the vault takes for one (the same rule that keeps them out of providers.json), or the key
+// query parameter Google accepts.
 func exposesCredentials(req *http.Request) bool {
 	if !strings.EqualFold(req.URL.Scheme, "http") || isLoopbackHost(req.URL.Hostname()) {
 		return false
 	}
 	for name, values := range req.Header {
-		for _, credential := range credentialHeaders {
-			if strings.EqualFold(name, credential) && strings.Join(values, "") != "" {
-				return true
-			}
+		if vault.IsCredentialHeader(name) && slices.ContainsFunc(values, func(v string) bool { return v != "" }) {
+			return true
 		}
 	}
 	return req.URL.Query().Get("key") != ""
@@ -84,4 +85,14 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// unwrapPlaintextRefusal returns the guard's refusal on its own when err is one, as the bridge shows a
+// provider's error (its message alone), without the *url.Error that client.Do puts around it, which repeats the
+// URL, query and all. Any other error comes back as it is.
+func unwrapPlaintextRefusal(err error) error {
+	if refusal, ok := errors.AsType[*llm.Error](err); ok && errors.Is(refusal, ErrPlaintextCredentials) {
+		return &bridgedProviderError{cause: refusal}
+	}
+	return err
 }

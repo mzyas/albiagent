@@ -339,12 +339,10 @@ func withBridgeCallOverride(ctx context.Context, overrideURL string, headers map
 
 // bridgeHTTPClient wraps base so bridgeTransport is the single layer applying
 // per-provider/per-model headers, User-Agent, and per-call endpoint overrides
-// after any inner SDK adapter transport runs. Inside it is
-// plaintextCredentialGuard (unless allowPlaintext), so the guard sees the
-// headers and URL bridgeTransport put on.
-func bridgeHTTPClient(base *http.Client, providerID string, allowPlaintext bool) *http.Client {
-	src := guardPlaintextCredentials(httpClientOrDefault(base), providerID, allowPlaintext)
-	cp := *src
+// after any inner SDK adapter transport runs. base is a providerHTTPClient, so
+// its guard sits inside bridgeTransport and sees what that puts on.
+func bridgeHTTPClient(base *http.Client) *http.Client {
+	cp := *base
 	baseTransport := cp.Transport
 	if baseTransport == nil {
 		baseTransport = http.DefaultTransport

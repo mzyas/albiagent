@@ -150,10 +150,3 @@ func readErrorSnippet(r io.Reader, maxRunes int) string {
 	}
 	return trimmed
 }
-
-func httpClientOrDefault(c *http.Client) *http.Client {
-	if c != nil {
-		return c
-	}
-	return DefaultHTTPClient
-}

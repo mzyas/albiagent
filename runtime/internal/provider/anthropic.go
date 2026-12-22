@@ -121,7 +121,7 @@ func NewAnthropicProvider(opts AnthropicOptions) *AnthropicProvider {
 		NoAuth:           noAuth,
 		BaseURL:          baseURL,
 		DefaultMaxTokens: anthropicDefaultMaxTokens,
-		HTTPClient:       bridgeHTTPClient(opts.HTTPClient, id, opts.AllowPlaintextCredentials),
+		HTTPClient:       bridgeHTTPClient(providerHTTPClient(opts.HTTPClient, id, opts.AllowPlaintextCredentials)),
 	})
 	if opts.Retry != nil {
 		prov = llm.WithRetry(prov, *opts.Retry)

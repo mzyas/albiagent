@@ -94,7 +94,7 @@ func NewOpenAIResponsesProvider(opts OpenAIResponsesOptions) *OpenAIResponsesPro
 		compat:         opts.Compat,
 		thinkingEffort: opts.ThinkingEffort,
 		modelOverrides: opts.ModelOverrides,
-		client:         guardPlaintextCredentials(httpClientOrDefault(opts.HTTPClient), id, opts.AllowPlaintextCredentials),
+		client:         providerHTTPClient(opts.HTTPClient, id, opts.AllowPlaintextCredentials),
 	}
 }
 
@@ -198,8 +198,7 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		// For the refusal of plaintextCredentialGuard: its message alone, not the *url.Error around it.
-		return types.TurnResult{}, wrapBridgeError("OpenAI Responses API error", err)
+		return types.TurnResult{}, unwrapPlaintextRefusal(err)
 	}
 	defer resp.Body.Close()
 

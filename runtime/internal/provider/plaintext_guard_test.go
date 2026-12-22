@@ -7,7 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -17,35 +17,18 @@ import (
 
 const plaintextTestKey = "sk-plaintext-test-0123456789"
 
-// fakeNetwork stands in for the network: it records what reaches it and answers each request with a 400, so a
+// fakeNetwork stands in for the network: it counts what reaches it and answers each request with a 400, so a
 // test sees whether a request went out without dialing anything.
-type fakeNetwork struct {
-	mu   sync.Mutex
-	sent []*http.Request
-}
+type fakeNetwork struct{ sent atomic.Int32 }
 
 func (n *fakeNetwork) RoundTrip(req *http.Request) (*http.Response, error) {
-	n.mu.Lock()
-	n.sent = append(n.sent, req)
-	n.mu.Unlock()
+	n.sent.Add(1)
 	return &http.Response{
 		StatusCode: http.StatusBadRequest,
 		Header:     http.Header{"Content-Type": {"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"stop here"}}`)),
 		Request:    req,
 	}, nil
-}
-
-func (n *fakeNetwork) count() int {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return len(n.sent)
-}
-
-func (n *fakeNetwork) reset() {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.sent = nil
 }
 
 // fakeDefaultNetwork points DefaultHTTPClient at a fakeNetwork for one test, so providers built from a
@@ -106,6 +89,7 @@ func TestPlaintextCredentialGuardRule(t *testing.T) {
 
 		{"http://gateway.lan/v1", nil, false},
 		{"http://gateway.lan/v1", http.Header{"Authorization": {""}}, false},
+		{"http://gateway.lan/v1beta", http.Header{"X-Goog-Api-Client": {"genai-go/1"}}, false}, // what genai sends anyway
 		{"http://gateway.lan/v1?key=", nil, false},
 		{"https://gateway.lan/v1", auth, false},
 		{"http://localhost:8080/v1", auth, false},
@@ -128,14 +112,14 @@ func TestPlaintextCredentialGuardRule(t *testing.T) {
 			_ = resp.Body.Close()
 		}
 		if !tc.refused {
-			if err != nil || network.count() != 1 {
-				t.Errorf("%s %v: want it sent, got err %v after %d requests", tc.url, tc.header, err, network.count())
+			if err != nil || network.sent.Load() != 1 {
+				t.Errorf("%s %v: want it sent, got err %v after %d requests", tc.url, tc.header, err, network.sent.Load())
 			}
 			continue
 		}
 		assertPlaintextRefusal(t, tc.url, err)
-		if network.count() != 0 {
-			t.Errorf("%s: %d requests went out", tc.url, network.count())
+		if network.sent.Load() != 0 {
+			t.Errorf("%s: %d requests went out", tc.url, network.sent.Load())
 		}
 		if !body.closed {
 			t.Errorf("%s: the refused request's body was left open", tc.url)
@@ -143,31 +127,42 @@ func TestPlaintextCredentialGuardRule(t *testing.T) {
 	}
 }
 
-// The refusal comes back from client.Do inside a *url.Error, which repeats the URL, key query and all. It is
-// still recognised behind vault.RedactError, and wrapBridgeError shows it without the URL.
-func TestPlaintextRefusalSurvivesRedaction(t *testing.T) {
-	network := &fakeNetwork{}
-	client := guardPlaintextCredentials(&http.Client{Transport: network}, "gw", false)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://gateway.lan/v1beta/models?key="+plaintextTestKey, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+// do sends req with client and returns the error, closing any response.
+func do(client *http.Client, req *http.Request) error {
 	resp, err := client.Do(req)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
-	if err == nil || network.count() != 0 {
-		t.Fatalf("want a refusal before the network, got %v after %d requests", err, network.count())
+	return err
+}
+
+// The refusal comes back from client.Do inside a *url.Error, which repeats the URL, key query and all. It is
+// still recognised behind vault.RedactError, and unwrapPlaintextRefusal shows it without the URL.
+func TestPlaintextRefusalSurvivesRedaction(t *testing.T) {
+	network := &fakeNetwork{}
+	client := providerHTTPClient(&http.Client{Transport: network}, "gw", false)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://gateway.lan/v1beta/models?key="+plaintextTestKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = do(client, req)
+	if err == nil || network.sent.Load() != 0 {
+		t.Fatalf("want a refusal before the network, got %v after %d requests", err, network.sent.Load())
 	}
 	redacted := vault.RedactError(err, plaintextTestKey)
 	if strings.Contains(redacted.Error(), plaintextTestKey) || !errors.Is(redacted, ErrPlaintextCredentials) {
 		t.Fatalf("after redaction: %v (still the refusal: %v)", redacted, errors.Is(redacted, ErrPlaintextCredentials))
 	}
-	assertPlaintextRefusal(t, "wrapBridgeError", wrapBridgeError("", err))
-	if msg := wrapBridgeError("", err).Error(); strings.Contains(msg, "?key") {
-		t.Fatalf("wrapBridgeError kept the URL: %s", msg)
+	unwrapped := unwrapPlaintextRefusal(err)
+	assertPlaintextRefusal(t, "unwrapPlaintextRefusal", unwrapped)
+	if strings.Contains(unwrapped.Error(), "?key") {
+		t.Fatalf("unwrapPlaintextRefusal kept the URL: %s", unwrapped)
 	}
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // net/http calls the transport again for each redirect hop, so a hop to plain http:// is checked too, here with
 // a client that follows any redirect.
@@ -182,140 +177,95 @@ func TestPlaintextCredentialGuardSeesEachRedirectHop(t *testing.T) {
 			Request:    req,
 		}, nil
 	})
-	client := guardPlaintextCredentials(&http.Client{Transport: base}, "gw", false)
+	client := providerHTTPClient(&http.Client{Transport: base}, "gw", false)
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://gateway.lan/v1/models", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("X-Api-Key", plaintextTestKey)
-	resp, err := client.Do(req)
-	if resp != nil {
-		_ = resp.Body.Close()
-	}
-	assertPlaintextRefusal(t, "the plain hop", wrapBridgeError("", err))
+	assertPlaintextRefusal(t, "the plain hop", unwrapPlaintextRefusal(do(client, req)))
 	if len(hops) != 1 {
 		t.Fatalf("hops that went out: %q, want only the https:// one", hops)
 	}
 }
 
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
-// Every wire API, built the way the registry builds it: a key, or an auth header from providers.json, goes to
-// another machine over https:// only, unless the provider's compat allows it.
+// Every wire API, built the way the registry builds it, for a turn and for the model list: a key goes to another
+// machine over https:// only, unless the provider's compat allows it.
 func TestProvidersRefuseCredentialsOverPlaintext(t *testing.T) {
 	network := fakeDefaultNetwork(t)
-	configured := "Bearer " + plaintextTestKey
+	header := "Bearer " + plaintextTestKey
 	yes := true
 	const remote = "http://192.0.2.10/v1"
 
+	cases := []struct {
+		name    string
+		cfg     ResolvedProviderConfig
+		refused bool
+	}{
+		{"a key", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: remote}, true},
+		{"a bearer token", ResolvedProviderConfig{Auth: types.AuthModeBearer, APIKey: plaintextTestKey, BaseURL: remote}, true},
+		// The vault keeps such headers out of providers.json. Here one stands for any header put on after the
+		// adapter (by bridgeTransport), which the guard must still see.
+		{"a configured auth header", ResolvedProviderConfig{
+			Auth: types.AuthModeNone, BaseURL: remote, Headers: types.ProviderHeaders{"Authorization": &header},
+		}, true},
+		{"a key in the base URL", ResolvedProviderConfig{Auth: types.AuthModeNone, BaseURL: remote + "?key=" + plaintextTestKey}, true},
+
+		{"no credentials", ResolvedProviderConfig{Auth: types.AuthModeNone, BaseURL: remote}, false},
+		{"a key to 127.0.0.1", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: "http://127.0.0.1:9/v1"}, false},
+		{"a key to localhost", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: "http://localhost:9/v1"}, false},
+		{"a key to [::1]", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: "http://[::1]:9/v1"}, false},
+		{"a key, allowed", ResolvedProviderConfig{
+			Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: remote,
+			Compat: vault.ProviderCompat{AllowPlaintextCredentials: &yes},
+		}, false},
+	}
 	for _, api := range []types.WireAPI{
 		types.WireAPIAnthropicMessages,
 		types.WireAPIOpenAICompletions,
 		types.WireAPIOpenAIResponses,
 		types.WireAPIGoogleGenerativeAI,
 	} {
-		cases := []struct {
-			name    string
-			cfg     ResolvedProviderConfig
-			refused bool
-		}{
-			{"a key", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: remote}, true},
-			{"a bearer token", ResolvedProviderConfig{Auth: types.AuthModeBearer, APIKey: plaintextTestKey, BaseURL: remote}, true},
-			{"an auth header from providers.json", ResolvedProviderConfig{
-				Auth: types.AuthModeNone, BaseURL: remote, Headers: types.ProviderHeaders{"Authorization": &configured},
-			}, true},
-			{"a key in the base URL", ResolvedProviderConfig{Auth: types.AuthModeNone, BaseURL: remote + "?key=" + plaintextTestKey}, true},
-
-			{"no credentials", ResolvedProviderConfig{Auth: types.AuthModeNone, BaseURL: remote}, false},
-			{"a key to 127.0.0.1", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: "http://127.0.0.1:9/v1"}, false},
-			{"a key to localhost", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: "http://localhost:9/v1"}, false},
-			{"a key, allowed", ResolvedProviderConfig{
-				Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: remote,
-				Compat: vault.ProviderCompat{AllowPlaintextCredentials: &yes},
-			}, false},
-		}
 		for _, tc := range cases {
-			what := string(api) + ", " + tc.name
-			network.reset()
 			cfg := tc.cfg
 			cfg.ID, cfg.API, cfg.Model = "gw", api, "m"
-			p := CreateProviderFromConfig(cfg)
-			_, err := p.RunTurn(context.Background(), types.TurnRequest{
-				Model:    "m",
-				Messages: []types.Message{{Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}}},
-			}, func(types.StreamEvent) {})
-			if !tc.refused {
-				if network.count() == 0 {
-					t.Errorf("%s: nothing went out (err %v)", what, err)
-				}
-				continue
+			calls := map[string]func() error{
+				"a turn": func() error {
+					_, err := CreateProviderFromConfig(cfg).RunTurn(context.Background(), types.TurnRequest{
+						Model:    "m",
+						Messages: []types.Message{userText("hi")},
+					}, func(types.StreamEvent) {})
+					return err
+				},
+				"the model list": func() error {
+					_, err := ListModels(context.Background(), nil, cfg)
+					return err
+				},
 			}
-			assertPlaintextRefusal(t, what, err)
-			if network.count() != 0 {
-				t.Errorf("%s: %d requests went out", what, network.count())
+			for call, run := range calls {
+				what := string(api) + ", " + call + ", " + tc.name
+				network.sent.Store(0)
+				err := run()
+				if !tc.refused {
+					if network.sent.Load() == 0 {
+						t.Errorf("%s: nothing went out (err %v)", what, err)
+					}
+					continue
+				}
+				assertPlaintextRefusal(t, what, err)
+				if network.sent.Load() != 0 {
+					t.Errorf("%s: %d requests went out", what, network.sent.Load())
+				}
 			}
 		}
 	}
 }
 
-func TestListModelsRefusesCredentialsOverPlaintext(t *testing.T) {
-	network := &fakeNetwork{}
-	client := &http.Client{Transport: network}
-	configured := "Bearer " + plaintextTestKey
-	yes := true
-	const remote = "http://192.0.2.10/v1"
-
-	for _, api := range []types.WireAPI{
-		types.WireAPIAnthropicMessages,
-		types.WireAPIOpenAICompletions,
-		types.WireAPIOpenAIResponses,
-		types.WireAPIGoogleGenerativeAI,
-	} {
-		cases := []struct {
-			name    string
-			cfg     ResolvedProviderConfig
-			refused bool
-		}{
-			{"a key", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: remote}, true},
-			{"an auth header from providers.json", ResolvedProviderConfig{
-				Auth: types.AuthModeNone, BaseURL: remote, Headers: types.ProviderHeaders{"Authorization": &configured},
-			}, true},
-			{"a key in the base URL", ResolvedProviderConfig{Auth: types.AuthModeNone, BaseURL: remote + "?key=" + plaintextTestKey}, true},
-
-			{"no credentials", ResolvedProviderConfig{Auth: types.AuthModeNone, BaseURL: remote}, false},
-			{"a key to [::1]", ResolvedProviderConfig{Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: "http://[::1]:9/v1"}, false},
-			{"a key, allowed", ResolvedProviderConfig{
-				Auth: types.AuthModeAPIKey, APIKey: plaintextTestKey, BaseURL: remote,
-				Compat: vault.ProviderCompat{AllowPlaintextCredentials: &yes},
-			}, false},
-		}
-		for _, tc := range cases {
-			what := string(api) + ", " + tc.name
-			network.reset()
-			cfg := tc.cfg
-			cfg.ID, cfg.API = "gw", api
-			_, err := ListModels(context.Background(), client, cfg)
-			if !tc.refused {
-				if network.count() == 0 {
-					t.Errorf("%s: nothing went out (err %v)", what, err)
-				}
-				continue
-			}
-			assertPlaintextRefusal(t, what, err)
-			if network.count() != 0 {
-				t.Errorf("%s: %d requests went out", what, network.count())
-			}
-		}
-	}
-}
-
-// The calls about Google's explicit cache carry the key as well, on a client of their own.
+// The calls about Google's explicit cache carry the key as well.
 func TestGoogleCacheCallsRefuseCredentialsOverPlaintext(t *testing.T) {
 	network := &fakeNetwork{}
 	for _, allow := range []bool{false, true} {
-		network.reset()
+		network.sent.Store(0)
 		p := NewGoogleProvider(GoogleOptions{
 			APIKey:                    plaintextTestKey,
 			BaseURL:                   "http://192.0.2.10/v1beta",
@@ -324,14 +274,14 @@ func TestGoogleCacheCallsRefuseCredentialsOverPlaintext(t *testing.T) {
 		})
 		err := p.googleCacheCall(context.Background(), http.MethodPost, "http://192.0.2.10/v1beta/cachedContents", map[string]any{}, nil, nil)
 		if allow {
-			if network.count() != 1 {
-				t.Errorf("allowed: %d requests went out, want 1 (err %v)", network.count(), err)
+			if network.sent.Load() != 1 {
+				t.Errorf("allowed: %d requests went out, want 1 (err %v)", network.sent.Load(), err)
 			}
 			continue
 		}
-		assertPlaintextRefusal(t, "a cache call", wrapBridgeError("", err))
-		if network.count() != 0 {
-			t.Errorf("%d cache requests went out", network.count())
+		assertPlaintextRefusal(t, "a cache call", unwrapPlaintextRefusal(err))
+		if network.sent.Load() != 0 {
+			t.Errorf("%d cache requests went out", network.sent.Load())
 		}
 	}
 }
