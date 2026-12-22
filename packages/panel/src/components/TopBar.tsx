@@ -26,41 +26,42 @@ export function TopBar() {
         <Logo />
         <span>Albiagent</span>
       </div>
-      <RunPhase />
-      <Show when={chat.ready}>
-        <Switch>
-          <Match when={chat.workspaceMode === "none"}>
-            <Button
-              variant="ghost"
-              size="sm"
-              class="workspace-chip-btn"
-              disabled={chat.status === "running"}
-              title="Attach a workspace folder to read or save files"
-              onClick={() => setWorkspaceDialogOpen(true)}
-            >
-              + Add workspace
-            </Button>
-          </Match>
-          <Match when={chat.workspaceMode === "general" && chat.cwd}>
-            <Button
-              variant="ghost"
-              size="sm"
-              class="workspace-chip-btn"
-              disabled={chat.status === "running"}
-              title={`${chat.cwd} (General mode — click to enable Coding mode)`}
-              onClick={() => setWorkspaceDialogOpen(true)}
-            >
-              {folderName(chat.cwd)} · General
-            </Button>
-          </Match>
-          <Match when={chat.cwd}>
-            <span class="workspace-chip" title={`${chat.cwd} (Coding mode)`}>
-              {folderName(chat.cwd)} · Coding
-            </span>
-          </Match>
-        </Switch>
-      </Show>
-      <span class="spacer" />
+      <div class="topbar-status">
+        <RunPhase />
+        <Show when={chat.ready}>
+          <Switch>
+            <Match when={chat.workspaceMode === "none"}>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="workspace-chip-btn"
+                disabled={chat.status === "running"}
+                title="Attach a workspace folder to read or save files"
+                onClick={() => setWorkspaceDialogOpen(true)}
+              >
+                + Add workspace
+              </Button>
+            </Match>
+            <Match when={chat.workspaceMode === "general" && chat.cwd}>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="workspace-chip-btn"
+                disabled={chat.status === "running"}
+                title={`${chat.cwd} (General mode — click to enable Coding mode)`}
+                onClick={() => setWorkspaceDialogOpen(true)}
+              >
+                {folderName(chat.cwd)} · General
+              </Button>
+            </Match>
+            <Match when={chat.cwd}>
+              <span class="workspace-chip" title={`${chat.cwd} (Coding mode)`}>
+                {folderName(chat.cwd)} · Coding
+              </span>
+            </Match>
+          </Switch>
+        </Show>
+      </div>
       <ModelSwitcher />
       <Button
         class="pane-toggle"
