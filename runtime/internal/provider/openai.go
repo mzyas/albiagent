@@ -42,6 +42,9 @@ type OpenAIOptions struct {
 	ModelOverrides map[string]OpenAIModelOverride
 	HTTPClient     *http.Client
 	Retry          *llm.RetryConfig
+	// AllowPlaintextCredentials lets the credentials go over plain http:// to another machine (see
+	// plaintextCredentialGuard).
+	AllowPlaintextCredentials bool
 }
 
 // OpenAIProvider implements the openai-completions protocol via pkg/llm/openai.
@@ -71,7 +74,7 @@ func NewOpenAIProvider(opts OpenAIOptions) *OpenAIProvider {
 		APIKey:     opts.APIKey,
 		NoAuth:     opts.Auth == types.AuthModeNone,
 		BaseURL:    opts.BaseURL,
-		HTTPClient: bridgeHTTPClient(opts.HTTPClient),
+		HTTPClient: bridgeHTTPClient(opts.HTTPClient, opts.ID, opts.AllowPlaintextCredentials),
 	})
 	if opts.Retry != nil {
 		prov = llm.WithRetry(prov, *opts.Retry)
@@ -121,6 +124,8 @@ func responsesForToolTurns(opts OpenAIOptions) *OpenAIResponsesProvider {
 		ThinkingEffort: opts.ThinkingEffort,
 		ModelOverrides: overrides,
 		HTTPClient:     opts.HTTPClient,
+
+		AllowPlaintextCredentials: opts.AllowPlaintextCredentials,
 	})
 }
 

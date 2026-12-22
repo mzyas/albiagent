@@ -287,6 +287,11 @@ func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.P
 	}
 }
 
+// allowPlaintextCredentials reports whether cfg lets credentials go over plain http:// to another machine.
+func allowPlaintextCredentials(cfg ResolvedProviderConfig) bool {
+	return cfg.Compat.AllowPlaintextCredentials != nil && *cfg.Compat.AllowPlaintextCredentials
+}
+
 // CreateProviderFromConfig constructs one of the built-in wire adapters.
 func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 	switch cfg.API {
@@ -315,6 +320,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         anthropicCompatFromVault(cfg.Compat),
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
+
+			AllowPlaintextCredentials: allowPlaintextCredentials(cfg),
 		}
 		if cfg.Auth == types.AuthModeBearer {
 			opts.AuthToken = cfg.APIKey
@@ -348,6 +355,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         openAIResponsesCompatFromVault(cfg.Compat),
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
+
+			AllowPlaintextCredentials: allowPlaintextCredentials(cfg),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
@@ -379,6 +388,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         googleCompatFromVault(cfg.Compat),
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
+
+			AllowPlaintextCredentials: allowPlaintextCredentials(cfg),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
@@ -410,6 +421,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         openAICompatFromVault(cfg.Compat),
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
+
+			AllowPlaintextCredentials: allowPlaintextCredentials(cfg),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey

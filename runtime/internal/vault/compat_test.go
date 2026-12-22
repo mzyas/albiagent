@@ -181,3 +181,66 @@ func TestResponsesCompatDeveloperInstructionsSwitch(t *testing.T) {
 		t.Fatal("developerInstructions must be rejected for a protocol that has no such thing")
 	}
 }
+
+// allowPlaintextCredentials is one switch for every wire API, and for the provider as a whole: its model list and
+// its client are not per model.
+func TestCompatAllowPlaintextCredentialsSwitch(t *testing.T) {
+	entry := func(api string, compat map[string]any, models ...any) map[string]any {
+		out := map[string]any{
+			"api":          api,
+			"baseURL":      "http://gateway.lan:8080/v1",
+			"auth":         "api-key",
+			"defaultModel": "m",
+			"compat":       compat,
+		}
+		if len(models) > 0 {
+			out["models"] = models
+		}
+		return out
+	}
+	resolve := func(id string, raw map[string]any) ResolvedProviderDefinition {
+		t.Helper()
+		clean, err := ValidateProviderEntryMap(id, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		def, err := resolveOne(id, &clean)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return def
+	}
+
+	for _, api := range []string{"anthropic-messages", "openai-completions", "openai-responses", "google-generative-ai"} {
+		if got := resolve("gw", entry(api, map[string]any{})).Compat.AllowPlaintextCredentials; got != nil {
+			t.Errorf("%s: an entry that does not mention it must leave it unset, got %v", api, *got)
+		}
+		for _, want := range []bool{true, false} {
+			got := resolve("gw", entry(api, map[string]any{"allowPlaintextCredentials": want})).Compat.AllowPlaintextCredentials
+			if got == nil || *got != want {
+				t.Errorf("%s: allowPlaintextCredentials: %v was lost on the way through: %v", api, want, got)
+			}
+		}
+		if _, err := ValidateProviderEntryMap("gw", entry(api, map[string]any{"allowPlaintextCredentials": "yes"})); err == nil {
+			t.Errorf("%s: a value that is not a boolean must be rejected", api)
+		}
+		model := map[string]any{"id": "m", "compat": map[string]any{"allowPlaintextCredentials": true}}
+		if _, err := ValidateProviderEntryMap("gw", entry(api, map[string]any{}, model)); err == nil {
+			t.Errorf("%s: a model's compat must not take it", api)
+		}
+	}
+
+	// An override of a built-in provider keeps the built-in compat and adds the switch.
+	builtin := resolve("anthropic", map[string]any{"compat": map[string]any{"allowPlaintextCredentials": true}})
+	if got := builtin.Compat.AllowPlaintextCredentials; got == nil || !*got {
+		t.Fatalf("a built-in override lost allowPlaintextCredentials: %v", got)
+	}
+	if builtin.Compat.ThinkingMode == "" {
+		t.Fatal("a built-in override lost the built-in compat")
+	}
+	cloned := cloneCompat(builtin.Compat)
+	*cloned.AllowPlaintextCredentials = false
+	if !*builtin.Compat.AllowPlaintextCredentials {
+		t.Fatal("cloneCompat shares the switch with the original")
+	}
+}

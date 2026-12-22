@@ -43,7 +43,7 @@ const (
 func ListModels(ctx context.Context, client *http.Client, cfg ResolvedProviderConfig) ([]ModelInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, modelListTimeout)
 	defer cancel()
-	client = httpClientOrDefault(client)
+	client = guardPlaintextCredentials(httpClientOrDefault(client), cfg.ID, allowPlaintextCredentials(cfg))
 
 	out := []ModelInfo{}
 	seen := map[string]bool{}
@@ -99,7 +99,9 @@ func getModelsPage(ctx context.Context, client *http.Client, cfg ResolvedProvide
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, err
+		// For the refusal of plaintextCredentialGuard: its message alone, not the *url.Error around it, which
+		// repeats the URL, query and all.
+		return nil, 0, wrapBridgeError("", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

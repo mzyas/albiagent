@@ -34,6 +34,9 @@ type AnthropicOptions struct {
 	ThinkingEffort string
 	HTTPClient     *http.Client
 	Retry          *llm.RetryConfig
+	// AllowPlaintextCredentials lets the credentials go over plain http:// to another machine (see
+	// plaintextCredentialGuard).
+	AllowPlaintextCredentials bool
 }
 
 // AnthropicCompat configures Anthropic Messages wire behavior.
@@ -118,7 +121,7 @@ func NewAnthropicProvider(opts AnthropicOptions) *AnthropicProvider {
 		NoAuth:           noAuth,
 		BaseURL:          baseURL,
 		DefaultMaxTokens: anthropicDefaultMaxTokens,
-		HTTPClient:       bridgeHTTPClient(opts.HTTPClient),
+		HTTPClient:       bridgeHTTPClient(opts.HTTPClient, id, opts.AllowPlaintextCredentials),
 	})
 	if opts.Retry != nil {
 		prov = llm.WithRetry(prov, *opts.Retry)

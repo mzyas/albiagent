@@ -106,6 +106,26 @@ func TestProviderModelsHTTPRoute(t *testing.T) {
 	}
 }
 
+// A key that would go over plain http:// to another machine is refused before anything is sent: a 400 that says
+// how to allow it, without the key.
+func TestProviderModelsRefusesAKeyOverPlaintext(t *testing.T) {
+	const key = "sk-plaintext-route-0123456789"
+	srv, base, _ := startSecretsPanel(t)
+
+	if code, _, body := httpJSON(t, base, http.MethodPost, "/providers", srv.Token, map[string]any{
+		"id": "lan", "api": "openai-completions", "baseURL": "http://192.0.2.10/v1", "defaultModel": "m",
+	}); code != 200 {
+		t.Fatalf("add provider: %d %s", code, body)
+	}
+	if code, _, body := httpJSON(t, base, http.MethodPost, "/secrets/provider", srv.Token, map[string]any{"provider": "lan", "apiKey": key}); code != 200 {
+		t.Fatalf("set key: %d %s", code, body)
+	}
+	code, _, body := httpReq(t, base, http.MethodGet, "/providers/lan/models", srv.Token, "", nil)
+	if code != 400 || !strings.Contains(body, "allowPlaintextCredentials") || strings.Contains(body, key) {
+		t.Fatalf("a key over plain http://: %d %s", code, body)
+	}
+}
+
 func TestProbeProviderModelsHTTPRoute(t *testing.T) {
 	const unsavedKey = "sk-probe-unsaved-0123456789abcdef"
 

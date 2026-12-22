@@ -47,6 +47,9 @@ type OpenAIResponsesOptions struct {
 	ThinkingEffort string
 	ModelOverrides map[string]OpenAIResponsesModelOverride
 	HTTPClient     *http.Client
+	// AllowPlaintextCredentials lets the credentials go over plain http:// to another machine (see
+	// plaintextCredentialGuard).
+	AllowPlaintextCredentials bool
 }
 
 // OpenAIResponsesProvider implements the openai-responses SSE protocol using stdlib net/http.
@@ -91,7 +94,7 @@ func NewOpenAIResponsesProvider(opts OpenAIResponsesOptions) *OpenAIResponsesPro
 		compat:         opts.Compat,
 		thinkingEffort: opts.ThinkingEffort,
 		modelOverrides: opts.ModelOverrides,
-		client:         httpClientOrDefault(opts.HTTPClient),
+		client:         guardPlaintextCredentials(httpClientOrDefault(opts.HTTPClient), id, opts.AllowPlaintextCredentials),
 	}
 }
 
@@ -195,7 +198,8 @@ func (p *OpenAIResponsesProvider) RunTurn(ctx context.Context, req types.TurnReq
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		return types.TurnResult{}, err
+		// For the refusal of plaintextCredentialGuard: its message alone, not the *url.Error around it.
+		return types.TurnResult{}, wrapBridgeError("OpenAI Responses API error", err)
 	}
 	defer resp.Body.Close()
 

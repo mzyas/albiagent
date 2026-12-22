@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -15,7 +16,9 @@ import (
 // nothing is stored.
 //
 // A provider that cannot make requests (no key, locked vault, a base URL that fails the checks) gets the same
-// reason the panel already shows for it. One that is asked and refuses is a 502 with its answer, redacted.
+// reason the panel already shows for it. One that is asked and refuses is a 502 with its answer, redacted. A
+// key that would go over plain http:// to another machine is a 400: the request is not sent (see
+// provider.ErrPlaintextCredentials).
 func (s *PanelServer) handleProviderModels(w http.ResponseWriter, r *http.Request, id string) {
 	secrets := s.opts.Secrets
 	if secrets.Config == nil {
@@ -196,8 +199,12 @@ func (s *PanelServer) handleProbeProviderModels(w http.ResponseWriter, r *http.R
 func replyProviderModels(w http.ResponseWriter, r *http.Request, id string, cfg provider.ResolvedProviderConfig) {
 	models, err := provider.ListModels(r.Context(), nil, cfg)
 	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, provider.ErrPlaintextCredentials) {
+			status = http.StatusBadRequest // refused here: the provider was never asked
+		}
 		msg := strings.TrimSpace(vault.RedactError(err, cfg.APIKey).Error())
-		replyJSON(w, http.StatusBadGateway, map[string]string{"error": msg})
+		replyJSON(w, status, map[string]string{"error": msg})
 		return
 	}
 	res := map[string]any{"models": models}
