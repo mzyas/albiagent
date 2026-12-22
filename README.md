@@ -9,9 +9,13 @@
 
 早期开发中，接口可能随时变化。
 
+## 下载
+
+[Releases](https://github.com/mzyas/albiagent/releases) 里有命令行版（Linux、Windows）和 Windows 桌面版（较早的版本只有命令行版）。桌面版有安装包（`…_setup.exe`，装到当前用户，不需要管理员权限）和免安装的 zip，两者和命令行版共用密钥与会话。程序没有签名，Windows 的 SmartScreen 会提示，需要手动放行。
+
 ## 快速开始
 
-需要 Go（版本见 [`runtime/go.mod`](runtime/go.mod)）和 Node + pnpm（只用来构建面板）。
+从源码构建需要 Go（版本见 [`runtime/go.mod`](runtime/go.mod)）和 Node + pnpm（只用来构建面板）。
 
 ```bash
 pnpm install

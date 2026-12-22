@@ -2,7 +2,8 @@
 #
 # The panel must already be in runtime/internal/server/panel_dist/index.html (git ignores it), or the binary
 # starts without a GUI. The workflow builds and copies it before this runs; see runtime/AGENTS.md to do it by hand.
-# The Wails desktop shell (runtime/desktop) is a module of its own and is not built here.
+# The Wails desktop shell (runtime/desktop) is a module of its own and is not built here: runtime/desktop/package.ps1
+# builds its packages on Windows, and this only adds what it finds in desktop-dist/ to the checksums and the release.
 version: 2
 
 project_name: albiagent
@@ -34,6 +35,8 @@ archives:
 
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: ./desktop-dist/*
 
 changelog:
   use: github-native
@@ -41,3 +44,5 @@ changelog:
 release:
   # A tag with a suffix (v1.2.0-rc.1) is published as a pre-release.
   prerelease: auto
+  extra_files:
+    - glob: ./desktop-dist/*
