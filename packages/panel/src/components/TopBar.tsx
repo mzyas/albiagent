@@ -1,14 +1,18 @@
 import { Match, Show, Switch } from "solid-js";
 import { folderName } from "../lib/workspace.ts";
+import { vaultAttention } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
-import { paneOpen, setPaneOpen, setSidebarOpen, setWorkspaceDialogOpen, sidebarOpen } from "../state/ui.ts";
+import { isNarrow, paneOpen, setPaneOpen, setSidebarOpen, setWorkspaceDialogOpen, sidebarOpen } from "../state/ui.ts";
 import { changes, dataOf } from "../state/workspace.ts";
-import { Badge, Button } from "../ui/index.ts";
+import { Badge, Button, Dot } from "../ui/index.ts";
 import { Logo } from "./Logo.tsx";
 import { ModelSwitcher } from "./ModelSwitcher.tsx";
 import { RunPhase } from "./RunPhase.tsx";
 
 export function TopBar() {
+  /** Settings needs attention, and neither the sidebar nor the floating Settings button (see App) is there to say so. */
+  const settingsAlert = () => !sidebarOpen() && isNarrow() && vaultAttention(chat.provider).needed;
+
   return (
     <header class="topbar" data-offline={chat.connected ? undefined : "true"}>
       <Button
@@ -16,11 +20,14 @@ export function TopBar() {
         iconOnly
         class="sidebar-toggle"
         aria-pressed={sidebarOpen()}
-        aria-label={sidebarOpen() ? "Hide the sessions" : "Show the sessions"}
+        aria-label={`${sidebarOpen() ? "Hide" : "Show"} the sessions${settingsAlert() ? " (Settings needs attention)" : ""}`}
         title="Sessions"
         onClick={() => setSidebarOpen(!sidebarOpen())}
       >
         ☰
+        <Show when={settingsAlert()}>
+          <Dot tone="attention" class="sidebar-toggle-alert" />
+        </Show>
       </Button>
       <div class="brand">
         <Logo />

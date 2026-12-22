@@ -12,6 +12,8 @@
     padding: var(--al-surface-gap);
     background-color: var(--al-bg-canvas);
     background-image: var(--al-surface-aurora);
+    --settings-fab-size: 40px;
+    --settings-fab-inset: 16px;
   }
 
   .topbar {
@@ -458,8 +460,15 @@
   }
   .dock > * {
     max-width: var(--al-layout-column);
-    margin-left: auto;
+    margin-left: var(--dock-start, auto);
     margin-right: auto;
+  }
+  /* Centred, unless that would put it under the floating Settings button: then it starts to the right of the
+     button. The button is placed from the window's edge; the dock's content starts the page's and the dock's own
+     padding in from it. */
+  .app[data-settings-fab="true"] .dock {
+    --fab-end: calc(var(--settings-fab-inset) + var(--settings-fab-size) - var(--al-surface-gap) - var(--al-space-4));
+    --dock-start: max((100% - var(--al-layout-column)) / 2, var(--fab-end) + var(--al-space-2));
   }
 
   .approval {
@@ -637,6 +646,18 @@
   }
   .composer textarea:focus-visible {
     outline: none;
+  }
+  /* While the agent runs, its four controls take a row of their own when the box would be left too narrow beside
+     them, with Stop still on the right. The box's height is measured again when its width changes. */
+  .composer[data-running="true"] {
+    flex-wrap: wrap;
+  }
+  .composer[data-running="true"] textarea {
+    flex: 1 1 16rem;
+    min-width: 0;
+  }
+  .composer-controls {
+    margin-left: auto;
   }
   .footnote {
     display: flex;
@@ -980,8 +1001,14 @@
   /* ---- sessions sidebar ---- */
 
   .sidebar-toggle {
+    position: relative;
     font-size: var(--al-text-lg);
     padding: 2px var(--al-space-2);
+  }
+  .sidebar-toggle-alert {
+    position: absolute;
+    top: 2px;
+    right: 2px;
   }
   .sidebar {
     width: 100%;
@@ -1039,13 +1066,15 @@
     color: var(--al-fg-muted);
     font-weight: 400;
   }
+  /* The Settings button that floats in the bottom left corner while the sidebar is closed, on a wide window only
+     (see App). The dock keeps clear of it. */
   .settings-fab {
     position: fixed;
-    left: 16px;
-    bottom: 16px;
+    left: var(--settings-fab-inset);
+    bottom: var(--settings-fab-inset);
     z-index: var(--al-z-drawer);
-    gap: 8px;
-    padding: 8px 14px;
+    width: var(--settings-fab-size);
+    height: var(--settings-fab-size);
     border-radius: var(--al-radius-full);
     background: var(--al-bg-composer);
     border: 1px solid var(--al-border-panel);
@@ -1053,6 +1082,11 @@
     -webkit-backdrop-filter: blur(var(--al-surface-blur));
     backdrop-filter: blur(var(--al-surface-blur));
     color: var(--al-fg-primary);
+  }
+  .settings-fab-alert {
+    position: absolute;
+    top: -4px;
+    right: -4px;
   }
   .ws-group + .ws-group {
     margin-top: var(--al-space-3);
