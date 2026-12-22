@@ -11,7 +11,6 @@ import (
 	"io"
 	"iter"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -45,9 +44,8 @@ type Config struct {
 
 // Provider implements llm.Provider on top of github.com/openai/openai-go/v4.
 type Provider struct {
-	name    string
-	chat    sdk.ChatCompletionService
-	refusal error // answers every request: the credentials would go over plaintext HTTP to another machine
+	name string
+	chat sdk.ChatCompletionService
 }
 
 var _ llm.Provider = (*Provider)(nil)
@@ -109,19 +107,9 @@ func New(cfg Config) *Provider {
 		}
 	}
 
-	var refusal error
-	if auth != "" && base.Scheme == "http" && !loopback(base.Hostname()) {
-		refusal = &llm.Error{
-			Provider: name,
-			Kind:     llm.ErrInvalidReq,
-			Message:  "the base URL is plain http:// to another machine, and credentials are sent only over https://. Use an https:// address, or localhost for a server on this machine.",
-		}
-	}
-
 	return &Provider{
-		name:    name,
-		chat:    sdk.NewChatCompletionService(opts...),
-		refusal: refusal,
+		name: name,
+		chat: sdk.NewChatCompletionService(opts...),
 	}
 }
 
@@ -142,16 +130,6 @@ func authorization(cfg Config) string {
 	return "Bearer " + cfg.APIKey
 }
 
-// loopback reports whether host is this machine by the rule the SDK applies to plaintext credentials:
-// localhost or a literal loopback IP.
-func loopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 func defaultHTTPClient() *http.Client {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -165,9 +143,6 @@ func defaultHTTPClient() *http.Client {
 func (p *Provider) Name() string { return p.name }
 
 func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Response, error) {
-	if p.refusal != nil {
-		return nil, p.refusal
-	}
 	params, reqOpts, err := buildParams(req, false)
 	if err != nil {
 		return nil, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: err.Error(), Err: err}
@@ -212,10 +187,6 @@ func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Respons
 
 func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
-		if p.refusal != nil {
-			yield(llm.StreamEvent{}, p.refusal)
-			return
-		}
 		params, reqOpts, err := buildParams(req, true)
 		if err != nil {
 			yield(llm.StreamEvent{}, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: err.Error(), Err: err})
@@ -487,6 +458,8 @@ func withAuth(base *http.Client, origin *url.URL, auth string) *http.Client {
 }
 
 // authTransport is where the adapter's credentials go on, instead of in the SDK (why: runtime/AGENTS.md).
+// It puts them on over plain http:// too: keeping them off plaintext connections to other machines is up to
+// the client the caller passes in.
 // Authorization is auth on requests to origin and absent from any other: net/http calls the transport again
 // for each redirect hop.
 type authTransport struct {

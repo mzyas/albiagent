@@ -28,6 +28,10 @@ var headerNamePattern = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 
 // ProviderCompat holds per-wire-API compatibility toggles.
 type ProviderCompat struct {
+	// Every wire API, the provider as a whole (not a model): AllowPlaintextCredentials lets the provider's
+	// credentials go over plain http:// to another machine. Off unless true.
+	AllowPlaintextCredentials *bool `json:"allowPlaintextCredentials,omitempty"`
+
 	// Anthropic Messages
 	SupportsEagerToolInputStreaming *bool `json:"supportsEagerToolInputStreaming,omitempty"`
 	SupportsFallbacks               *bool `json:"supportsFallbacks,omitempty"`
@@ -64,8 +68,17 @@ type ProviderCompat struct {
 
 func boolPtr(b bool) *bool { return &b }
 
+// AllowsPlaintextCredentials reports whether the provider's credentials may go over plain http:// to another
+// machine.
+func (c ProviderCompat) AllowsPlaintextCredentials() bool {
+	return c.AllowPlaintextCredentials != nil && *c.AllowPlaintextCredentials
+}
+
 func cloneCompat(c ProviderCompat) ProviderCompat {
 	out := c
+	if c.AllowPlaintextCredentials != nil {
+		out.AllowPlaintextCredentials = boolPtr(*c.AllowPlaintextCredentials)
+	}
 	if c.SupportsEagerToolInputStreaming != nil {
 		out.SupportsEagerToolInputStreaming = boolPtr(*c.SupportsEagerToolInputStreaming)
 	}
@@ -108,6 +121,9 @@ func cloneCompat(c ProviderCompat) ProviderCompat {
 
 func mergeCompat(base, override ProviderCompat) ProviderCompat {
 	out := cloneCompat(base)
+	if override.AllowPlaintextCredentials != nil {
+		out.AllowPlaintextCredentials = boolPtr(*override.AllowPlaintextCredentials)
+	}
 	if override.SupportsEagerToolInputStreaming != nil {
 		out.SupportsEagerToolInputStreaming = boolPtr(*override.SupportsEagerToolInputStreaming)
 	}
@@ -1257,12 +1273,24 @@ func validateHeaders(v any, label string) (types.ProviderHeaders, error) {
 	return out, nil
 }
 
+// allowPlaintextCredentialsKey is the compat field every wire API takes, at the provider level only.
+const allowPlaintextCredentialsKey = "allowPlaintextCredentials"
+
 func validateCompat(v any, api types.WireAPI, label string) (ProviderCompat, error) {
 	m, ok := v.(map[string]any)
 	if !ok || m == nil {
 		return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s must be an object.", label))
 	}
 	var out ProviderCompat
+	if raw, exists := m[allowPlaintextCredentialsKey]; exists {
+		b, ok := raw.(bool)
+		if !ok {
+			return ProviderCompat{}, NewError(ErrInvalid, fmt.Sprintf("%s.%s must be a boolean.", label, allowPlaintextCredentialsKey))
+		}
+		out.AllowPlaintextCredentials = boolPtr(b)
+		m = maps.Clone(m)
+		delete(m, allowPlaintextCredentialsKey) // every wire API takes it, so the switch below does not list it
+	}
 	switch api {
 	case types.WireAPIAnthropicMessages:
 		for k, val := range m {
@@ -1478,6 +1506,10 @@ func validateModels(v any, api types.WireAPI, label string) ([]ProviderModelConf
 			c, err := validateCompat(cmpVal, api, itemLabel+".compat")
 			if err != nil {
 				return nil, err
+			}
+			if c.AllowPlaintextCredentials != nil {
+				// The model list and the provider's client are not per model.
+				return nil, NewError(ErrInvalid, fmt.Sprintf("%s.compat.%s is for the whole provider: set it in the provider's compat.", itemLabel, allowPlaintextCredentialsKey))
 			}
 			clean.Compat = &c
 		}

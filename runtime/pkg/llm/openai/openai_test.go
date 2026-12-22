@@ -271,47 +271,6 @@ func TestOpenAIKeyedHTTPSSendsTheKey(t *testing.T) {
 	}
 }
 
-// Credentials never go over plaintext HTTP to another machine; a request without them still does.
-func TestOpenAIRefusesCredentialsOverPlaintextToAnotherMachine(t *testing.T) {
-	var sent int
-	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		sent++
-		rec := httptest.NewRecorder()
-		stopHere(rec)
-		return rec.Result(), nil
-	})}
-	bearer := "Bearer sk-header"
-	for _, cfg := range []Config{
-		{APIKey: "sk-remote", BaseURL: "http://192.0.2.10/v1", HTTPClient: client},
-		{NoAuth: true, Headers: map[string]*string{"Authorization": &bearer}, BaseURL: "http://gateway.example/v1", HTTPClient: client},
-	} {
-		sent = 0
-		p := New(cfg)
-		_, err := p.Generate(context.Background(), hiRequest())
-		var streamErr error
-		for _, e := range p.Stream(context.Background(), hiRequest()) {
-			streamErr = e
-		}
-		for _, got := range []error{err, streamErr} {
-			llmErr, ok := errors.AsType[*llm.Error](got)
-			if !ok || llmErr.Kind != llm.ErrInvalidReq || !strings.Contains(llmErr.Message, "https://") {
-				t.Errorf("%s: want a refusal, got %v", cfg.BaseURL, got)
-			} else if strings.Contains(llmErr.Error(), "sk-") {
-				t.Errorf("%s: the refusal names the credential: %v", cfg.BaseURL, llmErr)
-			}
-		}
-		if sent != 0 {
-			t.Errorf("%s: %d requests went out", cfg.BaseURL, sent)
-		}
-	}
-
-	p := New(Config{NoAuth: true, BaseURL: "http://192.0.2.10/v1", HTTPClient: client})
-	sent = 0
-	if _, err := p.Generate(context.Background(), hiRequest()); err == nil || sent != 1 {
-		t.Fatalf("a request without credentials: err = %v, sent = %d, want the server's 400 after 1", err, sent)
-	}
-}
-
 // net/http calls the transport again for each redirect hop, so the key goes only to the configured origin.
 func TestAuthTransportKeepsTheKeyToItsOrigin(t *testing.T) {
 	origin, _ := url.Parse("http://127.0.0.1:8080/v1")

@@ -26,10 +26,6 @@ func TestProviderPresetsAreValid(t *testing.T) {
 		if strings.TrimSpace(p.Name) == "" {
 			t.Errorf("preset %q has no name", p.ID)
 		}
-		if msg := BaseURLProblem(p.BaseURL, p.API); msg != "" {
-			t.Errorf("preset %q base URL is rejected: %s", p.ID, msg)
-		}
-
 		// What gets stored must pass the same checks as a provider typed in by hand.
 		raw, err := p.entry()
 		if err != nil {

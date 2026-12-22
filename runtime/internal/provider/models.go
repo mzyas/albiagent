@@ -43,7 +43,7 @@ const (
 func ListModels(ctx context.Context, client *http.Client, cfg ResolvedProviderConfig) ([]ModelInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, modelListTimeout)
 	defer cancel()
-	client = httpClientOrDefault(client)
+	client = providerHTTPClient(client, cfg.ID, cfg.Compat.AllowsPlaintextCredentials())
 
 	out := []ModelInfo{}
 	seen := map[string]bool{}
@@ -99,7 +99,7 @@ func getModelsPage(ctx context.Context, client *http.Client, cfg ResolvedProvide
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, unwrapPlaintextRefusal(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

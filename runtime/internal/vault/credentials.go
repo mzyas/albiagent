@@ -3,6 +3,7 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -67,13 +68,34 @@ func ParseBaseURL(raw string, label string, api ...types.WireAPI) (*url.URL, err
 	return u, nil
 }
 
-// BaseURLProblem returns a safe user-facing error message if baseURL is rejected for api, or "".
-func BaseURLProblem(baseURL string, api types.WireAPI) string {
-	_, err := ParseBaseURL(baseURL, "The base URL", api)
-	if err != nil {
-		return err.Error()
+// PlaintextCredentialsAdvice says what to do about credentials that would go over plain http:// to another
+// machine. PlaintextCredentialsProblem and the provider's client, which refuses such a request, both end with it.
+const PlaintextCredentialsAdvice = "Use an https:// address, or localhost for a server on this machine. To send them in the clear anyway, " +
+	`set "allowPlaintextCredentials": true in this provider's compat in providers.json.`
+
+// PlaintextToAnotherMachine reports whether a request to u goes over plain http:// to a host that is not this
+// machine, where credentials must not go. This machine is localhost or a literal loopback IP, the rule openai-go
+// v4 applies to its own requests; a name that merely resolves to one does not count.
+func PlaintextToAnotherMachine(u *url.URL) bool {
+	return strings.EqualFold(u.Scheme, "http") && !isLoopbackHost(u.Hostname())
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
 	}
-	return ""
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// PlaintextCredentialsProblem says why a provider with this base URL, auth and compat cannot work, or "" when it
+// can: its client refuses every request that carries the key over plain http:// to another machine, so it cannot
+// work with a key or without one. ProblemWith checks saved providers with it, the model-list probe unsaved values.
+func PlaintextCredentialsProblem(u *url.URL, auth types.ProviderAuthMode, compat ProviderCompat) string {
+	if auth == types.AuthModeNone || !PlaintextToAnotherMachine(u) || compat.AllowsPlaintextCredentials() {
+		return ""
+	}
+	return "The base URL is plain http:// to another machine, and the API key is sent only over https://. " + PlaintextCredentialsAdvice
 }
 
 // IsCredentialHeader reports whether a header name looks like it carries a credential.

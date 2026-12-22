@@ -315,6 +315,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         anthropicCompatFromVault(cfg.Compat),
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
+
+			AllowPlaintextCredentials: cfg.Compat.AllowsPlaintextCredentials(),
 		}
 		if cfg.Auth == types.AuthModeBearer {
 			opts.AuthToken = cfg.APIKey
@@ -348,6 +350,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         openAIResponsesCompatFromVault(cfg.Compat),
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
+
+			AllowPlaintextCredentials: cfg.Compat.AllowsPlaintextCredentials(),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
@@ -379,6 +383,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         googleCompatFromVault(cfg.Compat),
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
+
+			AllowPlaintextCredentials: cfg.Compat.AllowsPlaintextCredentials(),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
@@ -410,6 +416,8 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			Compat:         openAICompatFromVault(cfg.Compat),
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
+
+			AllowPlaintextCredentials: cfg.Compat.AllowsPlaintextCredentials(),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey

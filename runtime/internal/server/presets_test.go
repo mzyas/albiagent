@@ -106,6 +106,44 @@ func TestProviderModelsHTTPRoute(t *testing.T) {
 	}
 }
 
+// A key that would go over plain http:// to another machine is never sent. Both model-list routes answer 400 with
+// how to allow it, without the key, and a saved provider shows the problem in the panel before any request.
+func TestProviderModelsRefusesAKeyOverPlaintext(t *testing.T) {
+	const key = "sk-plaintext-route-0123456789"
+	srv, base, _ := startSecretsPanel(t)
+	assertRefused := func(what string, code int, body string) {
+		t.Helper()
+		if code != 400 || !strings.Contains(body, "allowPlaintextCredentials") || strings.Contains(body, key) {
+			t.Fatalf("%s: %d %s", what, code, body)
+		}
+	}
+
+	code, _, body := httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"api": "openai-completions", "baseURL": "http://192.0.2.10/v1", "apiKey": key,
+	})
+	assertRefused("probing unsaved values", code, body)
+
+	if code, _, body := httpJSON(t, base, http.MethodPost, "/providers", srv.Token, map[string]any{
+		"id": "lan", "api": "openai-completions", "baseURL": "http://192.0.2.10/v1", "defaultModel": "m",
+	}); code != 200 {
+		t.Fatalf("add provider: %d %s", code, body)
+	}
+	if code, _, body := httpJSON(t, base, http.MethodPost, "/secrets/provider", srv.Token, map[string]any{"provider": "lan", "apiKey": key}); code != 200 {
+		t.Fatalf("set key: %d %s", code, body)
+	}
+	code, _, body = httpReq(t, base, http.MethodGet, "/providers/lan/models", srv.Token, "", nil)
+	assertRefused("a saved provider", code, body)
+
+	var status vault.SecretsStatus
+	code, _, body = httpReq(t, base, http.MethodGet, "/secrets", srv.Token, "", nil)
+	if err := json.Unmarshal([]byte(body), &status); code != 200 || err != nil {
+		t.Fatalf("secrets: %d %v %s", code, err, body)
+	}
+	if lan := status.Providers["lan"]; lan.Configured || !strings.Contains(lan.Problem, "plain http://") {
+		t.Fatalf("the panel should see the problem before any request: %+v", lan)
+	}
+}
+
 func TestProbeProviderModelsHTTPRoute(t *testing.T) {
 	const unsavedKey = "sk-probe-unsaved-0123456789abcdef"
 

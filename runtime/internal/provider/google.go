@@ -47,6 +47,9 @@ type GoogleOptions struct {
 	ModelOverrides map[string]GoogleModelOverride
 	HTTPClient     *http.Client
 	Retry          *llm.RetryConfig
+	// AllowPlaintextCredentials lets the credentials go over plain http:// to another machine (see
+	// plaintextCredentialGuard).
+	AllowPlaintextCredentials bool
 }
 
 // GoogleProvider implements the google-generative-ai protocol via pkg/llm/gemini.
@@ -85,7 +88,7 @@ func NewGoogleProvider(opts GoogleOptions) *GoogleProvider {
 	}
 
 	baseHeaders := types.CloneHeaders(opts.Headers)
-	httpClient := httpClientOrDefault(opts.HTTPClient)
+	httpClient := providerHTTPClient(opts.HTTPClient, id, opts.AllowPlaintextCredentials)
 	cfg := llmgemini.Config{
 		Name:       id,
 		BaseURL:    baseURL,
@@ -114,7 +117,7 @@ func NewGoogleProvider(opts GoogleOptions) *GoogleProvider {
 		compat:         opts.Compat,
 		thinkingEffort: opts.ThinkingEffort,
 		modelOverrides: opts.ModelOverrides,
-		client:         httpClient,
+		client:         httpClient, // for the cache calls, which carry the key too
 		cache:          newGoogleCacheIndex(),
 		llmProv:        prov,
 	}
