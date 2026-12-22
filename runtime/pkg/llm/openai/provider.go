@@ -1,5 +1,5 @@
 // Package openai implements llm.Provider using the official OpenAI Go SDK
-// (github.com/openai/openai-go/v3) for Chat Completions and compatible endpoints.
+// (github.com/openai/openai-go/v4) for Chat Completions and compatible endpoints.
 package openai
 
 import (
@@ -11,17 +11,19 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/pkg/llm"
 	"github.com/mzyas/albiagent/runtime/pkg/llm/internal/adapterutil"
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/packages/respjson"
-	"github.com/openai/openai-go/v3/packages/ssestream"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/packages/respjson"
+	"github.com/openai/openai-go/v4/packages/ssestream"
 )
 
 const defaultBaseURL = "https://api.openai.com/v1"
@@ -41,10 +43,11 @@ type Config struct {
 	UserAgent  string
 }
 
-// Provider implements llm.Provider on top of github.com/openai/openai-go/v3.
+// Provider implements llm.Provider on top of github.com/openai/openai-go/v4.
 type Provider struct {
-	name string
-	chat sdk.ChatCompletionService
+	name    string
+	chat    sdk.ChatCompletionService
+	refusal error // answers every request: the credentials would go over plaintext HTTP to another machine
 }
 
 var _ llm.Provider = (*Provider)(nil)
@@ -64,15 +67,19 @@ func New(cfg Config) *Provider {
 		httpClient = defaultHTTPClient()
 	}
 
+	base, err := url.Parse(cleanBaseURL)
+	if err != nil {
+		base = &url.URL{} // the SDK reports the bad URL on the first request
+	}
+	auth := authorization(cfg)
+
+	// The SDK never holds the credentials: authTransport puts them on.
 	opts := []option.RequestOption{
 		option.WithBaseURL(cleanBaseURL),
 		option.WithMaxRetries(0),
-		option.WithHTTPClient(cloneHTTPClient(httpClient, cfg)),
-	}
-	if cfg.NoAuth || cfg.APIKey == "" {
-		opts = append(opts, option.WithAPIKey(""), option.WithHeaderDel("Authorization"))
-	} else {
-		opts = append(opts, option.WithAPIKey(cfg.APIKey))
+		option.WithHTTPClient(withAuth(httpClient, base, auth)),
+		option.WithAPIKey(""),
+		option.WithHeaderDel("Authorization"),
 	}
 	if len(baseQuery) > 0 {
 		keys := slices.Collect(maps.Keys(baseQuery))
@@ -90,6 +97,9 @@ func New(cfg Config) *Provider {
 		keys := slices.Collect(maps.Keys(cfg.Headers))
 		slices.Sort(keys)
 		for _, k := range keys {
+			if strings.EqualFold(k, "Authorization") {
+				continue // part of auth
+			}
 			v := cfg.Headers[k]
 			if v == nil {
 				opts = append(opts, option.WithHeaderDel(k))
@@ -99,10 +109,47 @@ func New(cfg Config) *Provider {
 		}
 	}
 
-	return &Provider{
-		name: name,
-		chat: sdk.NewChatCompletionService(opts...),
+	var refusal error
+	if auth != "" && base.Scheme == "http" && !loopback(base.Hostname()) {
+		refusal = &llm.Error{
+			Provider: name,
+			Kind:     llm.ErrInvalidReq,
+			Message:  "the base URL is plain http:// to another machine, and credentials are sent only over https://. Use an https:// address, or localhost for a server on this machine.",
+		}
 	}
+
+	return &Provider{
+		name:    name,
+		chat:    sdk.NewChatCompletionService(opts...),
+		refusal: refusal,
+	}
+}
+
+// authorization is the Authorization header that cfg asks for, "" for none. An entry in cfg.Headers wins over
+// the key.
+func authorization(cfg Config) string {
+	for k, v := range cfg.Headers {
+		if strings.EqualFold(k, "Authorization") {
+			if v == nil {
+				return ""
+			}
+			return *v
+		}
+	}
+	if cfg.NoAuth || cfg.APIKey == "" {
+		return ""
+	}
+	return "Bearer " + cfg.APIKey
+}
+
+// loopback reports whether host is this machine by the rule the SDK applies to plaintext credentials:
+// localhost or a literal loopback IP.
+func loopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func defaultHTTPClient() *http.Client {
@@ -118,6 +165,9 @@ func defaultHTTPClient() *http.Client {
 func (p *Provider) Name() string { return p.name }
 
 func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Response, error) {
+	if p.refusal != nil {
+		return nil, p.refusal
+	}
 	params, reqOpts, err := buildParams(req, false)
 	if err != nil {
 		return nil, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: err.Error(), Err: err}
@@ -162,6 +212,10 @@ func (p *Provider) Generate(ctx context.Context, req *llm.Request) (*llm.Respons
 
 func (p *Provider) Stream(ctx context.Context, req *llm.Request) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
+		if p.refusal != nil {
+			yield(llm.StreamEvent{}, p.refusal)
+			return
+		}
 		params, reqOpts, err := buildParams(req, true)
 		if err != nil {
 			yield(llm.StreamEvent{}, &llm.Error{Provider: p.name, Kind: llm.ErrInvalidReq, Message: err.Error(), Err: err})
@@ -421,27 +475,38 @@ func readAPIErrorBody(apiErr *sdk.Error) string {
 	return strings.TrimSpace(apiErr.RawJSON())
 }
 
-func cloneHTTPClient(base *http.Client, cfg Config) *http.Client {
-	if (!cfg.NoAuth && cfg.APIKey != "") || adapterutil.HasHeader(cfg.Headers, "authorization") {
-		return base
-	}
+// withAuth returns a copy of base whose transport is authTransport.
+func withAuth(base *http.Client, origin *url.URL, auth string) *http.Client {
 	cp := *base
-	baseTransport := cp.Transport
-	if baseTransport == nil {
-		baseTransport = http.DefaultTransport
+	next := cp.Transport
+	if next == nil {
+		next = http.DefaultTransport
 	}
-	cp.Transport = &noAuthTransport{base: baseTransport}
+	cp.Transport = &authTransport{origin: origin, auth: auth, base: next}
 	return &cp
 }
 
-type noAuthTransport struct {
-	base http.RoundTripper
+// authTransport is where the adapter's credentials go on, instead of in the SDK (why: runtime/AGENTS.md).
+// Authorization is auth on requests to origin and absent from any other: net/http calls the transport again
+// for each redirect hop.
+type authTransport struct {
+	origin *url.URL
+	auth   string
+	base   http.RoundTripper
 }
 
-func (t *noAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Header.Get("Authorization") != "" {
-		req = req.Clone(req.Context())
+func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context()) // a RoundTripper must not change the request it is given
+	if t.auth != "" && sameOrigin(t.origin, req.URL) {
+		req.Header.Set("Authorization", t.auth)
+	} else {
 		req.Header.Del("Authorization")
 	}
 	return t.base.RoundTrip(req)
+}
+
+// sameOrigin compares scheme and host as written: a hop that spells out the default port counts as another
+// origin, and goes without the credentials.
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }

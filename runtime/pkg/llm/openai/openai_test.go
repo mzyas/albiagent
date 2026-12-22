@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,10 +156,7 @@ func TestOpenAINoEnvLeakAndErrorClassification(t *testing.T) {
 	defer srv.Close()
 
 	p := New(Config{NoAuth: true, BaseURL: srv.URL + "/v1"})
-	_, err := p.Generate(context.Background(), &llm.Request{
-		Model:    "gpt-5",
-		Messages: []llm.Message{{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "hi"}}}},
-	})
+	_, err := p.Generate(context.Background(), hiRequest())
 	if sawAuth != "" || sawOrg != "" || sawProj != "" {
 		t.Fatalf("env leaked into request headers: auth=%q org=%q proj=%q", sawAuth, sawOrg, sawProj)
 	}
@@ -177,15 +176,11 @@ func TestOpenAIIgnoresEnvCustomHeaders(t *testing.T) {
 	var seen []http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Header.Clone())
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, `{"error":{"message":"stop here"}}`)
+		stopHere(w)
 	}))
 	defer srv.Close()
 
-	req := &llm.Request{
-		Model:    "gpt-5",
-		Messages: []llm.Message{{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "hi"}}}},
-	}
+	req := hiRequest()
 	for _, tc := range []struct {
 		cfg      Config
 		wantAuth string
@@ -209,5 +204,133 @@ func TestOpenAIIgnoresEnvCustomHeaders(t *testing.T) {
 				t.Errorf("Authorization = %q, want %q", got, tc.wantAuth)
 			}
 		}
+	}
+}
+
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func hiRequest() *llm.Request {
+	return &llm.Request{
+		Model:    "gpt-5",
+		Messages: []llm.Message{{Role: llm.RoleUser, Parts: []llm.Part{{Kind: llm.PartText, Text: "hi"}}}},
+	}
+}
+
+// stopHere answers with an error, for tests that only look at the request.
+func stopHere(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = io.WriteString(w, `{"error":{"message":"stop here"}}`)
+}
+
+// The SDK's own exception for plaintext loopback sends through a transport of its own. The client's transport
+// is where the bridge adds the provider's headers, so a keyed request to a local server must still go through it.
+func TestOpenAIKeyedLoopbackKeepsTheClientTransport(t *testing.T) {
+	var seenAuth, seenBridge string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		seenBridge = r.Header.Get("X-From-Transport")
+		stopHere(w)
+	}))
+	defer srv.Close()
+
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		req = req.Clone(req.Context())
+		req.Header.Set("X-From-Transport", "yes")
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+	for _, base := range []string{srv.URL, strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)} {
+		seenAuth, seenBridge = "", ""
+		p := New(Config{APIKey: "sk-local", BaseURL: base + "/v1", HTTPClient: client})
+		_, err := p.Generate(context.Background(), hiRequest())
+		if llmErr, ok := errors.AsType[*llm.Error](err); !ok || llmErr.Status != http.StatusBadRequest {
+			t.Fatalf("%s: want the server's 400, got %v", base, err)
+		}
+		if seenAuth != "Bearer sk-local" || seenBridge != "yes" {
+			t.Errorf("%s: Authorization = %q, X-From-Transport = %q", base, seenAuth, seenBridge)
+		}
+	}
+}
+
+func TestOpenAIKeyedHTTPSSendsTheKey(t *testing.T) {
+	var seenAuth string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		stopHere(w)
+	}))
+	defer srv.Close()
+
+	p := New(Config{APIKey: "sk-tls", BaseURL: srv.URL + "/v1", HTTPClient: srv.Client()})
+	if _, err := p.Generate(context.Background(), hiRequest()); err == nil {
+		t.Fatal("want the server's 400")
+	}
+	if seenAuth != "Bearer sk-tls" {
+		t.Fatalf("Authorization = %q", seenAuth)
+	}
+}
+
+// Credentials never go over plaintext HTTP to another machine; a request without them still does.
+func TestOpenAIRefusesCredentialsOverPlaintextToAnotherMachine(t *testing.T) {
+	var sent int
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		sent++
+		rec := httptest.NewRecorder()
+		stopHere(rec)
+		return rec.Result(), nil
+	})}
+	bearer := "Bearer sk-header"
+	for _, cfg := range []Config{
+		{APIKey: "sk-remote", BaseURL: "http://192.0.2.10/v1", HTTPClient: client},
+		{NoAuth: true, Headers: map[string]*string{"Authorization": &bearer}, BaseURL: "http://gateway.example/v1", HTTPClient: client},
+	} {
+		sent = 0
+		p := New(cfg)
+		_, err := p.Generate(context.Background(), hiRequest())
+		var streamErr error
+		for _, e := range p.Stream(context.Background(), hiRequest()) {
+			streamErr = e
+		}
+		for _, got := range []error{err, streamErr} {
+			llmErr, ok := errors.AsType[*llm.Error](got)
+			if !ok || llmErr.Kind != llm.ErrInvalidReq || !strings.Contains(llmErr.Message, "https://") {
+				t.Errorf("%s: want a refusal, got %v", cfg.BaseURL, got)
+			} else if strings.Contains(llmErr.Error(), "sk-") {
+				t.Errorf("%s: the refusal names the credential: %v", cfg.BaseURL, llmErr)
+			}
+		}
+		if sent != 0 {
+			t.Errorf("%s: %d requests went out", cfg.BaseURL, sent)
+		}
+	}
+
+	p := New(Config{NoAuth: true, BaseURL: "http://192.0.2.10/v1", HTTPClient: client})
+	sent = 0
+	if _, err := p.Generate(context.Background(), hiRequest()); err == nil || sent != 1 {
+		t.Fatalf("a request without credentials: err = %v, sent = %d, want the server's 400 after 1", err, sent)
+	}
+}
+
+// net/http calls the transport again for each redirect hop, so the key goes only to the configured origin.
+func TestAuthTransportKeepsTheKeyToItsOrigin(t *testing.T) {
+	origin, _ := url.Parse("http://127.0.0.1:8080/v1")
+	var seen []string
+	tr := &authTransport{origin: origin, auth: "Bearer sk-local", base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seen = append(seen, req.Header.Get("Authorization"))
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: req}, nil
+	})}
+	for _, target := range []string{"http://127.0.0.1:8080/v1/chat/completions", "http://127.0.0.1:9090/elsewhere", "http://evil.example:8080/v1"} {
+		req, _ := http.NewRequest(http.MethodPost, target, http.NoBody)
+		req.Header.Set("Authorization", "Bearer from-a-previous-hop")
+		if _, err := tr.RoundTrip(req); err != nil {
+			t.Fatal(err)
+		}
+		if got := req.Header.Get("Authorization"); got != "Bearer from-a-previous-hop" {
+			t.Fatalf("RoundTrip changed the caller's request: %q", got)
+		}
+	}
+	if want := []string{"Bearer sk-local", "", ""}; !slices.Equal(seen, want) {
+		t.Fatalf("Authorization per hop = %q, want %q", seen, want)
 	}
 }
