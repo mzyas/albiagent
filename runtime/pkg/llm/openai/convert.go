@@ -9,9 +9,9 @@ import (
 
 	"github.com/mzyas/albiagent/runtime/pkg/llm"
 	"github.com/mzyas/albiagent/runtime/pkg/llm/internal/adapterutil"
-	sdk "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/shared"
+	sdk "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/shared"
 )
 
 var reservedExtraKeys = map[string]struct{}{
