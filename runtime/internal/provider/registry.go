@@ -287,11 +287,6 @@ func ResolveProviderConfig(def vault.ResolvedProviderDefinition, secret *vault.P
 	}
 }
 
-// allowPlaintextCredentials reports whether cfg lets credentials go over plain http:// to another machine.
-func allowPlaintextCredentials(cfg ResolvedProviderConfig) bool {
-	return cfg.Compat.AllowPlaintextCredentials != nil && *cfg.Compat.AllowPlaintextCredentials
-}
-
 // CreateProviderFromConfig constructs one of the built-in wire adapters.
 func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 	switch cfg.API {
@@ -321,7 +316,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 
-			AllowPlaintextCredentials: allowPlaintextCredentials(cfg),
+			AllowPlaintextCredentials: cfg.Compat.AllowsPlaintextCredentials(),
 		}
 		if cfg.Auth == types.AuthModeBearer {
 			opts.AuthToken = cfg.APIKey
@@ -356,7 +351,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 
-			AllowPlaintextCredentials: allowPlaintextCredentials(cfg),
+			AllowPlaintextCredentials: cfg.Compat.AllowsPlaintextCredentials(),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
@@ -389,7 +384,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 
-			AllowPlaintextCredentials: allowPlaintextCredentials(cfg),
+			AllowPlaintextCredentials: cfg.Compat.AllowsPlaintextCredentials(),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey
@@ -422,7 +417,7 @@ func CreateProviderFromConfig(cfg ResolvedProviderConfig) types.Provider {
 			ThinkingEffort: cfg.ThinkingEffort,
 			ModelOverrides: overrides,
 
-			AllowPlaintextCredentials: allowPlaintextCredentials(cfg),
+			AllowPlaintextCredentials: cfg.Compat.AllowsPlaintextCredentials(),
 		}
 		if cfg.Auth != types.AuthModeNone {
 			opts.APIKey = cfg.APIKey

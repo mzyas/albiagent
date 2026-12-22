@@ -1,6 +1,9 @@
 package vault
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestAnthropicCompatPromptCachingSwitch(t *testing.T) {
 	entry := func(compat map[string]any) map[string]any {
@@ -242,5 +245,69 @@ func TestCompatAllowPlaintextCredentialsSwitch(t *testing.T) {
 	*cloned.AllowPlaintextCredentials = false
 	if !*builtin.Compat.AllowPlaintextCredentials {
 		t.Fatal("cloneCompat shares the switch with the original")
+	}
+}
+
+// A provider whose key would go over plain http:// to another machine cannot work, key or no key: the provider's
+// client refuses every such request. So it has a base URL problem up front, before anyone sends a turn.
+func TestProblemWithPlaintextCredentials(t *testing.T) {
+	const key = "sk-problem-plaintext-0123456789"
+	custom := func(baseURL, auth string, compat map[string]any) ResolvedProviderDefinition {
+		t.Helper()
+		raw := map[string]any{"api": "openai-completions", "baseURL": baseURL, "auth": auth, "defaultModel": "m"}
+		if compat != nil {
+			raw["compat"] = compat
+		}
+		clean, err := ValidateProviderEntryMap("lan", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		def, err := resolveOne("lan", &clean)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return def
+	}
+	keyed := &ProviderSecret{APIKey: key}
+	builtin, err := resolveOne("openai", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refused := []struct {
+		name  string
+		def   ResolvedProviderDefinition
+		entry *ProviderSecret
+	}{
+		{"a key", custom("http://gateway.lan:8080/v1", "api-key", nil), keyed},
+		{"no key yet", custom("http://gateway.lan:8080/v1", "bearer", nil), nil},
+		{"turned off", custom("http://gateway.lan:8080/v1", "api-key", map[string]any{"allowPlaintextCredentials": false}), keyed},
+		{"a base URL from the vault", builtin, &ProviderSecret{APIKey: key, BaseURL: "http://192.0.2.10/v1"}},
+	}
+	for _, tc := range refused {
+		prob := ProblemWith(nil, tc.def, tc.entry)
+		if prob == nil || prob.Cause != ProblemCauseBaseURL {
+			t.Errorf("%s: want a base URL problem, got %+v", tc.name, prob)
+			continue
+		}
+		if !strings.Contains(prob.Message, "allowPlaintextCredentials") || strings.Contains(prob.Message, key) {
+			t.Errorf("%s: %s", tc.name, prob.Message)
+		}
+	}
+
+	usable := []struct {
+		name string
+		def  ResolvedProviderDefinition
+	}{
+		{"allowed", custom("http://gateway.lan:8080/v1", "api-key", map[string]any{"allowPlaintextCredentials": true})},
+		{"no key needed", custom("http://gateway.lan:8080/v1", "none", nil)},
+		{"https://", custom("https://gateway.lan/v1", "api-key", nil)},
+		{"127.0.0.1", custom("http://127.0.0.1:11434/v1", "api-key", nil)},
+		{"localhost", custom("http://localhost:11434/v1", "api-key", nil)},
+	}
+	for _, tc := range usable {
+		if prob := ProblemWith(nil, tc.def, keyed); prob != nil {
+			t.Errorf("%s: want no problem, got %+v", tc.name, prob)
+		}
 	}
 }

@@ -17,8 +17,9 @@ import (
 //
 // A provider that cannot make requests (no key, locked vault, a base URL that fails the checks) gets the same
 // reason the panel already shows for it. One that is asked and refuses is a 502 with its answer, redacted. A
-// key that would go over plain http:// to another machine is a 400: the request is not sent (see
-// provider.ErrPlaintextCredentials).
+// key that would go over plain http:// to another machine is a 400 and is never sent: vault.ProblemWith says so
+// for a saved provider, and the provider's client refuses it for a probe of unsaved values
+// (provider.ErrPlaintextCredentials).
 func (s *PanelServer) handleProviderModels(w http.ResponseWriter, r *http.Request, id string) {
 	secrets := s.opts.Secrets
 	if secrets.Config == nil {

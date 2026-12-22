@@ -107,10 +107,18 @@ func TestProviderModelsHTTPRoute(t *testing.T) {
 }
 
 // A key that would go over plain http:// to another machine is refused before anything is sent: a 400 that says
-// how to allow it, without the key.
+// how to allow it, without the key. A saved provider shows the problem in the panel before any request; the
+// probe of unsaved values gets the client's own refusal.
 func TestProviderModelsRefusesAKeyOverPlaintext(t *testing.T) {
 	const key = "sk-plaintext-route-0123456789"
 	srv, base, _ := startSecretsPanel(t)
+
+	code, _, body := httpJSON(t, base, http.MethodPost, "/providers/models", srv.Token, map[string]any{
+		"api": "openai-completions", "baseURL": "http://192.0.2.10/v1", "apiKey": key,
+	})
+	if code != 400 || !strings.Contains(body, "allowPlaintextCredentials") || strings.Contains(body, key) {
+		t.Fatalf("probing with a key over plain http://: %d %s", code, body)
+	}
 
 	if code, _, body := httpJSON(t, base, http.MethodPost, "/providers", srv.Token, map[string]any{
 		"id": "lan", "api": "openai-completions", "baseURL": "http://192.0.2.10/v1", "defaultModel": "m",
@@ -120,9 +128,22 @@ func TestProviderModelsRefusesAKeyOverPlaintext(t *testing.T) {
 	if code, _, body := httpJSON(t, base, http.MethodPost, "/secrets/provider", srv.Token, map[string]any{"provider": "lan", "apiKey": key}); code != 200 {
 		t.Fatalf("set key: %d %s", code, body)
 	}
-	code, _, body := httpReq(t, base, http.MethodGet, "/providers/lan/models", srv.Token, "", nil)
+	code, _, body = httpReq(t, base, http.MethodGet, "/providers/lan/models", srv.Token, "", nil)
 	if code != 400 || !strings.Contains(body, "allowPlaintextCredentials") || strings.Contains(body, key) {
 		t.Fatalf("a key over plain http://: %d %s", code, body)
+	}
+	var status struct {
+		Providers map[string]struct {
+			Configured bool   `json:"configured"`
+			Problem    string `json:"problem"`
+		} `json:"providers"`
+	}
+	code, _, body = httpReq(t, base, http.MethodGet, "/secrets", srv.Token, "", nil)
+	if err := json.Unmarshal([]byte(body), &status); code != 200 || err != nil {
+		t.Fatalf("secrets: %d %v %s", code, err, body)
+	}
+	if lan := status.Providers["lan"]; lan.Configured || !strings.Contains(lan.Problem, "plain http://") {
+		t.Fatalf("the panel should see the problem before any request: %+v", lan)
 	}
 }
 

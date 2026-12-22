@@ -68,6 +68,12 @@ type ProviderCompat struct {
 
 func boolPtr(b bool) *bool { return &b }
 
+// AllowsPlaintextCredentials reports whether the provider's credentials may go over plain http:// to another
+// machine.
+func (c ProviderCompat) AllowsPlaintextCredentials() bool {
+	return c.AllowPlaintextCredentials != nil && *c.AllowPlaintextCredentials
+}
+
 func cloneCompat(c ProviderCompat) ProviderCompat {
 	out := c
 	if c.AllowPlaintextCredentials != nil {

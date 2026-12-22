@@ -255,8 +255,14 @@ export type ProviderAuthMode = "api-key" | "bearer" | "none";
 /** Extra HTTP headers for provider requests; `null` suppresses a default header. */
 export type ProviderHeaders = Record<string, string | null>;
 
+/** Compatibility toggles every wire API takes, set for the provider as a whole (never in a model's `compat`). */
+export interface SharedCompat {
+  /** Let the provider's credentials go over plain http:// to another machine. Off unless true. */
+  allowPlaintextCredentials?: boolean;
+}
+
 /** Compatibility toggles for Anthropic Messages endpoints. */
-export interface AnthropicCompat {
+export interface AnthropicCompat extends SharedCompat {
   supportsEagerToolInputStreaming?: boolean;
   supportsFallbacks?: boolean;
   /** Send `cache_control` so the provider can cache the prompt. On unless false. */
@@ -267,7 +273,7 @@ export interface AnthropicCompat {
 }
 
 /** Compatibility toggles for OpenAI Chat Completions endpoints. */
-export interface OpenAICompletionsCompat {
+export interface OpenAICompletionsCompat extends SharedCompat {
   maxTokensField?: "max_completion_tokens" | "max_tokens";
   supportsUsageInStreaming?: boolean;
   supportsDeveloperRole?: boolean;
@@ -275,7 +281,7 @@ export interface OpenAICompletionsCompat {
 }
 
 /** Compatibility toggles for OpenAI Responses endpoints. */
-export interface OpenAIResponsesCompat {
+export interface OpenAIResponsesCompat extends SharedCompat {
   reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   reasoningSummary?: "auto" | "concise" | "detailed";
   store?: boolean;
@@ -285,7 +291,7 @@ export interface OpenAIResponsesCompat {
 }
 
 /** Compatibility toggles for Google Generative AI endpoints. */
-export interface GoogleCompat {
+export interface GoogleCompat extends SharedCompat {
   schemaField?: "parametersJsonSchema" | "parameters";
   includeThoughts?: boolean;
   thinkingBudget?: number;

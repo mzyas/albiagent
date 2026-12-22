@@ -3,6 +3,7 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -74,6 +75,26 @@ func BaseURLProblem(baseURL string, api types.WireAPI) string {
 		return err.Error()
 	}
 	return ""
+}
+
+// PlaintextCredentialsAdvice says what to do about credentials that would go over plain http:// to another
+// machine. The vault (ProblemWith) and the provider's client, which refuses such a request, both end with it.
+const PlaintextCredentialsAdvice = "Use an https:// address, or localhost for a server on this machine. To send them in the clear anyway, " +
+	`set "allowPlaintextCredentials": true in this provider's compat in providers.json.`
+
+// PlaintextToAnotherMachine reports whether a request to u goes over plain http:// to a host that is not this
+// machine, where credentials must not go. This machine is localhost or a literal loopback IP, the rule openai-go
+// v4 applies to its own requests; a name that merely resolves to one does not count.
+func PlaintextToAnotherMachine(u *url.URL) bool {
+	if !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip == nil || !ip.IsLoopback()
 }
 
 // IsCredentialHeader reports whether a header name looks like it carries a credential.

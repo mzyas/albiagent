@@ -3,10 +3,8 @@ package provider
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 	"github.com/mzyas/albiagent/runtime/pkg/llm"
@@ -53,9 +51,8 @@ func (g *plaintextCredentialGuard) RoundTrip(req *http.Request) (*http.Response,
 		return nil, &llm.Error{
 			Provider: g.provider,
 			Kind:     llm.ErrInvalidReq,
-			Message: fmt.Sprintf("Credentials are sent only over https://, and http://%s is plain HTTP to another machine. "+
-				"Use an https:// address, or localhost for a server on this machine. To send them in the clear anyway, "+
-				`set "allowPlaintextCredentials": true in this provider's compat in providers.json.`, req.URL.Host),
+			Message: fmt.Sprintf("Credentials are sent only over https://, and http://%s is plain HTTP to another machine. %s",
+				req.URL.Host, vault.PlaintextCredentialsAdvice),
 			Err: ErrPlaintextCredentials,
 		}
 	}
@@ -63,10 +60,10 @@ func (g *plaintextCredentialGuard) RoundTrip(req *http.Request) (*http.Response,
 }
 
 // exposesCredentials reports whether req carries credentials over plain http:// to a host that is not this
-// machine: a header the vault takes for one (the same rule that keeps them out of providers.json), or the key
-// query parameter Google accepts.
+// machine (vault.PlaintextToAnotherMachine): a header the vault takes for one (the same rule that keeps them out
+// of providers.json), or the key query parameter Google accepts.
 func exposesCredentials(req *http.Request) bool {
-	if !strings.EqualFold(req.URL.Scheme, "http") || isLoopbackHost(req.URL.Hostname()) {
+	if !vault.PlaintextToAnotherMachine(req.URL) {
 		return false
 	}
 	for name, values := range req.Header {
@@ -75,16 +72,6 @@ func exposesCredentials(req *http.Request) bool {
 		}
 	}
 	return req.URL.Query().Get("key") != ""
-}
-
-// isLoopbackHost reports whether host is this machine by the rule openai-go v4 applies to plaintext
-// credentials: localhost, or a literal loopback IP. A name that merely resolves to one does not count.
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // unwrapPlaintextRefusal returns the guard's refusal on its own when err is one, as the bridge shows a

@@ -43,7 +43,7 @@ const (
 func ListModels(ctx context.Context, client *http.Client, cfg ResolvedProviderConfig) ([]ModelInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, modelListTimeout)
 	defer cancel()
-	client = providerHTTPClient(client, cfg.ID, allowPlaintextCredentials(cfg))
+	client = providerHTTPClient(client, cfg.ID, cfg.Compat.AllowsPlaintextCredentials())
 
 	out := []ModelInfo{}
 	seen := map[string]bool{}

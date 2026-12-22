@@ -98,10 +98,19 @@ func ProblemWith(v *VaultStore, def ResolvedProviderDefinition, entry *ProviderS
 	if entry != nil && entry.BaseURL != "" {
 		effectiveURL = entry.BaseURL
 	}
-	if urlProblem := BaseURLProblem(effectiveURL, def.API); urlProblem != "" {
+	u, err := ParseBaseURL(effectiveURL, "The base URL", def.API)
+	if err != nil {
 		return &ProviderProblem{
 			Cause:   ProblemCauseBaseURL,
-			Message: fmt.Sprintf(`%s cannot be used: %s Change or clear the base URL under "API Keys" in the panel, or with `+"`albiagent keys set %s --keep-key --base-url \"\"`.", def.Name, urlProblem, def.ID),
+			Message: fmt.Sprintf(`%s cannot be used: %s Change or clear the base URL under "API Keys" in the panel, or with `+"`albiagent keys set %s --keep-key --base-url \"\"`.", def.Name, err.Error(), def.ID),
+		}
+	}
+	// The provider's client would refuse every request that carries the key, so it cannot work with one or
+	// without: this does not wait for the vault to say whether there is a key.
+	if def.Auth != types.AuthModeNone && PlaintextToAnotherMachine(u) && !def.Compat.AllowsPlaintextCredentials() {
+		return &ProviderProblem{
+			Cause:   ProblemCauseBaseURL,
+			Message: fmt.Sprintf("%s cannot be used: its base URL is plain http:// to another machine, and its API key is sent only over https://. %s", def.Name, PlaintextCredentialsAdvice),
 		}
 	}
 	if def.Auth == types.AuthModeNone || (entry != nil && entry.APIKey != "") {
