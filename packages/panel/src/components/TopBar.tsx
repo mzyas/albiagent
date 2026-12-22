@@ -10,8 +10,9 @@ import { ModelSwitcher } from "./ModelSwitcher.tsx";
 import { RunPhase } from "./RunPhase.tsx";
 
 export function TopBar() {
+  const vaultAlert = () => vaultAttention(chat.provider);
   /** Settings needs attention, and neither the sidebar nor the floating Settings button (see App) is there to say so. */
-  const settingsAlert = () => !sidebarOpen() && isNarrow() && vaultAttention(chat.provider).needed;
+  const settingsAlert = () => !sidebarOpen() && isNarrow() && vaultAlert().needed;
 
   return (
     <header class="topbar" data-offline={chat.connected ? undefined : "true"}>
@@ -21,7 +22,7 @@ export function TopBar() {
         class="sidebar-toggle"
         aria-pressed={sidebarOpen()}
         aria-label={`${sidebarOpen() ? "Hide" : "Show"} the sessions${settingsAlert() ? " (Settings needs attention)" : ""}`}
-        title="Sessions"
+        title={settingsAlert() ? `Sessions — ${vaultAlert().reason || "Settings needs attention"}` : "Sessions"}
         onClick={() => setSidebarOpen(!sidebarOpen())}
       >
         ☰

@@ -1,8 +1,15 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
 import { formatDuration } from "../lib/format.ts";
 import { createNow, createPerFrame } from "../state/clock.ts";
-import { derivePhase, phaseAnnouncement, phaseLabel, sameMoment, samePhase } from "../state/phase.ts";
-import { activity, chat } from "../state/store.ts";
+import {
+  derivePhase,
+  phaseAnnouncement,
+  phaseLabel,
+  type RunPhase as RunPhaseKind,
+  sameMoment,
+  samePhase,
+} from "../state/phase.ts";
+import { activity, chat, chatSession } from "../state/store.ts";
 import { openPane } from "../state/ui.ts";
 
 /**
@@ -19,9 +26,14 @@ const ANNOUNCE_DELAY_MS = 100;
 export function RunPhase() {
   // The memo keeps streamed text from asking for a frame per token: the phase changes a few times a step.
   const phase = createMemo(() => derivePhase(chat, activity), undefined, { equals: samePhase });
-  // One frame's reading of the phase and of the session: switching sessions clears the chat at once, and a phase
-  // read on its own would follow a frame later and be taken for a reconnect.
-  const view = createPerFrame(() => ({ ...phase(), ready: chat.ready, canRetry: chat.canRetry }), sameMoment);
+  // One reading of the phase and of the session: kept synchronous so announcements still fire in background tabs
+  // and never coalesce past a session switch; the pill itself is paced to animation frames below.
+  const moment = createMemo(
+    () => ({ ...phase(), session: chatSession(), ready: chat.ready, canRetry: chat.canRetry }),
+    undefined,
+    { equals: sameMoment },
+  );
+  const view = createPerFrame(moment, sameMoment);
   const busy = () => view().phase !== "idle";
   const now = createNow(() => view().since !== undefined);
   const label = createMemo(() => phaseLabel(view().phase, view().ready));
@@ -32,13 +44,30 @@ export function RunPhase() {
 
   const [said, setSaid] = createSignal("");
   let sayTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The phase a queued announcement belongs to, or null for "Reconnected" (valid across any connected phase). */
+  let sayPhase: RunPhaseKind | null | undefined;
   createEffect(
-    on(view, (next, prev) => {
+    on(moment, (next, prev) => {
       const words = phaseAnnouncement(prev, next);
-      if (words === undefined) return;
+      if (words === undefined) {
+        if (
+          sayTimer !== undefined &&
+          (!next.ready || (prev && prev.session !== next.session) || (sayPhase != null && next.phase !== sayPhase))
+        ) {
+          clearTimeout(sayTimer);
+          sayTimer = undefined;
+          sayPhase = undefined;
+        }
+        return;
+      }
       clearTimeout(sayTimer);
       setSaid("");
-      sayTimer = setTimeout(() => setSaid(words), ANNOUNCE_DELAY_MS);
+      sayPhase = prev?.phase === "disconnected" && next.phase !== "approval" ? null : next.phase;
+      sayTimer = setTimeout(() => {
+        sayTimer = undefined;
+        sayPhase = undefined;
+        setSaid(words);
+      }, ANNOUNCE_DELAY_MS);
     }),
   );
   onCleanup(() => clearTimeout(sayTimer));

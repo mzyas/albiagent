@@ -139,6 +139,7 @@ test("a snapshot rebuilds the whole view, including an unresolved approval that 
   assert.equal(s.provider, "anthropic");
   assert.deepEqual(s.providers, ["anthropic", "openai"]);
   assert.deepEqual(s.usage, { input: 10, output: 5, cacheRead: 0 });
+  assert.equal(s.connected, true);
   assert.equal(s.ready, true);
 });
 

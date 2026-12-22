@@ -1,4 +1,4 @@
-import { batch } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import type { ServerEvent } from "../protocol.ts";
 import { applyActivity, createActivityState } from "./activity.ts";
@@ -8,11 +8,16 @@ import { markHistory } from "./entrance.ts";
 export const [chat, setChat] = createStore(createChatState());
 /** The model requests of the session shown (`activity.ts`). It outlives compactions, not a change of session. */
 export const [activity, setActivity] = createStore(createActivityState());
+/** Which session `chat` and `activity` currently belong to (empty before the first connect). */
+export const [chatSession, setChatSession] = createSignal("");
 
 /** Back to a page that has heard nothing yet: another session is about to be shown. */
-export function resetChat(): void {
-  setChat(reconcile(createChatState()));
-  setActivity(reconcile(createActivityState()));
+export function resetChat(session = ""): void {
+  batch(() => {
+    setChatSession(session);
+    setChat(reconcile(createChatState()));
+    setActivity(reconcile(createActivityState()));
+  });
 }
 
 export function dispatch(ev: ServerEvent): void {

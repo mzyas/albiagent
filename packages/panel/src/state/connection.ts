@@ -14,7 +14,7 @@ import { noteEvent, resetWorkspace } from "./workspace.ts";
  * each reconnect begins with a fresh snapshot. Returns what closes the stream.
  */
 export function connect(session: string): () => void {
-  resetChat();
+  resetChat(session);
   resetWorkspace();
   resetTimeline();
   resetContextBreakdown();
@@ -41,7 +41,9 @@ export function connect(session: string): () => void {
   const es = new EventSource(
     apiUrl(`/events?session=${encodeURIComponent(session)}&token=${encodeURIComponent(apiToken())}`),
   );
-  es.onopen = () => setChat("connected", true);
+  // `connected` flips true only when the server's initial (or post-reconnect) snapshot arrives, inside the
+  // same batch that replaces stale chat and activity state; flipping it on `open` would briefly expose
+  // pre-disconnect status and pending approvals before the fresh snapshot lands.
   es.onerror = () => {
     setChat("connected", false);
     // The server refused to reconnect (a 404: the session is gone). Find out what there is to show now.

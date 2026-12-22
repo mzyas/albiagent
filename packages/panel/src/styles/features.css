@@ -557,8 +557,8 @@
   /* ---- background task tray ---- */
 
   .task-tray {
-    max-width: 780px;
-    margin: 0 auto var(--al-space-1);
+    margin-top: 0;
+    margin-bottom: var(--al-space-1);
     padding: 4px var(--al-space-2);
     background: var(--al-bg-composer);
     border: 1px solid var(--al-border-panel);
@@ -738,7 +738,10 @@
     color: var(--al-fg-muted);
   }
   .workspace-chip-btn {
+    /* Override `.btn`'s centered inline-flex so shrinking truncates cleanly from the right with an ellipsis. */
+    display: block;
     max-width: 240px;
+    text-align: left;
   }
   .mode-field {
     display: grid;
@@ -1869,8 +1872,9 @@
   }
   /* The pill drops its time, then its step, when the longest pill with them would not fit beside the workspace chip
      at its narrowest ("Step 12 · Waiting for model · 8m 30s" and "Step 12 · Needs your answer" in Edge on Windows,
-     plus an em or so for wider fonts). The phase goes last, with an ellipsis. */
-  @media (min-width: 561px) {
+     plus an em or so for wider fonts). The phase goes last, with an ellipsis; below its own horizontal padding it
+     hides instead of bleeding into the model switcher. Range syntax avoids a 1px gap on fractional DPI scaling. */
+  @media (width > 560px) {
     @container topbar-status (width < 27em) {
       .run-phase-time {
         display: none;
@@ -1883,7 +1887,7 @@
     }
   }
   /* The same, without the chip: the bar hides it at this width (below). */
-  @media (max-width: 560px) {
+  @media (width <= 560px) {
     @container topbar-status (width < 20em) {
       .run-phase-time {
         display: none;
@@ -1893,6 +1897,11 @@
       .run-phase-step {
         display: none;
       }
+    }
+  }
+  @container topbar-status (width < 1.6em) {
+    .run-phase {
+      display: none;
     }
   }
 
