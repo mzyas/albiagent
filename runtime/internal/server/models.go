@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -15,11 +14,9 @@ import (
 // now (see provider.ListModels for why). The key is read from the vault here and never leaves the server;
 // nothing is stored.
 //
-// A provider that cannot make requests (no key, locked vault, a base URL that fails the checks) gets the same
-// reason the panel already shows for it. One that is asked and refuses is a 502 with its answer, redacted. A
-// key that would go over plain http:// to another machine is a 400 and is never sent: vault.ProblemWith says so
-// for a saved provider, and the provider's client refuses it for a probe of unsaved values
-// (provider.ErrPlaintextCredentials).
+// A provider that cannot make requests (no key, locked vault, a base URL that fails the checks, such as one that
+// would send the key over plain http:// to another machine) gets the same reason the panel already shows for it.
+// One that is asked and refuses is a 502 with its answer, redacted.
 func (s *PanelServer) handleProviderModels(w http.ResponseWriter, r *http.Request, id string) {
 	secrets := s.opts.Secrets
 	if secrets.Config == nil {
@@ -151,8 +148,13 @@ func (s *PanelServer) handleProbeProviderModels(w http.ResponseWriter, r *http.R
 		replyVaultError(w, vault.NewError(vault.ErrInvalid, "Base URL is required."))
 		return
 	}
-	if _, uerr := vault.ParseBaseURL(cfg.BaseURL, "The base URL", cfg.API); uerr != nil {
+	u, uerr := vault.ParseBaseURL(cfg.BaseURL, "The base URL", cfg.API)
+	if uerr != nil {
 		replyVaultError(w, uerr)
+		return
+	}
+	if problem := vault.PlaintextCredentialsProblem(u, cfg.Auth, cfg.Compat); problem != "" {
+		replyVaultError(w, vault.NewError(vault.ErrInvalid, problem))
 		return
 	}
 
@@ -200,12 +202,8 @@ func (s *PanelServer) handleProbeProviderModels(w http.ResponseWriter, r *http.R
 func replyProviderModels(w http.ResponseWriter, r *http.Request, id string, cfg provider.ResolvedProviderConfig) {
 	models, err := provider.ListModels(r.Context(), nil, cfg)
 	if err != nil {
-		status := http.StatusBadGateway
-		if errors.Is(err, provider.ErrPlaintextCredentials) {
-			status = http.StatusBadRequest // refused here: the provider was never asked
-		}
 		msg := strings.TrimSpace(vault.RedactError(err, cfg.APIKey).Error())
-		replyJSON(w, status, map[string]string{"error": msg})
+		replyJSON(w, http.StatusBadGateway, map[string]string{"error": msg})
 		return
 	}
 	res := map[string]any{"models": models}

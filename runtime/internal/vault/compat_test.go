@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -15,18 +16,7 @@ func TestAnthropicCompatPromptCachingSwitch(t *testing.T) {
 			"compat":       compat,
 		}
 	}
-	resolve := func(compat map[string]any) ResolvedProviderDefinition {
-		t.Helper()
-		clean, err := ValidateProviderEntryMap("gw", entry(compat))
-		if err != nil {
-			t.Fatal(err)
-		}
-		def, err := resolveOne("gw", &clean)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return def
-	}
+	resolve := func(compat map[string]any) ResolvedProviderDefinition { return mustResolve(t, "gw", entry(compat)) }
 
 	// Left out, it stays unset, which the adapter reads as on: a provider written before it existed keeps working.
 	if got := resolve(map[string]any{"thinkingMode": "none"}).Compat.SupportsPromptCaching; got != nil {
@@ -59,16 +49,7 @@ func TestGoogleCompatExplicitCachingSwitch(t *testing.T) {
 		return out
 	}
 	resolve := func(compat map[string]any, models ...any) ResolvedProviderDefinition {
-		t.Helper()
-		clean, err := ValidateProviderEntryMap("gem", entry(compat, models...))
-		if err != nil {
-			t.Fatal(err)
-		}
-		def, err := resolveOne("gem", &clean)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return def
+		return mustResolve(t, "gem", entry(compat, models...))
 	}
 
 	// Left out, it stays unset, which the adapter reads as off: implicit caching handles the rest for free.
@@ -109,18 +90,7 @@ func TestAnthropicCompatCacheTTL(t *testing.T) {
 			"defaultModel": "claude-x", "compat": compat,
 		}
 	}
-	resolve := func(compat map[string]any) ResolvedProviderDefinition {
-		t.Helper()
-		clean, err := ValidateProviderEntryMap("gw", entry(compat))
-		if err != nil {
-			t.Fatal(err)
-		}
-		def, err := resolveOne("gw", &clean)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return def
-	}
+	resolve := func(compat map[string]any) ResolvedProviderDefinition { return mustResolve(t, "gw", entry(compat)) }
 	if got := resolve(map[string]any{"thinkingMode": "none"}).Compat.CacheTTL; got != "" {
 		t.Fatalf("an entry that does not mention cacheTTL must leave it empty, got %q", got)
 	}
@@ -151,18 +121,7 @@ func TestResponsesCompatDeveloperInstructionsSwitch(t *testing.T) {
 			"defaultModel": "gpt-x", "compat": compat,
 		}
 	}
-	resolve := func(compat map[string]any) ResolvedProviderDefinition {
-		t.Helper()
-		clean, err := ValidateProviderEntryMap("gw", entry(compat))
-		if err != nil {
-			t.Fatal(err)
-		}
-		def, err := resolveOne("gw", &clean)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return def
-	}
+	resolve := func(compat map[string]any) ResolvedProviderDefinition { return mustResolve(t, "gw", entry(compat)) }
 	if got := resolve(map[string]any{"store": false}).Compat.DeveloperInstructions; got != nil {
 		t.Fatalf("an entry that does not mention it must leave it unset, got %v", *got)
 	}
@@ -201,25 +160,13 @@ func TestCompatAllowPlaintextCredentialsSwitch(t *testing.T) {
 		}
 		return out
 	}
-	resolve := func(id string, raw map[string]any) ResolvedProviderDefinition {
-		t.Helper()
-		clean, err := ValidateProviderEntryMap(id, raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		def, err := resolveOne(id, &clean)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return def
-	}
 
 	for _, api := range []string{"anthropic-messages", "openai-completions", "openai-responses", "google-generative-ai"} {
-		if got := resolve("gw", entry(api, map[string]any{})).Compat.AllowPlaintextCredentials; got != nil {
+		if got := mustResolve(t, "gw", entry(api, map[string]any{})).Compat.AllowPlaintextCredentials; got != nil {
 			t.Errorf("%s: an entry that does not mention it must leave it unset, got %v", api, *got)
 		}
 		for _, want := range []bool{true, false} {
-			got := resolve("gw", entry(api, map[string]any{"allowPlaintextCredentials": want})).Compat.AllowPlaintextCredentials
+			got := mustResolve(t, "gw", entry(api, map[string]any{"allowPlaintextCredentials": want})).Compat.AllowPlaintextCredentials
 			if got == nil || *got != want {
 				t.Errorf("%s: allowPlaintextCredentials: %v was lost on the way through: %v", api, want, got)
 			}
@@ -234,7 +181,7 @@ func TestCompatAllowPlaintextCredentialsSwitch(t *testing.T) {
 	}
 
 	// An override of a built-in provider keeps the built-in compat and adds the switch.
-	builtin := resolve("anthropic", map[string]any{"compat": map[string]any{"allowPlaintextCredentials": true}})
+	builtin := mustResolve(t, "anthropic", map[string]any{"compat": map[string]any{"allowPlaintextCredentials": true}})
 	if got := builtin.Compat.AllowPlaintextCredentials; got == nil || !*got {
 		t.Fatalf("a built-in override lost allowPlaintextCredentials: %v", got)
 	}
@@ -251,63 +198,82 @@ func TestCompatAllowPlaintextCredentialsSwitch(t *testing.T) {
 // A provider whose key would go over plain http:// to another machine cannot work, key or no key: the provider's
 // client refuses every such request. So it has a base URL problem up front, before anyone sends a turn.
 func TestProblemWithPlaintextCredentials(t *testing.T) {
-	const key = "sk-problem-plaintext-0123456789"
+	const key, lan = "sk-problem-plaintext-0123456789", "http://gateway.lan:8080/v1"
 	custom := func(baseURL, auth string, compat map[string]any) ResolvedProviderDefinition {
-		t.Helper()
-		raw := map[string]any{"api": "openai-completions", "baseURL": baseURL, "auth": auth, "defaultModel": "m"}
-		if compat != nil {
-			raw["compat"] = compat
-		}
-		clean, err := ValidateProviderEntryMap("lan", raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		def, err := resolveOne("lan", &clean)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return def
+		return mustResolve(t, "lan", map[string]any{"api": "openai-completions", "baseURL": baseURL, "auth": auth, "defaultModel": "m", "compat": compat})
 	}
+	none := map[string]any{}
 	keyed := &ProviderSecret{APIKey: key}
 	builtin, err := resolveOne("openai", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	refused := []struct {
-		name  string
-		def   ResolvedProviderDefinition
-		entry *ProviderSecret
+	for _, tc := range []struct {
+		name    string
+		def     ResolvedProviderDefinition
+		entry   *ProviderSecret
+		refused bool
 	}{
-		{"a key", custom("http://gateway.lan:8080/v1", "api-key", nil), keyed},
-		{"no key yet", custom("http://gateway.lan:8080/v1", "bearer", nil), nil},
-		{"turned off", custom("http://gateway.lan:8080/v1", "api-key", map[string]any{"allowPlaintextCredentials": false}), keyed},
-		{"a base URL from the vault", builtin, &ProviderSecret{APIKey: key, BaseURL: "http://192.0.2.10/v1"}},
-	}
-	for _, tc := range refused {
+		{"a key", custom(lan, "api-key", none), keyed, true},
+		{"no key yet", custom(lan, "bearer", none), nil, true},
+		{"turned off", custom(lan, "api-key", map[string]any{"allowPlaintextCredentials": false}), keyed, true},
+		{"a base URL from the vault", builtin, &ProviderSecret{APIKey: key, BaseURL: "http://192.0.2.10/v1"}, true},
+		{"allowed", custom(lan, "api-key", map[string]any{"allowPlaintextCredentials": true}), keyed, false},
+		{"no key needed", custom(lan, "none", none), keyed, false},
+		{"https://", custom("https://gateway.lan/v1", "api-key", none), keyed, false},
+		{"127.0.0.1", custom("http://127.0.0.1:11434/v1", "api-key", none), keyed, false},
+		{"localhost", custom("http://localhost:11434/v1", "api-key", none), keyed, false},
+	} {
 		prob := ProblemWith(nil, tc.def, tc.entry)
-		if prob == nil || prob.Cause != ProblemCauseBaseURL {
-			t.Errorf("%s: want a base URL problem, got %+v", tc.name, prob)
+		if !tc.refused {
+			if prob != nil {
+				t.Errorf("%s: want no problem, got %+v", tc.name, prob)
+			}
 			continue
 		}
-		if !strings.Contains(prob.Message, "allowPlaintextCredentials") || strings.Contains(prob.Message, key) {
-			t.Errorf("%s: %s", tc.name, prob.Message)
+		if prob == nil || prob.Cause != ProblemCauseBaseURL || !strings.Contains(prob.Message, "allowPlaintextCredentials") || strings.Contains(prob.Message, key) {
+			t.Errorf("%s: want a base URL problem that says how to allow it, got %+v", tc.name, prob)
 		}
 	}
+}
 
-	usable := []struct {
-		name string
-		def  ResolvedProviderDefinition
-	}{
-		{"allowed", custom("http://gateway.lan:8080/v1", "api-key", map[string]any{"allowPlaintextCredentials": true})},
-		{"no key needed", custom("http://gateway.lan:8080/v1", "none", nil)},
-		{"https://", custom("https://gateway.lan/v1", "api-key", nil)},
-		{"127.0.0.1", custom("http://127.0.0.1:11434/v1", "api-key", nil)},
-		{"localhost", custom("http://localhost:11434/v1", "api-key", nil)},
+// While the vault is locked, the base URL it may hold in place of the one in providers.json is unknown, so the
+// answer is "locked", never a guess from providers.json: the choice of provider must not depend on when it is asked.
+func TestProblemWithPlaintextCredentialsWaitsForTheVault(t *testing.T) {
+	ctx := context.Background()
+	vs, err := Open(ctx, VaultStoreOptions{Dir: t.TempDir(), DisableProtector: true})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range usable {
-		if prob := ProblemWith(nil, tc.def, keyed); prob != nil {
-			t.Errorf("%s: want no problem, got %+v", tc.name, prob)
-		}
+	pass, key, https := "test-passphrase-123", "sk-problem-locked-0123456789", "https://gateway.lan/v1"
+	if err := vs.Initialize(ctx, &pass); err != nil {
+		t.Fatal(err)
 	}
+	if err := vs.UpdateProvider(ctx, "lan", ProviderPatch{APIKey: &key, BaseURL: &https}); err != nil {
+		t.Fatal(err)
+	}
+	def := mustResolve(t, "lan", map[string]any{"api": "openai-completions", "baseURL": "http://gateway.lan:8080/v1", "auth": "api-key", "defaultModel": "m"})
+
+	if prob := ProblemWith(vs, def, vs.ProviderSecret("lan")); prob != nil {
+		t.Fatalf("the vault's https:// base URL replaces the plain one: want no problem, got %+v", prob)
+	}
+	vs.Lock()
+	if prob := ProblemWith(vs, def, vs.ProviderSecret("lan")); prob == nil || prob.Cause != ProblemCauseLocked {
+		t.Fatalf("locked: want ProblemCauseLocked, got %+v", prob)
+	}
+}
+
+// mustResolve validates raw as the providers.json entry for id and resolves it.
+func mustResolve(t *testing.T, id string, raw map[string]any) ResolvedProviderDefinition {
+	t.Helper()
+	clean, err := ValidateProviderEntryMap(id, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := resolveOne(id, &clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return def
 }
