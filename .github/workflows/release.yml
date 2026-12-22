@@ -34,7 +34,7 @@ jobs:
       - name: Build the desktop packages
         shell: pwsh
         env:
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+          VERSION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
         run: ./runtime/desktop/package.ps1 -Version $env:VERSION
       - uses: actions/upload-artifact@v7
         with:
@@ -76,16 +76,28 @@ jobs:
         with:
           name: albiagent-desktop
           path: desktop-dist
+      # GoReleaser's extra_files glob silently skips when nothing matches; fail loud if any package is missing.
+      - name: Verify the desktop packages
+        env:
+          VERSION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '0.0.0-dev' }}
+        run: |
+          ver="${VERSION#v}"
+          for arch in amd64 arm64; do
+            for suffix in .zip _setup.exe; do
+              f="desktop-dist/albiagent-desktop_${ver}_windows_${arch}${suffix}"
+              test -s "$f" || { echo "Missing or empty desktop package: $f" >&2; exit 1; }
+            done
+          done
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
           # `cond && '' || x` would always give x, because an empty string is false in an expression; so the
-          # snapshot flag is the "true" branch here.
-          args: release --clean ${{ github.ref_type != 'tag' && '--snapshot' || '' }}
+          # snapshot flag is the "true" branch here. Also require push+tag so a manual run on a tag stays a snapshot.
+          args: release --clean ${{ (github.event_name != 'push' || github.ref_type != 'tag') && '--snapshot' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Keep the archives of a manual run
-        if: github.ref_type != 'tag'
+        if: github.event_name != 'push' || github.ref_type != 'tag'
         uses: actions/upload-artifact@v7
         with:
           name: albiagent-snapshot

@@ -3,6 +3,7 @@
   "name": "albiagent-desktop",
   "outputfilename": "albiagent-desktop",
   "frontend:dir": "frontend",
+  "wailsjsdir": "build/bin/wailsjs",
   "frontend:install": "",
   "frontend:build": "",
   "author": {
