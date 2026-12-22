@@ -215,6 +215,7 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
       s.instructions = ev.instructions ?? [];
       s.skills = ev.skills ?? [];
       s.canRetry = ev.canRetry === true;
+      s.connected = true;
       s.ready = true;
       return;
     }

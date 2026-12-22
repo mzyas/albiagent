@@ -6,10 +6,14 @@ import type { Item } from "../src/state/chat.ts";
 import {
   derivePhase,
   type PhaseInput,
+  type PhaseMoment,
   type PhaseSource,
+  phaseAnnouncement,
   phaseInput,
   phaseLabel,
   pickPhase,
+  type RunPhase,
+  sameMoment,
   samePhase,
 } from "../src/state/phase.ts";
 
@@ -140,4 +144,82 @@ test("samePhase tells a view that would render differently from one that would n
   assert.equal(samePhase({ phase: "writing", step: 1, since: 5 }, { phase: "thinking", step: 1, since: 5 }), false);
   assert.equal(samePhase({ phase: "waiting", step: 1, since: 5 }, { phase: "waiting", step: 2, since: 9 }), false);
   assert.equal(samePhase({ phase: "idle" }, { phase: "idle" }), true);
+});
+
+const at = (phase: RunPhase, over: Partial<PhaseMoment> = {}): PhaseMoment => ({
+  phase,
+  session: "s1",
+  ready: true,
+  canRetry: false,
+  ...over,
+});
+
+test("sameMoment compares phase, session, ready and canRetry", () => {
+  assert.equal(sameMoment(at("writing"), at("writing")), true);
+  assert.equal(sameMoment(at("writing", { session: "s1" }), at("writing", { session: "s2" })), false);
+  assert.equal(sameMoment(at("idle", { ready: false }), at("idle", { ready: true })), false);
+  assert.equal(sameMoment(at("idle", { canRetry: false }), at("idle", { canRetry: true })), false);
+});
+
+test("phaseAnnouncement: a question for the user is said, also in a session that is just opened", () => {
+  assert.equal(phaseAnnouncement(at("tools"), at("approval")), "Needs your answer");
+  assert.equal(phaseAnnouncement(at("disconnected"), at("approval")), "Needs your answer");
+  assert.equal(phaseAnnouncement(at("idle", { ready: false }), at("approval")), "Needs your answer");
+  assert.equal(phaseAnnouncement(at("approval"), at("approval")), undefined);
+  // Switching directly to another session that also waits for approval still announces it.
+  assert.equal(
+    phaseAnnouncement(at("approval", { session: "s1" }), at("approval", { session: "s2" })),
+    "Needs your answer",
+  );
+});
+
+test("phaseAnnouncement: the end of a turn is said when it finished", () => {
+  assert.equal(phaseAnnouncement(at("writing"), at("idle")), "Turn finished");
+  assert.equal(phaseAnnouncement(at("approval"), at("idle")), "Turn finished");
+  // The conversation's retry bar says that it did not.
+  assert.equal(phaseAnnouncement(at("tools"), at("idle", { canRetry: true })), undefined);
+});
+
+test("phaseAnnouncement: a lost and a regained stream are said", () => {
+  assert.equal(phaseAnnouncement(at("tools"), at("disconnected")), "Connection lost. Reconnecting…");
+  assert.equal(phaseAnnouncement(at("idle"), at("disconnected")), "Connection lost. Reconnecting…");
+  assert.equal(phaseAnnouncement(at("disconnected"), at("tools")), "Reconnected");
+  // Back after the turn ended: what is said is that the stream is back, not how the turn went.
+  assert.equal(phaseAnnouncement(at("disconnected"), at("idle")), "Reconnected");
+});
+
+test("phaseAnnouncement: opening or switching sessions says nothing except an existing approval", () => {
+  assert.equal(phaseAnnouncement(undefined, at("idle")), undefined);
+  // Switching sessions clears the chat: the stream is closed and the session is not ready.
+  assert.equal(phaseAnnouncement(at("tools"), at("disconnected", { session: "s2", ready: false })), undefined);
+  assert.equal(
+    phaseAnnouncement(at("disconnected", { session: "s2", ready: false }), at("idle", { session: "s2", ready: false })),
+    undefined,
+  );
+  assert.equal(
+    phaseAnnouncement(at("idle", { session: "s2", ready: false }), at("writing", { session: "s2" })),
+    undefined,
+  );
+  assert.equal(
+    phaseAnnouncement(at("disconnected", { session: "s2", ready: false }), at("idle", { session: "s2" })),
+    undefined,
+  );
+  // Even when a fast snapshot arrives without an intermediate unready moment, switching sessions never claims
+  // the previous session finished or reconnected.
+  assert.equal(phaseAnnouncement(at("writing", { session: "s1" }), at("idle", { session: "s2" })), undefined);
+  assert.equal(phaseAnnouncement(at("disconnected", { session: "s1" }), at("idle", { session: "s2" })), undefined);
+  assert.equal(phaseAnnouncement(at("disconnected", { session: "s1" }), at("tools", { session: "s2" })), undefined);
+  assert.equal(phaseAnnouncement(at("tools", { session: "s1" }), at("disconnected", { session: "s2" })), undefined);
+});
+
+test("phaseAnnouncement: the steps of a turn are not said", () => {
+  const steps: [RunPhase, RunPhase][] = [
+    ["idle", "waiting"],
+    ["waiting", "writing"],
+    ["writing", "tools"],
+    ["tools", "thinking"],
+    ["thinking", "compacting"],
+    ["approval", "tools"],
+  ];
+  for (const [from, to] of steps) assert.equal(phaseAnnouncement(at(from), at(to)), undefined, `${from} → ${to}`);
 });

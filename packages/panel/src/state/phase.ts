@@ -2,7 +2,8 @@
 //
 // `phaseInput` reads the facts out of the chat and activity state; `pickPhase` decides which of them the user
 // should be told about when several hold at once (a tool waits for approval while another runs, a summary
-// request is in flight during a turn, the stream drops mid-answer).
+// request is in flight during a turn, the stream drops mid-answer). `phaseAnnouncement` decides which changes of
+// phase are said to a screen reader.
 
 import type { ApprovalRequest } from "../protocol.ts";
 import { type ActivityState, inFlight, type RequestRecord } from "./activity.ts";
@@ -146,4 +147,38 @@ const PHASE_LABEL: Record<RunPhase, string> = {
 export function phaseLabel(phase: RunPhase, ready: boolean): string {
   if (phase === "disconnected" && !ready) return "Connecting";
   return PHASE_LABEL[phase];
+}
+
+/** What the indicator shows at one moment, with what saying it out loud depends on. */
+export interface PhaseMoment extends PhaseView {
+  /** Which session this moment belongs to, so a fast session switch is never read as a change within one session. */
+  session: string;
+  /** The first snapshot of the session shown has arrived. */
+  ready: boolean;
+  /** The last turn did not finish. */
+  canRetry: boolean;
+}
+
+/** Equal moments render and are said the same. */
+export function sameMoment(a: PhaseMoment, b: PhaseMoment): boolean {
+  return samePhase(a, b) && a.session === b.session && a.ready === b.ready && a.canRetry === b.canRetry;
+}
+
+/**
+ * What a screen reader is told when the phase changes from `prev` to `next`, or undefined to stay quiet. The phase
+ * changes several times a step, so only what the user may act on is said: a question for them, the end of a turn
+ * and a lost or regained stream. A turn that did not finish is said by the conversation's retry bar, not here. A
+ * session being opened (not ready, ready only now, or a different session) is not a change of anything in it,
+ * except that it may already wait for an answer.
+ */
+export function phaseAnnouncement(prev: PhaseMoment | undefined, next: PhaseMoment): string | undefined {
+  if (!prev || !next.ready) return undefined;
+  const switched = prev.session !== next.session;
+  if (!switched && prev.phase === next.phase) return undefined;
+  if (next.phase === "approval") return PHASE_LABEL.approval;
+  if (switched || !prev.ready) return undefined;
+  if (next.phase === "disconnected") return "Connection lost. Reconnecting…";
+  if (prev.phase === "disconnected") return "Reconnected";
+  if (next.phase === "idle" && !next.canRetry) return "Turn finished";
+  return undefined;
 }

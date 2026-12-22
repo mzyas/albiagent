@@ -266,6 +266,7 @@ export function Composer() {
         </Show>
         <form
           class="composer"
+          data-running={isRunning() ? "true" : undefined}
           onSubmit={(e) => {
             e.preventDefault();
             if (hasText()) submit("steer");
@@ -279,11 +280,8 @@ export function Composer() {
             aria-controls="composer-menu"
             aria-autocomplete="list"
             aria-activedescendant={menuOpen() ? `composer-opt-${selected()}` : undefined}
-            placeholder={
-              isRunning()
-                ? "Albiagent is working — Enter steer · Ctrl+Enter insert · Alt+Enter queue"
-                : "Message Albiagent…"
-            }
+            // Short enough for one line on a narrow window: the keys are in the footnote and the buttons' titles.
+            placeholder={isRunning() ? "Steer, insert or queue…" : "Message Albiagent…"}
             aria-label="Message"
             value={text()}
             onInput={(e) => {

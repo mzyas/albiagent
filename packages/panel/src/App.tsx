@@ -18,6 +18,7 @@ import { sessions } from "./state/sessions.ts";
 import { chat } from "./state/store.ts";
 import {
   closeSettings,
+  isNarrow,
   newSessionOpen,
   openSettings,
   paneOpen,
@@ -43,9 +44,12 @@ export function App() {
   });
   followHomeTab(chat, setPaneTab);
   const vaultAlert = () => vaultAttention(chat.provider);
+  // The floating Settings button, while the sidebar with its own is closed. Not on a narrow window, where it would
+  // lie over the composer: the sessions button carries the alert there (see TopBar).
+  const settingsFab = () => !sidebarOpen() && !isNarrow();
 
   return (
-    <div class="app">
+    <div class="app" data-settings-fab={settingsFab() ? "true" : undefined}>
       <TopBar />
       <SplitPane
         leftOpen={sidebarOpen()}
@@ -65,17 +69,17 @@ export function App() {
           <Composer />
         </div>
       </SplitPane>
-      <Show when={!sidebarOpen()}>
+      <Show when={settingsFab()}>
         <Button
+          iconOnly
           class="settings-fab"
-          title={vaultAlert().reason || "Open Settings"}
+          title={vaultAlert().reason || "Settings"}
           aria-label={vaultAlert().needed ? "Settings (needs attention)" : "Open Settings"}
           onClick={() => openSettings("providers")}
         >
           <SettingsIcon />
-          <span>Settings</span>
           <Show when={vaultAlert().needed}>
-            <Badge variant="solid" tone="attention" aria-hidden="true">
+            <Badge variant="solid" tone="attention" class="settings-fab-alert" aria-hidden="true">
               !
             </Badge>
           </Show>

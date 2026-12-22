@@ -3,10 +3,15 @@ import { clampWidth } from "../ui/primitives/navigation.ts";
 
 /** 0 while the page has not been laid out yet (it says nothing then, so it counts as a wide screen). */
 const viewportWidth = () => window.innerWidth;
-export function isNarrow(): boolean {
-  const w = viewportWidth();
-  return w > 0 && w <= 900;
-}
+
+/**
+ * Whether the window is narrow, so the sidebar and the pane cover the conversation instead of sitting beside it.
+ * Follows the window; the same width as SplitPane's and `.app`'s narrow rules.
+ */
+const narrowQuery = window.matchMedia("(min-width: 1px) and (max-width: 900px)");
+const [narrowWindow, setNarrowWindow] = createSignal(narrowQuery.matches);
+narrowQuery.addEventListener("change", (e) => setNarrowWindow(e.matches));
+export const isNarrow = narrowWindow;
 
 export type SettingsTab = "providers" | "appearance" | "vault" | "shortcuts";
 export type ThemePreference = "system" | "zen" | "smoked" | "acrylic" | "candy";

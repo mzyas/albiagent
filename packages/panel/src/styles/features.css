@@ -12,6 +12,8 @@
     padding: var(--al-surface-gap);
     background-color: var(--al-bg-canvas);
     background-image: var(--al-surface-aurora);
+    --settings-fab-size: 40px;
+    --settings-fab-inset: 16px;
   }
 
   .topbar {
@@ -34,13 +36,38 @@
     font-weight: 600;
     letter-spacing: 0.02em;
   }
+  /* The run-phase pill and the workspace chip, in the room the rest of the bar leaves them. Its width, in the pill's
+     ems, decides what the pill shows (see the run-phase section). */
+  .topbar-status {
+    container: topbar-status / inline-size;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    font-size: var(--al-text-sm);
+  }
   .spacer {
     flex: 1;
   }
+  /* Read by screen readers, not shown. Out of the flow, so it takes no gap in a flex row. */
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
 
+  /* Keeps its width in a crowded top bar, so the provider's name is not cut to a letter or two: the run-phase pill
+     gives way instead. Only a long name is cut short, at this share of the bar. */
   .switcher {
     position: relative;
-    min-width: 0;
+    flex-shrink: 0;
+    max-width: 40%;
   }
   .chip {
     display: flex;
@@ -48,7 +75,10 @@
     align-items: center;
     max-width: 100%;
   }
+  /* The provider's name keeps its width (a long one is cut at the switcher's); the model's takes what is left. */
   .chip-provider {
+    flex-shrink: 0;
+    max-width: 100%;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -430,8 +460,15 @@
   }
   .dock > * {
     max-width: var(--al-layout-column);
-    margin-left: auto;
+    margin-left: var(--dock-start, auto);
     margin-right: auto;
+  }
+  /* Centred, unless that would put it under the floating Settings button: then it starts to the right of the
+     button. The button is placed from the window's edge; the dock's content starts the page's and the dock's own
+     padding in from it. */
+  .app[data-settings-fab="true"] .dock {
+    --fab-end: calc(var(--settings-fab-inset) + var(--settings-fab-size) - var(--al-surface-gap) - var(--al-space-4));
+    --dock-start: max((100% - var(--al-layout-column)) / 2, var(--fab-end) + var(--al-space-2));
   }
 
   .approval {
@@ -520,8 +557,8 @@
   /* ---- background task tray ---- */
 
   .task-tray {
-    max-width: 780px;
-    margin: 0 auto var(--al-space-1);
+    margin-top: 0;
+    margin-bottom: var(--al-space-1);
     padding: 4px var(--al-space-2);
     background: var(--al-bg-composer);
     border: 1px solid var(--al-border-panel);
@@ -610,6 +647,18 @@
   .composer textarea:focus-visible {
     outline: none;
   }
+  /* While the agent runs, its four controls take a row of their own when the box would be left too narrow beside
+     them, with Stop still on the right. The box's height is measured again when its width changes. */
+  .composer[data-running="true"] {
+    flex-wrap: wrap;
+  }
+  .composer[data-running="true"] textarea {
+    flex: 1 1 16rem;
+    min-width: 0;
+  }
+  .composer-controls {
+    margin-left: auto;
+  }
   .footnote {
     display: flex;
     justify-content: space-between;
@@ -672,20 +721,27 @@
 
   /* ---- workspace chip ---- */
 
-  .workspace-chip {
-    max-width: 220px;
+  /* Both give way, down to a few letters, before the run-phase pill beside them. A flex item gives way in proportion
+     to its factor times its width, so the factor is large enough that the pill loses less than a layout unit
+     (1/64px): any loss at all would end its phase with an ellipsis. */
+  .workspace-chip,
+  .workspace-chip-btn {
+    flex-shrink: 10000;
+    min-width: 5.5em;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font: 12.5px var(--al-font-mono);
+  }
+  .workspace-chip {
+    max-width: 220px;
     color: var(--al-fg-muted);
   }
   .workspace-chip-btn {
+    /* Override `.btn`'s centered inline-flex so shrinking truncates cleanly from the right with an ellipsis. */
+    display: block;
     max-width: 240px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font: 12.5px var(--al-font-mono);
+    text-align: left;
   }
   .mode-field {
     display: grid;
@@ -948,8 +1004,14 @@
   /* ---- sessions sidebar ---- */
 
   .sidebar-toggle {
+    position: relative;
     font-size: var(--al-text-lg);
     padding: 2px var(--al-space-2);
+  }
+  .sidebar-toggle-alert {
+    position: absolute;
+    top: 2px;
+    right: 2px;
   }
   .sidebar {
     width: 100%;
@@ -1007,13 +1069,15 @@
     color: var(--al-fg-muted);
     font-weight: 400;
   }
+  /* The Settings button that floats in the bottom left corner while the sidebar is closed, on a wide window only
+     (see App). The dock keeps clear of it. */
   .settings-fab {
     position: fixed;
-    left: 16px;
-    bottom: 16px;
+    left: var(--settings-fab-inset);
+    bottom: var(--settings-fab-inset);
     z-index: var(--al-z-drawer);
-    gap: 8px;
-    padding: 8px 14px;
+    width: var(--settings-fab-size);
+    height: var(--settings-fab-size);
     border-radius: var(--al-radius-full);
     background: var(--al-bg-composer);
     border: 1px solid var(--al-border-panel);
@@ -1021,6 +1085,11 @@
     -webkit-backdrop-filter: blur(var(--al-surface-blur));
     backdrop-filter: blur(var(--al-surface-blur));
     color: var(--al-fg-primary);
+  }
+  .settings-fab-alert {
+    position: absolute;
+    top: -4px;
+    right: -4px;
   }
   .ws-group + .ws-group {
     margin-top: var(--al-space-3);
@@ -1749,13 +1818,12 @@
     gap: 6px;
     min-height: 26px;
     padding: 2px 10px 2px 8px;
-    overflow: hidden;
+    overflow: hidden; /* clips the sweep */
     border: 0;
     border-radius: var(--al-radius-full);
     background: color-mix(in srgb, var(--phase-color) 13%, transparent);
     color: var(--al-fg-primary);
     font: inherit;
-    font-size: var(--al-text-sm);
     white-space: nowrap;
     cursor: pointer;
   }
@@ -1770,10 +1838,16 @@
     background: var(--phase-color);
   }
   .run-phase-step {
+    flex: none;
     color: var(--al-fg-muted);
     font-variant-numeric: tabular-nums;
   }
+  .run-phase-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .run-phase-time {
+    flex: none;
     min-width: 4ch;
     text-align: right;
     color: var(--al-fg-muted);
@@ -1795,6 +1869,71 @@
       transparent
     );
     transform: translateX(-110%);
+  }
+  /* The pill drops its time, then its step, when the longest pill with them would not fit beside the workspace chip
+     at its narrowest ("Step 12 · Waiting for model · 8m 30s" and "Step 12 · Needs your answer" in Edge on Windows,
+     plus an em or so for wider fonts). The phase goes last, with an ellipsis; below its own horizontal padding it
+     hides instead of bleeding into the model switcher. Range syntax avoids a 1px gap on fractional DPI scaling. */
+  @media (width > 560px) {
+    @container topbar-status (width < 27em) {
+      .run-phase-time {
+        display: none;
+      }
+    }
+    @container topbar-status (width < 23.5em) {
+      .run-phase-step {
+        display: none;
+      }
+    }
+  }
+  /* The same, without the chip: the bar hides it at this width (below). */
+  @media (width <= 560px) {
+    @container topbar-status (width < 20em) {
+      .run-phase-time {
+        display: none;
+      }
+    }
+    @container topbar-status (width < 17em) {
+      .run-phase-step {
+        display: none;
+      }
+    }
+  }
+  @container topbar-status (width < 1.6em) {
+    .run-phase {
+      display: none;
+    }
+  }
+
+  /* The rest of the bar makes room on a narrower window: the brand's name goes, the bar closes up, the workspace
+     chip and the model name go, and on a phone the logo too. */
+  @media (max-width: 766px) {
+    .brand span {
+      display: none;
+    }
+  }
+  @media (max-width: 616px) {
+    .topbar {
+      gap: 6px;
+    }
+  }
+  @media (max-width: 560px) {
+    .chip-model,
+    .workspace-chip,
+    .workspace-chip-btn {
+      display: none;
+    }
+    .topbar {
+      padding-inline: var(--al-space-3);
+    }
+  }
+  @media (max-width: 440px) {
+    .brand {
+      display: none;
+    }
+    .topbar {
+      padding-inline: var(--al-space-2);
+    }
   }
 
   .activity-now {
@@ -2187,16 +2326,6 @@
     .grid2,
     .model-effort-row {
       grid-template-columns: 1fr;
-    }
-    .chip-model,
-    .brand span,
-    .workspace-chip,
-    .workspace-chip-btn {
-      display: none;
-    }
-    .topbar {
-      padding-left: var(--al-space-3);
-      padding-right: var(--al-space-3);
     }
     .footnote span:first-child {
       display: none;
