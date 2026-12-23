@@ -1276,14 +1276,44 @@
     background: var(--al-bg-sunken);
     border-color: transparent;
   }
-  .link-row .name {
-    flex: none;
-  }
-  .link-row .dir {
+  /* A folder's name beside its path: the path gives way first, the name only when it does not fit by itself. */
+  .link-row :is(.dir, .name),
+  .folder-browser-head :is(.dir, .name) {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: pre;
+  }
+  .link-row .name,
+  .folder-browser-head .name {
+    flex: none;
+    max-width: 100%;
+  }
+
+  .folder-browser {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--al-space-1);
+    min-width: 0;
+    margin: 0;
+    padding: var(--al-space-2);
+    border: 1px solid var(--al-border-subtle);
+    border-radius: 6px;
+  }
+  .folder-browser-head {
+    display: flex;
+    align-items: center;
+    gap: var(--al-space-2);
+  }
+  .folder-browser-head .path {
+    display: flex;
+    min-width: 0;
+    font: 12.5px var(--al-font-mono);
+  }
+  /* A fixed height, so that the buttons below stay where they are from one folder to the next. */
+  .folder-rows {
+    height: 220px;
+    overflow-y: auto;
   }
 
   .msg-row.assistant {

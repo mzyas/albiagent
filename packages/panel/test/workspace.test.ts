@@ -3,7 +3,7 @@ import test from "node:test";
 import { COMMANDS, matchCommands, parseCommand, resolveModelArgs } from "../src/lib/commands.ts";
 import { activeTrigger, applyCompletion, formatMention } from "../src/lib/composer.ts";
 import { parseDiff } from "../src/lib/diff.ts";
-import { folderName, formatBytes, noChangesReason, previewKind, splitPath } from "../src/lib/workspace.ts";
+import { folderName, formatBytes, noChangesReason, previewKind, splitFolder, splitPath } from "../src/lib/workspace.ts";
 
 // ---- diff ---------------------------------------------------------------------------------------
 
@@ -241,4 +241,10 @@ test("previewKind classifies Markdown, HTML, and text files", () => {
   assert.equal(previewKind("PAGE.HTML"), "html");
   assert.equal(previewKind("main.ts"), "text");
   assert.equal(previewKind("Makefile"), "text");
+});
+
+test("a folder path is split before its last folder, and a root is all name", () => {
+  assert.deepEqual(splitFolder("D:\\work\\api"), { dir: "D:\\work\\", name: "api" });
+  assert.deepEqual(splitFolder("/home/me"), { dir: "/home/", name: "me" });
+  for (const root of ["C:\\", "/", ""]) assert.deepEqual(splitFolder(root), { dir: "", name: root });
 });

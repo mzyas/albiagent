@@ -31,14 +31,19 @@ export function forSession(path: string): string {
   return session ? `${path}${path.includes("?") ? "&" : "?"}session=${encodeURIComponent(session)}` : path;
 }
 
-export async function api<T>(path: string, body?: unknown, method?: "GET" | "POST" | "DELETE"): Promise<T> {
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  method?: "GET" | "POST" | "DELETE",
+  signal?: AbortSignal,
+): Promise<T> {
   const headers: Record<string, string> = { "x-albiagent-token": authToken };
   const resolved = method ?? (body === undefined ? "GET" : "POST");
   const init: RequestInit =
     body === undefined
       ? { method: resolved, headers }
       : { method: resolved, headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) };
-  const res = await fetch(apiUrl(path), init);
+  const res = await fetch(apiUrl(path), { ...init, signal });
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) throw new Error(data.error ?? `request failed (${res.status})`);
   return data as T;
