@@ -1,11 +1,9 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
-import { desktopBridge } from "../desktop.ts";
-import { errorMessage } from "../lib/format.ts";
-import { folderName } from "../lib/workspace.ts";
+import { createEffect, createSignal, Show } from "solid-js";
 import type { WorkspaceMode } from "../protocol.ts";
 import { sessions, startSession } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
-import { Button, Dialog, TextInput } from "../ui/index.ts";
+import { Button, Dialog } from "../ui/index.ts";
+import { FolderField } from "./FolderField.tsx";
 
 /**
  * Starts a session with no workspace or in a workspace folder (General or Coding mode).
@@ -16,23 +14,6 @@ export function NewSessionDialog(props: { open: boolean; onClose: () => void }) 
   const [cwd, setCwd] = createSignal("");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  // Only the desktop app's window has the picker.
-  const bridge = desktopBridge();
-
-  async function browse() {
-    if (!bridge) return;
-    try {
-      const folder = await bridge.pickDirectory(cwd().trim() || undefined);
-      if (folder) {
-        setCwd(folder);
-        setError("");
-      }
-    } catch (err) {
-      setError(`The folder picker could not be opened (${errorMessage(err)}).`);
-    }
-  }
-
-  const recent = () => (sessions()?.workspaces ?? []).slice(0, 6);
 
   createEffect(() => {
     if (!props.open) return;
@@ -126,41 +107,16 @@ export function NewSessionDialog(props: { open: boolean; onClose: () => void }) 
             </p>
           }
         >
-          <label for="new-session-cwd">Workspace folder</label>
-          <div class="path-row">
-            <TextInput
-              id="new-session-cwd"
-              class="path-field"
-              ref={(el) => {
-                field = el;
-              }}
-              list="new-session-recent"
-              placeholder="An absolute path, e.g. D:\work\project"
-              value={cwd()}
-              onInput={(e) => setCwd(e.currentTarget.value)}
-            />
-            <Show when={bridge}>
-              <Button onClick={browse}>Browse…</Button>
-            </Show>
-          </div>
-          <datalist id="new-session-recent">
-            <For each={recent()}>{(w) => <option value={w} />}</For>
-          </datalist>
-          <Show when={recent().length > 0}>
-            <p class="muted">Used before</p>
-            <ul class="plain recent">
-              <For each={recent()}>
-                {(w) => (
-                  <li>
-                    <Button variant="ghost" class="link-row" title={w} onClick={() => setCwd(w)}>
-                      <span class="name">{folderName(w)}</span>
-                      <span class="dir">{w}</span>
-                    </Button>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </Show>
+          <FolderField
+            id="new-session-cwd"
+            value={cwd()}
+            placeholder="An absolute path, e.g. D:\work\project"
+            onChange={setCwd}
+            onError={setError}
+            inputRef={(el) => {
+              field = el;
+            }}
+          />
           <p class="muted">
             {mode() === "general"
               ? "General workspace: read and save files (Markdown, HTML, data) inside this folder; no shell execution."

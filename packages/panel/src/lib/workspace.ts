@@ -12,6 +12,12 @@ export function folderName(cwd: string): string {
   return parts[parts.length - 1] ?? cwd;
 }
 
+/** A folder's path as the part before its last folder and that folder's name. A root ("C:\\", "/") is all name. */
+export function splitFolder(path: string): { dir: string; name: string } {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  return at === path.length ? { dir: "", name: path } : { dir: path.slice(0, at), name: path.slice(at) };
+}
+
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;

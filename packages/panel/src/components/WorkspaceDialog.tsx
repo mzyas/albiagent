@@ -1,11 +1,9 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
-import { desktopBridge } from "../desktop.ts";
-import { errorMessage } from "../lib/format.ts";
-import { folderName } from "../lib/workspace.ts";
+import { createEffect, createSignal, Show } from "solid-js";
 import type { WorkspaceMode } from "../protocol.ts";
 import { activeId, sessions, updateWorkspace } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
-import { Button, Dialog, TextInput } from "../ui/index.ts";
+import { Button, Dialog } from "../ui/index.ts";
+import { FolderField } from "./FolderField.tsx";
 
 /**
  * Attaches a workspace folder to a `none` session, or upgrades a `general` session to `coding` mode.
@@ -16,11 +14,9 @@ export function WorkspaceDialog(props: { open: boolean; onClose: () => void }) {
   const [mode, setMode] = createSignal<Extract<WorkspaceMode, "general" | "coding">>("general");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  const bridge = desktopBridge();
 
   const isUpgrade = () => chat.workspaceMode === "general";
   const running = () => chat.status === "running";
-  const recent = () => (sessions()?.workspaces ?? []).slice(0, 6);
 
   createEffect(() => {
     if (!props.open) return;
@@ -34,19 +30,6 @@ export function WorkspaceDialog(props: { open: boolean; onClose: () => void }) {
       queueMicrotask(() => field?.select());
     }
   });
-
-  async function browse() {
-    if (!bridge) return;
-    try {
-      const folder = await bridge.pickDirectory(cwd().trim() || undefined);
-      if (folder) {
-        setCwd(folder);
-        setError("");
-      }
-    } catch (err) {
-      setError(`The folder picker could not be opened (${errorMessage(err)}).`);
-    }
-  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -110,41 +93,16 @@ export function WorkspaceDialog(props: { open: boolean; onClose: () => void }) {
                   </Button>
                 </fieldset>
               </div>
-              <label for="attach-workspace-cwd">Workspace folder</label>
-              <div class="path-row">
-                <TextInput
-                  id="attach-workspace-cwd"
-                  class="path-field"
-                  ref={(el) => {
-                    field = el;
-                  }}
-                  list="attach-workspace-recent"
-                  placeholder="An absolute path, e.g. D:\work\notes"
-                  value={cwd()}
-                  onInput={(e) => setCwd(e.currentTarget.value)}
-                />
-                <Show when={bridge}>
-                  <Button onClick={browse}>Browse…</Button>
-                </Show>
-              </div>
-              <datalist id="attach-workspace-recent">
-                <For each={recent()}>{(w) => <option value={w} />}</For>
-              </datalist>
-              <Show when={recent().length > 0}>
-                <p class="muted">Used before</p>
-                <ul class="plain recent">
-                  <For each={recent()}>
-                    {(w) => (
-                      <li>
-                        <Button variant="ghost" class="link-row" title={w} onClick={() => setCwd(w)}>
-                          <span class="name">{folderName(w)}</span>
-                          <span class="dir">{w}</span>
-                        </Button>
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </Show>
+              <FolderField
+                id="attach-workspace-cwd"
+                value={cwd()}
+                placeholder="An absolute path, e.g. D:\work\notes"
+                onChange={setCwd}
+                onError={setError}
+                inputRef={(el) => {
+                  field = el;
+                }}
+              />
               <p class="muted">
                 {mode() === "general"
                   ? "General workspaces allow reading and writing files (Markdown, HTML, data) inside the folder, without terminal command execution."

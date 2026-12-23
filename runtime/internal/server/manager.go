@@ -43,25 +43,30 @@ func (e *ManagerError) Error() string {
 	return e.Message
 }
 
-// CheckWorkspace validates that value names an existing directory that is not a filesystem root.
+// checkFolder validates that value is the absolute path of an existing directory and returns its normal spelling.
 // Error messages never quote the path.
+func checkFolder(value string) (string, error) {
+	resolved, err := filepath.Abs(value)
+	if err != nil || strings.ContainsRune(value, 0) || !filepath.IsAbs(value) {
+		return "", &ManagerError{Code: ManagerErrInvalid, Message: "The folder must be an absolute path."}
+	}
+	if !isDirExists(resolved) {
+		return "", &ManagerError{Code: ManagerErrInvalid, Message: "That folder does not exist."}
+	}
+	return resolved, nil
+}
+
+// CheckWorkspace is checkFolder for the folder a session works in, which can't be a filesystem root.
 func CheckWorkspace(value string) (string, error) {
 	if strings.TrimSpace(value) == "" {
 		return "", &ManagerError{Code: ManagerErrInvalid, Message: "A workspace folder is required."}
 	}
-	if strings.ContainsRune(value, 0) || !filepath.IsAbs(value) {
-		return "", &ManagerError{Code: ManagerErrInvalid, Message: "The workspace must be an absolute path."}
-	}
-	resolved, err := filepath.Abs(value)
+	resolved, err := checkFolder(value)
 	if err != nil {
-		return "", &ManagerError{Code: ManagerErrInvalid, Message: "The workspace must be an absolute path."}
+		return "", err
 	}
 	if filepath.Dir(resolved) == resolved {
 		return "", &ManagerError{Code: ManagerErrInvalid, Message: "A drive or filesystem root can't be a workspace; pick a folder inside it."}
-	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
-		return "", &ManagerError{Code: ManagerErrInvalid, Message: "That folder does not exist."}
 	}
 	return resolved, nil
 }

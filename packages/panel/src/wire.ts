@@ -529,6 +529,23 @@ export interface SessionsResponse {
   defaultWorkspaceMode?: WorkspaceMode;
 }
 
+/** One folder of a `FolderList`. `name` is what to show for it. */
+export interface Folder {
+  name: string;
+  path: string;
+}
+
+/** `GET /folders?path=`: the folders inside `path`; without one, the places to start looking from. */
+export interface FolderList {
+  /** Empty for the starting places. */
+  path: string;
+  /** Empty at a drive or filesystem root, which can't be a workspace itself. */
+  parent: string;
+  folders: Folder[];
+  /** There are more folders than the answer holds. */
+  truncated: boolean;
+}
+
 /** `POST /sessions`: every field is optional. */
 export interface CreateSessionBody {
   cwd?: string;
