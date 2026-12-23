@@ -9,9 +9,17 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
-// DescribeFolders tells the model which folders a session works in and how paths name them. It is for a session with
+// DescribeWorkspace is a prompt about the workspace: the folders, then what to do in them, with %s standing for them.
+func DescribeWorkspace(label string, roots []types.WorkspaceRoot, use string) string {
+	if len(roots) > 1 {
+		return describeFolders(roots) + " " + fmt.Sprintf(use, "these folders")
+	}
+	return fmt.Sprintf("%s: %s (platform: %s). ", label, types.RootsCwd(roots), runtime.GOOS) + fmt.Sprintf(use, "this directory")
+}
+
+// describeFolders tells the model which folders a session works in and how paths name them. It is for a session with
 // several; the prompts for one folder just give its path.
-func DescribeFolders(roots []types.WorkspaceRoot) string {
+func describeFolders(roots []types.WorkspaceRoot) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Workspace folders (platform: %s):\n", runtime.GOOS)
 	for _, r := range roots {

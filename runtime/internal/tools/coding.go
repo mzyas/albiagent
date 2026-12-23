@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -102,7 +101,7 @@ func toolPath(roots []types.WorkspaceRoot, given string) (abs, shown string, err
 		return "", "", err
 	}
 	if len(roots) > 1 {
-		given = resolved.String()
+		given = resolved.ShownIn(roots)
 	}
 	return resolved.Abs, given, nil
 }
@@ -181,7 +180,7 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 		},
 		Run: func(_ context.Context, input map[string]any, tctx core.ToolContext) (types.ToolOutput, error) {
 			roots, given := toolRoots(opts.Roots, tctx.Roots), core.InputString(input, "path")
-			if len(roots) > 1 && isWorkspaceTop(given) {
+			if meansAllRoots(roots, given) {
 				lines := make([]string, len(roots))
 				for i, r := range roots {
 					lines[i] = r.Name + "/"
@@ -247,7 +246,7 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 		Run: func(ctx context.Context, input map[string]any, tctx core.ToolContext) (types.ToolOutput, error) {
 			roots, given := toolRoots(opts.Roots, tctx.Roots), core.InputString(input, "path")
 			var targets []SearchTarget
-			if len(roots) > 1 && isWorkspaceTop(given) {
+			if meansAllRoots(roots, given) {
 				for _, r := range roots {
 					targets = append(targets, SearchTarget{Path: r.Path, Below: r.Name})
 				}
@@ -256,11 +255,7 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 				if err != nil {
 					return types.ToolOutput{}, err
 				}
-				name := resolved.Rel
-				if len(roots) > 1 {
-					name = resolved.String()
-				}
-				targets = []SearchTarget{{Path: resolved.Abs, Name: name}}
+				targets = []SearchTarget{{Path: resolved.Abs, Name: resolved.ShownIn(roots)}}
 			}
 			res, err := RunSearch(ctx, SearchOptions{
 				Targets:    targets,
@@ -665,17 +660,9 @@ func CreateWorkspacePack(opts CodingOptions) *core.CapabilityPack {
 		ID:          "workspace",
 		Description: "Read, search, organize, and write files inside a workspace directory.",
 		Tools:       CreateWorkspaceTools(opts),
-		Prompt:      describeWorkspace("Workspace", opts.Roots, use),
+		Prompt:      core.DescribeWorkspace("Workspace", opts.Roots, use),
 		Resources:   map[string]any{"cwd": types.RootsCwd(opts.Roots)},
 	}
-}
-
-// describeWorkspace is a pack's prompt: the folders, then what to do in them, with %s standing for them.
-func describeWorkspace(label string, roots []types.WorkspaceRoot, use string) string {
-	if len(roots) > 1 {
-		return core.DescribeFolders(roots) + " " + fmt.Sprintf(use, "these folders")
-	}
-	return fmt.Sprintf("%s: %s (platform: %s). ", label, types.RootsCwd(roots), runtime.GOOS) + fmt.Sprintf(use, "this directory")
 }
 
 // CreateExecPack packages CreateExecTools (`run_command`) as a mountable CapabilityPack for coding mode.
@@ -696,13 +683,24 @@ func CreateExecPack(opts CodingOptions) *core.CapabilityPack {
 	}
 }
 
+// WorkspacePacks are the packs for a session in mode that works in opts.Roots.
+func WorkspacePacks(mode types.WorkspaceMode, opts CodingOptions) []*core.CapabilityPack {
+	switch mode {
+	case types.WorkspaceModeGeneral:
+		return []*core.CapabilityPack{CreateWorkspacePack(opts)}
+	case types.WorkspaceModeCoding:
+		return []*core.CapabilityPack{CreateWorkspacePack(opts), CreateExecPack(opts)}
+	}
+	return nil
+}
+
 // CreateCodingPack packages CreateCodingTools as a mountable CapabilityPack bound to opts.Roots.
 func CreateCodingPack(opts CodingOptions) *core.CapabilityPack {
 	return &core.CapabilityPack{
 		ID:          "coding",
 		Description: "Inspect, search, edit files and run commands inside a workspace directory.",
 		Tools:       CreateCodingTools(opts),
-		Prompt:      describeWorkspace("Coding workspace", opts.Roots, "Use the workspace tools to inspect and change files inside %s."),
+		Prompt:      core.DescribeWorkspace("Coding workspace", opts.Roots, "Use the workspace tools to inspect and change files inside %s."),
 		Resources:   map[string]any{"cwd": types.RootsCwd(opts.Roots)},
 	}
 }

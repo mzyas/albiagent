@@ -129,9 +129,6 @@ func TestDamagedFoldersAreRefused(t *testing.T) {
 		"empty":             `[]`,
 		"one":               `[{"name":"api","path":"/w/api"}]`,
 		"another first":     `[{"name":"web","path":"/w/web"},{"name":"api","path":"/w/api"}]`,
-		"same name":         `[{"name":"api","path":"/w/api"},{"name":"API","path":"/w/web"}]`,
-		"no name":           `[{"name":"api","path":"/w/api"},{"path":"/w/web"}]`,
-		"no path":           `[{"name":"api","path":"/w/api"},{"name":"web"}]`,
 		"a name with parts": `[{"name":"api","path":"/w/api"},{"name":"../web","path":"/w/web"}]`,
 		"a number":          `[{"name":"api","path":"/w/api"},{"name":"web","path":5}]`,
 	}

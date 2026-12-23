@@ -17,9 +17,8 @@ const (
 
 // InstructionFile holds the contents and metadata of a workspace AGENTS.md file.
 type InstructionFile struct {
-	Path string
-	// Folder names the folder the file is about, in a session that works in several.
-	Folder    string
+	// Path starts with the name of the file's folder in a session that works in several.
+	Path      string
 	Content   string
 	Bytes     int64
 	Truncated bool
@@ -48,7 +47,6 @@ func LoadInstructions(roots []types.WorkspaceRoot) []InstructionFile {
 			continue
 		}
 		if len(roots) > 1 {
-			f.Folder = root.Name
 			f.Path = root.Name + "/" + f.Path
 		}
 		files = append(files, f)
@@ -92,7 +90,7 @@ func WithInstructions(system string, files []InstructionFile) string {
 		if strings.TrimSpace(f.Content) == "" {
 			continue
 		}
-		if f.Folder != "" {
+		if strings.Contains(f.Path, "/") {
 			scope = " Each file applies only to the folder its path starts with."
 		}
 		blocks = append(blocks, fmt.Sprintf(`<file path="%s">`+"\n%s\n</file>", f.Path, strings.TrimRight(f.Content, " \t\r\n")))

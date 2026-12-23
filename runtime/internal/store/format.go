@@ -29,26 +29,31 @@ var (
 
 // SessionMeta holds cached summary metadata about a saved session.
 type SessionMeta struct {
-	ID            string              `json:"id"`
-	CreatedAt     int64               `json:"createdAt"`
-	UpdatedAt     int64               `json:"updatedAt"`
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
+	SavedWorkspace
+	ForkedFrom   *types.ForkOrigin `json:"forkedFrom,omitempty"`
+	Title        string            `json:"title"`
+	Provider     string            `json:"provider"`
+	Model        string            `json:"model"`
+	MessageCount int               `json:"messageCount"`
+}
+
+// SavedWorkspace is the folders and mode of a session the way all its files spell them; saveWorkspace makes one.
+type SavedWorkspace struct {
 	Cwd           string              `json:"cwd"`
 	WorkspaceMode types.WorkspaceMode `json:"workspaceMode,omitempty"`
 	// Roots are the folders of a session that works in several, the first of which is Cwd. With one it is empty.
-	Roots        []types.WorkspaceRoot `json:"roots,omitempty"`
-	ForkedFrom   *types.ForkOrigin     `json:"forkedFrom,omitempty"`
-	Title        string                `json:"title"`
-	Provider     string                `json:"provider"`
-	Model        string                `json:"model"`
-	MessageCount int                   `json:"messageCount"`
+	Roots []types.WorkspaceRoot `json:"roots,omitempty"`
 }
 
 // Workspace is the folders the session works in, however many they are.
-func (m SessionMeta) Workspace() []types.WorkspaceRoot {
-	if len(m.Roots) > 0 {
-		return m.Roots
+func (w SavedWorkspace) Workspace() []types.WorkspaceRoot {
+	if len(w.Roots) > 0 {
+		return w.Roots
 	}
-	return types.SingleRoot(m.Cwd)
+	return types.SingleRoot(w.Cwd)
 }
 
 // IsValidID validates a session or artifact identifier for safe cross-platform file names.
@@ -77,23 +82,19 @@ func NewSessionID(now ...time.Time) string {
 
 // HeaderRecord is line 1 of a <id>.jsonl file.
 type HeaderRecord struct {
-	Type          string                `json:"type"`
-	V             int                   `json:"v"`
-	ID            string                `json:"id"`
-	CreatedAt     int64                 `json:"createdAt"`
-	Cwd           string                `json:"cwd"`
-	WorkspaceMode types.WorkspaceMode   `json:"workspaceMode,omitempty"`
-	Roots         []types.WorkspaceRoot `json:"roots,omitempty"`
-	ForkedFrom    *types.ForkOrigin     `json:"forkedFrom,omitempty"`
+	Type      string `json:"type"`
+	V         int    `json:"v"`
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"createdAt"`
+	SavedWorkspace
+	ForkedFrom *types.ForkOrigin `json:"forkedFrom,omitempty"`
 }
 
 // WorkspaceRecord appends a dynamic workspace attachment or upgrade to <id>.jsonl.
 type WorkspaceRecord struct {
-	Type          string                `json:"type"`
-	At            int64                 `json:"at"`
-	Cwd           string                `json:"cwd"`
-	WorkspaceMode types.WorkspaceMode   `json:"workspaceMode"`
-	Roots         []types.WorkspaceRoot `json:"roots,omitempty"`
+	Type string `json:"type"`
+	At   int64  `json:"at"`
+	SavedWorkspace
 }
 
 // MessageRecord appends one message node to <id>.jsonl.
@@ -192,9 +193,15 @@ func validRoots(roots []types.WorkspaceRoot, cwd string) bool {
 	return roots == nil || len(roots) > 1 && roots[0].Path == cwd && types.CheckRoots(roots) == nil
 }
 
-// DamagedWorkspace stands for a workspace record whose folders cannot be used. It is not skipped like other unusable
-// records, because the session would then go on in the folders it had before.
-type DamagedWorkspace struct{}
+// damagedRoots reports whether an unusable record line is a workspace record with folders. It is not skipped like other
+// unusable records, because the session would then go on in the folders it had before.
+func damagedRoots(line []byte) bool {
+	var rec struct {
+		Type  string          `json:"type"`
+		Roots json.RawMessage `json:"roots"`
+	}
+	return json.Unmarshal(line, &rec) == nil && rec.Type == "workspace" && rec.Roots != nil
+}
 
 // ParseHeader validates line 1 of a session JSONL file.
 func ParseHeader(line, expectedID string) (HeaderRecord, error) {
@@ -259,20 +266,6 @@ func sanitizeMessage(m *types.Message) bool {
 
 // ParseRecord decodes one non-header record line; ok=false for lines that are truncated, mistyped or unusable.
 func ParseRecord(line []byte) (any, bool) {
-	rec, ok := parseRecord(line)
-	if !ok {
-		var probe struct {
-			Type  string          `json:"type"`
-			Roots json.RawMessage `json:"roots"`
-		}
-		if json.Unmarshal(line, &probe) == nil && probe.Type == "workspace" && probe.Roots != nil {
-			return DamagedWorkspace{}, true
-		}
-	}
-	return rec, ok
-}
-
-func parseRecord(line []byte) (any, bool) {
 	var w wireRecord
 	if err := json.Unmarshal(line, &w); err != nil {
 		return nil, false
@@ -309,7 +302,7 @@ func parseRecord(line []byte) (any, bool) {
 		if _, err := types.ResolveWorkspaceMode(mode, w.Cwd); err != nil || !validRoots(w.Roots, w.Cwd) {
 			return nil, false
 		}
-		return WorkspaceRecord{Type: w.Type, At: w.At, Cwd: w.Cwd, WorkspaceMode: mode, Roots: w.Roots}, true
+		return WorkspaceRecord{Type: w.Type, At: w.At, SavedWorkspace: SavedWorkspace{Cwd: w.Cwd, WorkspaceMode: mode, Roots: w.Roots}}, true
 
 	case "title":
 		title := NormalizeTitle(w.Title)

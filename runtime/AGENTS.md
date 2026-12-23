@@ -27,7 +27,7 @@
 
 1. **凭据只在 vault 里**：LLM 凭据只来自 vault，不读环境变量；`providers.json` 不允许出现 `apiKey` / `authToken`。
 2. **`providers.json` 是用户会手改的文件**：保留插入顺序，`ProviderHeaders` 保留显式 `null` 抑制语义。
-3. **会话只追加**：`<id>.jsonl` 一行一条记录，不改写已有内容；崩溃留下的残行在下次追加前补换行。解不开或不可用的行跳过并计数（`LoadedSession.Skipped`），不让整个会话打不开；父节点因此缺失时挂到当前 head。不认识的内容块类型只丢那一块，整行保留（`sanitizeMessage`）；磁盘上的原行不动。例外是目录列表 `roots`：它坏了就拒绝打开整个会话（头里的见 `ParseHeader`，`workspace` 记录的见 `DamagedWorkspace`），因为只用 `cwd` 继续的话，历史里的 `web/x` 会指向别的文件。
+3. **会话只追加**：`<id>.jsonl` 一行一条记录，不改写已有内容；崩溃留下的残行在下次追加前补换行。解不开或不可用的行跳过并计数（`LoadedSession.Skipped`），不让整个会话打不开；父节点因此缺失时挂到当前 head。不认识的内容块类型只丢那一块，整行保留（`sanitizeMessage`）；磁盘上的原行不动。例外是目录列表 `roots`：它坏了就拒绝打开整个会话（头里的见 `ParseHeader`，`workspace` 记录的见 `damagedRoots`），因为只用 `cwd` 继续的话，历史里的 `web/x` 会指向别的文件。
 4. **原始 JSON 按字节读回**：`native.payload` 和工具 `input` 直接解码进 `json.RawMessage`。别经 `map` 再编码，那样键会被重排，恢复会话后发给厂商的请求就和恢复前不一样。
 5. **压缩保留的消息记来源**：克隆出的节点用 `originId` 指向原节点，按节点 ID 存的东西（工作区快照）要经它查找，见 `server` 的 `snapshotOrigin`。
 6. **ID 即文件名**：会话和 Artifact 的 ID 要过 `IsValidID`（含 Windows 保留设备名过滤）。

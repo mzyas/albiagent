@@ -19,11 +19,7 @@ import (
 func TestOpenKeepsTheSavedWorkspace(t *testing.T) {
 	root := t.TempDir()
 	api, web, gone := filepath.Join(root, "api"), filepath.Join(root, "web"), filepath.Join(root, "gone")
-	for _, dir := range []string{api, web} {
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	mkdirs(t, root, "api", "web")
 	const none, general, coding = types.WorkspaceModeNone, types.WorkspaceModeGeneral, types.WorkspaceModeCoding
 
 	for _, tc := range []struct {
@@ -112,14 +108,8 @@ func TestOpenKeepsTheSavedWorkspace(t *testing.T) {
 func TestSavedSessionWithSeveralFoldersIsNotOpened(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	var paths []string
-	for _, name := range []string{"api", "web"} {
-		path := filepath.Join(dir, name)
-		if err := os.Mkdir(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		paths = append(paths, path)
-	}
+	mkdirs(t, dir, "api", "web")
+	paths := []string{filepath.Join(dir, "api"), filepath.Join(dir, "web")}
 	ss := store.NewSessionStore(filepath.Join(dir, "sessions"))
 	rec := ss.Record("mock", "m", types.NameRoots(paths), store.RecordingOptions{WorkspaceMode: types.WorkspaceModeCoding})
 	rec.RecordEvent(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &types.HistoryNode{

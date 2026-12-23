@@ -1,10 +1,8 @@
 package tools
 
 import (
-	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -107,49 +105,5 @@ func TestResolveWorkspacePathDoesNotFollowALinkIntoAnotherFolder(t *testing.T) {
 		if got, err := ResolveWorkspacePath(linked, path); err != nil || got.Root != linked[1] || got.Rel != "README.md" {
 			t.Errorf("%q: got %+v, %v; want README.md in %+v", path, got, err, linked[1])
 		}
-	}
-}
-
-func TestNewWorkspaceRootsRefusesFoldersThatOverlap(t *testing.T) {
-	roots := twoRoots(t)
-	api, web := roots[0].Path, roots[1].Path
-	link := filepath.Join(filepath.Dir(api), "link")
-	linkDir(t, filepath.Join(api, "src"), link)
-
-	got, err := NewWorkspaceRoots([]string{api, web})
-	if err != nil || !slices.Equal(got, roots) {
-		t.Errorf("got %+v, %v; want %+v", got, err, roots)
-	}
-	overlaps := map[string][]string{
-		"twice":          {api, web, api},
-		"inside":         {api, web, filepath.Join(api, "src")},
-		"around":         {filepath.Join(web, "src"), api, web},
-		"through a link": {api, link},
-		"none":           {},
-		"missing":        {api, filepath.Join(web, "missing")},
-	}
-	if runtime.GOOS == "windows" {
-		overlaps["another case"] = []string{api, strings.ToUpper(api)}
-	}
-	for what, dirs := range overlaps {
-		if got, err := NewWorkspaceRoots(dirs); err == nil || strings.Contains(err.Error(), filepath.Dir(api)) {
-			t.Errorf("%s: got %+v, %v; want an error that does not quote a path", what, got, err)
-		}
-	}
-
-	parent := t.TempDir()
-	var many []string
-	for i := range MaxWorkspaceRoots + 1 {
-		dir := filepath.Join(parent, string(rune('a'+i)))
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		many = append(many, dir)
-	}
-	if _, err := NewWorkspaceRoots(many); err == nil {
-		t.Errorf("%d folders are accepted", len(many))
-	}
-	if _, err := NewWorkspaceRoots(many[1:]); err != nil {
-		t.Errorf("%d folders: %v", len(many)-1, err)
 	}
 }

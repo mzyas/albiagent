@@ -123,7 +123,7 @@ func TestSessionTellsItsFoldersToEveryone(t *testing.T) {
 		{Text: "done"},
 	})
 	sess, err := NewSession(SessionOptions{
-		Providers: provider.NewRegistry().Register("scripted", func() types.Provider { return sp }),
+		Providers: makeTestRegistry(sp),
 		Provider:  "scripted",
 		Roots:     roots,
 		Tools:     []*Tool{look},
@@ -242,7 +242,7 @@ func TestSubagentWorksInAllFolders(t *testing.T) {
 
 func TestSessionRefusesUnusableFolders(t *testing.T) {
 	sp := provider.NewScriptedProvider(nil)
-	reg := provider.NewRegistry().Register("scripted", func() types.Provider { return sp })
+	reg := makeTestRegistry(sp)
 	roots := workspaceOf(t, "", "")
 	twice := []types.WorkspaceRoot{roots[0], roots[0]}
 	if _, err := NewSession(SessionOptions{Providers: reg, Provider: "scripted", Roots: twice}); err == nil {

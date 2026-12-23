@@ -1017,19 +1017,16 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 	childPolicy := CreateNonInteractiveChildPolicy(policy)
 	childSystem := opts.System
 	if childSystem == "" {
+		where := ""
 		if len(roots) == 1 {
-			childSystem = fmt.Sprintf(
-				"You are an isolated Albiagent subagent handling %q in %s (platform: %s). Be thorough, accurate, and return a clear final answer.",
-				opts.Label, roots[0].Path, runtime.GOOS,
-			)
-		} else {
-			childSystem = fmt.Sprintf(
-				"You are an isolated Albiagent subagent handling %q (platform: %s). Be thorough, accurate, and return a clear final answer.",
-				opts.Label, runtime.GOOS,
-			)
-			if len(roots) > 1 {
-				childSystem += "\n\n" + DescribeFolders(roots)
-			}
+			where = " in " + roots[0].Path
+		}
+		childSystem = fmt.Sprintf(
+			"You are an isolated Albiagent subagent handling %q%s (platform: %s). Be thorough, accurate, and return a clear final answer.",
+			opts.Label, where, runtime.GOOS,
+		)
+		if len(roots) > 1 {
+			childSystem += "\n\n" + describeFolders(roots)
 		}
 	}
 
@@ -2722,11 +2719,7 @@ func (s *Session) systemPromptParts() systemPromptParts {
 		if wsMode == types.WorkspaceModeNone {
 			base = append(base, "No workspace folder is attached to this session. Answer directly when no local files are needed; if the task requires reading or writing local files, or saving intermediate or final artifacts (such as Markdown, HTML, data, or code), ask the user to attach a workspace folder first.")
 		} else if !s.toolRegistry.HasPack("workspace") && !s.toolRegistry.HasPack("coding") {
-			if len(roots) > 1 {
-				base = append(base, DescribeFolders(roots)+" Use the provided workspace tools to inspect and change files inside these folders.")
-			} else {
-				base = append(base, fmt.Sprintf("Workspace: %s (platform: %s). Use the provided workspace tools to inspect and change files inside this directory.", types.RootsCwd(roots), runtime.GOOS))
-			}
+			base = append(base, DescribeWorkspace("Workspace", roots, "Use the provided workspace tools to inspect and change files inside %s."))
 		}
 	}
 	return systemPromptParts{base: base, packs: s.toolRegistry.PackPrompts(), instructions: rawInst}

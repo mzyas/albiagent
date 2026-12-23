@@ -563,10 +563,7 @@ func (m *SessionManager) UpdateWorkspace(ctx context.Context, id, rawCwd string,
 		roots := types.SingleRoot(cwd)
 		var packs []*core.CapabilityPack
 		if m.options.Tools == nil {
-			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Roots: roots}))
-			if parsedMode == types.WorkspaceModeCoding {
-				packs = append(packs, tools.CreateExecPack(tools.CodingOptions{Roots: roots}))
-			}
+			packs = tools.WorkspacePacks(parsedMode, tools.CodingOptions{Roots: roots})
 		}
 		var skills []core.SkillEntry
 		if !m.options.DisableSkills {
@@ -1134,15 +1131,7 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 	roots := types.SingleRoot(p.cwd)
 	var packs []*core.CapabilityPack
 	if m.options.Tools == nil {
-		switch wsMode {
-		case types.WorkspaceModeGeneral:
-			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Roots: roots}))
-		case types.WorkspaceModeCoding:
-			packs = append(packs,
-				tools.CreateWorkspacePack(tools.CodingOptions{Roots: roots}),
-				tools.CreateExecPack(tools.CodingOptions{Roots: roots}),
-			)
-		}
+		packs = tools.WorkspacePacks(wsMode, tools.CodingOptions{Roots: roots})
 	}
 	if m.options.Artifacts != nil && !hasToolWithName(m.options.Tools, "read_artifact") {
 		packs = append(packs, core.CreateArtifactPack(m.options.Artifacts))

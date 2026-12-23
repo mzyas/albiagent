@@ -343,15 +343,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	roots := types.SingleRoot(cwd)
 	var packs []*core.CapabilityPack
 	if activeTools == nil {
-		switch wsMode {
-		case types.WorkspaceModeGeneral:
-			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Roots: roots}))
-		case types.WorkspaceModeCoding:
-			packs = append(packs,
-				tools.CreateWorkspacePack(tools.CodingOptions{Roots: roots}),
-				tools.CreateExecPack(tools.CodingOptions{Roots: roots}),
-			)
-		}
+		packs = tools.WorkspacePacks(wsMode, tools.CodingOptions{Roots: roots})
 	}
 	if !hasToolNamed(activeTools, "read_artifact") {
 		packs = append(packs, core.CreateArtifactPack(artifacts))
