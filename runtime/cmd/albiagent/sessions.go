@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/store"
+	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
 const sessionsHelp = `albiagent sessions — list and delete saved conversations
@@ -22,6 +24,7 @@ Continue one with ` + "`albiagent --continue`" + ` (the latest of this workspace
   list              show saved sessions of this workspace, newest first (the default command)
       --all         show the sessions of every workspace
       --cwd <dir>   the workspace to list         (default: current dir)
+                    a session with several folders is listed for each of them
   delete <id>       delete a saved session for good
   -h, --help
 `
@@ -122,7 +125,7 @@ func FormatSessionList(sessions []store.SessionMeta, showWorkspace bool) string 
 		if title == "" {
 			title = "(untitled)"
 		}
-		lines = append(lines, row(s.ID, FormatTime(s.UpdatedAt), strconv.Itoa(s.MessageCount), s.Cwd, clipRunes(title, 60)))
+		lines = append(lines, row(s.ID, FormatTime(s.UpdatedAt), strconv.Itoa(s.MessageCount), types.ListRoots(s.Workspace()), clipRunes(title, 60)))
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -161,7 +164,7 @@ func RunSessionsCommand(argv []string, io SessionsIO, st *store.SessionStore, de
 		}
 		var filter store.ListFilter
 		if !parsed.all {
-			filter.Cwd = cwd
+			filter.Folder = cwd
 		}
 		sessions, err := st.List(filter)
 		if err != nil {
@@ -176,7 +179,9 @@ func RunSessionsCommand(argv []string, io SessionsIO, st *store.SessionStore, de
 			}
 			return 0
 		}
-		io.Stdout(FormatSessionList(sessions, parsed.all))
+		// Unasked, the workspace is shown only when it is more than the folder that was asked for.
+		several := slices.ContainsFunc(sessions, func(s store.SessionMeta) bool { return len(s.Workspace()) > 1 })
+		io.Stdout(FormatSessionList(sessions, parsed.all || several))
 		return 0
 
 	case "delete":

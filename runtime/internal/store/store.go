@@ -25,7 +25,7 @@ type LoadedSession struct {
 
 // ListFilter filters sessions returned by SessionStore.List.
 type ListFilter struct {
-	Cwd string
+	Folder string // only those that work in it, be it with others
 }
 
 // SessionStore persists conversations on disk as append-only <id>.jsonl files with <id>.json caches.
@@ -496,7 +496,7 @@ func (s *SessionStore) List(filter ListFilter) ([]SessionMeta, error) {
 					}
 					meta = loaded.Meta
 				}
-				if filter.Cwd != "" && !fsutil.SameDir(meta.Cwd, filter.Cwd) {
+				if filter.Folder != "" && !fsutil.ContainsDir(types.RootPaths(meta.Workspace()), filter.Folder) {
 					continue
 				}
 				mu.Lock()

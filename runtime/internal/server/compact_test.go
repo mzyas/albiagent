@@ -18,10 +18,10 @@ func TestCompactKeepingNoRecentMessages(t *testing.T) {
 	root := t.TempDir()
 	ss := store.NewSessionStore(filepath.Join(root, "sessions"))
 	mgr := NewSessionManager(ManagerOptions{
-		Registry: makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "reply"}, {Text: "summary"}}, "mock")),
-		Store:    ss,
-		Provider: "mock",
-		Cwd:      root,
+		Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "reply"}, {Text: "summary"}}, "mock")),
+		Store:          ss,
+		Provider:       "mock",
+		DefaultFolders: []string{root},
 	})
 	defer func() { _ = mgr.Dispose(ctx) }()
 	managed, err := mgr.Create(ctx, CreateSessionOptions{})
@@ -67,7 +67,7 @@ func TestCompactionKeepsWorkspaceSnapshotsReachable(t *testing.T) {
 		AutoApprove:          []core.Risk{core.RiskRead, core.RiskWrite, core.RiskExec},
 		Store:                store.NewSessionStore(filepath.Join(t.TempDir(), "sessions")),
 		Provider:             "mock",
-		Cwd:                  wsDir,
+		DefaultFolders:       []string{wsDir},
 		DefaultWorkspaceMode: types.WorkspaceModeCoding,
 		SnapshotsDir:         filepath.Join(t.TempDir(), "snapshots"),
 	})

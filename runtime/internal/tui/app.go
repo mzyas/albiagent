@@ -484,17 +484,13 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, savePreviousDraft
 	a.state = NewChatState()
 	ApplySnapshot(a.state, snap)
 
-	cwdLabel := "no workspace"
-	if snap.Cwd != "" {
-		mode := snap.WorkspaceMode
-		if mode == "" {
-			mode = types.WorkspaceModeCoding
-		}
-		cwdLabel = fmt.Sprintf("%s · %s", mode, strings.Join(types.RootPaths(snap.Roots), ", "))
+	where := "no workspace"
+	if len(snap.Roots) > 0 {
+		where = workspaceLabel(snap.WorkspaceMode, snap.Roots)
 	}
 	width := max(10, a.terminal.Columns())
 	a.pendingScroll = append(a.pendingScroll,
-		a.style.Bold(SanitizeInlineText(fmt.Sprintf("Albiagent · %s  (%s)", FormatProviderModel(snap.Provider, snap.Model), cwdLabel))),
+		a.style.Bold(SanitizeInlineText(fmt.Sprintf("Albiagent · %s  (%s)", FormatProviderModel(snap.Provider, snap.Model), where))),
 	)
 	if width > 20 {
 		a.pendingScroll = append(a.pendingScroll, a.style.Dim(strings.Repeat("─", min(width, 48))))
@@ -1023,11 +1019,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 	case "workspace":
 		raw := strings.TrimSpace(cmd.RawArgs)
 		if raw == "" {
-			wsLabel := "none"
-			if a.state.Cwd != "" {
-				wsLabel = fmt.Sprintf("%s · %s", a.state.WorkspaceMode, a.state.Cwd)
-			}
-			AddLocalMessage(a.state, ItemNotice, fmt.Sprintf("Workspace: %s\nUsage: /workspace [general|coding] [dir]", wsLabel))
+			AddLocalMessage(a.state, ItemNotice, fmt.Sprintf("Workspace: %s\nUsage: /workspace [general|coding] [dir]", workspaceLabel(a.state.WorkspaceMode, a.state.Roots)))
 			return
 		}
 		if a.state.Status == "running" {
@@ -1044,7 +1036,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 		if len(restDir) >= 2 && ((restDir[0] == '"' && restDir[len(restDir)-1] == '"') || (restDir[0] == '\'' && restDir[len(restDir)-1] == '\'')) {
 			restDir = restDir[1 : len(restDir)-1]
 		}
-		if restDir == "" && a.state.Cwd == "" {
+		if restDir == "" && len(a.state.Roots) == 0 {
 			AddLocalMessage(a.state, ItemError, fmt.Sprintf("Specify a directory path: /workspace %s <dir>", mode))
 			return
 		}
@@ -1132,7 +1124,7 @@ func (a *TuiApp) flushRender() {
 	footer = append(footer, FormatStatusBar(StatusBarInfo{
 		Provider:         a.state.Provider,
 		Model:            a.state.Model,
-		Cwd:              a.state.Cwd,
+		Roots:            a.state.Roots,
 		WorkspaceMode:    a.state.WorkspaceMode,
 		Status:           a.state.Status,
 		ContextTokens:    a.state.Context,

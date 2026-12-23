@@ -82,3 +82,16 @@ func TestSameFolders(t *testing.T) {
 		}
 	}
 }
+
+func TestListRoots(t *testing.T) {
+	x, y := filepath.Join("x", "app"), filepath.Join("y", "app")
+	for want, roots := range map[string][]WorkspaceRoot{
+		"":                        nil,
+		x:                         SingleRoot(x),
+		x + ", " + y + " (app-2)": NameRoots([]string{x, y}),
+	} {
+		if got := ListRoots(roots); got != want {
+			t.Errorf("%+v: %q, want %q", roots, got, want)
+		}
+	}
+}

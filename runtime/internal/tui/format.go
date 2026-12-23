@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -589,11 +588,19 @@ func FormatVaultAttention(status vault.SecretsStatus, currentProvider string) st
 	return fmt.Sprintf("No %s API key saved. Run `albiagent keys set %s` or use `--web`.", currentProvider, currentProvider)
 }
 
+// workspaceLabel says where a session works: the mode and the paths of its folders, or "none".
+func workspaceLabel(mode types.WorkspaceMode, roots []types.WorkspaceRoot) string {
+	if len(roots) == 0 {
+		return "none"
+	}
+	return fmt.Sprintf("%s · %s", mode, types.ListRoots(roots))
+}
+
 // StatusBarInfo captures metadata rendered on the bottom status footer.
 type StatusBarInfo struct {
 	Provider         string
 	Model            string
-	Cwd              string
+	Roots            []types.WorkspaceRoot
 	WorkspaceMode    types.WorkspaceMode
 	Status           string
 	ContextTokens    int
@@ -608,10 +615,10 @@ type StatusBarInfo struct {
 func FormatStatusBar(info StatusBarInfo, width int, style Style) []string {
 	maxW := max(10, width)
 	folder := "no workspace"
-	if info.Cwd != "" {
-		folder = filepath.Base(info.Cwd)
-		if folder == "" {
-			folder = info.Cwd
+	if len(info.Roots) > 0 {
+		folder = info.Roots[0].Name
+		if more := len(info.Roots) - 1; more > 0 {
+			folder += fmt.Sprintf(" +%d", more) // not every name: they would push the badges after it off the screen
 		}
 		if info.WorkspaceMode != "" {
 			folder = fmt.Sprintf("%s · %s", folder, info.WorkspaceMode)
@@ -669,15 +676,6 @@ func FormatStatusBar(info StatusBarInfo, width int, style Style) []string {
 // FormatContextSummary formats the `/context` diagnostic notice.
 func FormatContextSummary(state *TuiChatState, secretsStatus *vault.SecretsStatus) string {
 	cw := ActiveModelContextWindow(secretsStatus, state.Provider, state.Model)
-	cwdLabel := "none"
-	if state.Cwd != "" {
-		mode := state.WorkspaceMode
-		if mode == "" {
-			mode = types.WorkspaceModeCoding
-		}
-		cwdLabel = fmt.Sprintf("%s · %s", mode, state.Cwd)
-	}
-
 	instStr := "none"
 	if len(state.Instructions) > 0 {
 		parts := make([]string, len(state.Instructions))
@@ -702,7 +700,7 @@ func FormatContextSummary(state *TuiChatState, secretsStatus *vault.SecretsStatu
 
 	lines := []string{
 		fmt.Sprintf("Provider: %s", FormatProviderModel(state.Provider, state.Model)),
-		fmt.Sprintf("Workspace: %s", cwdLabel),
+		"Workspace: " + workspaceLabel(state.WorkspaceMode, state.Roots),
 		fmt.Sprintf(
 			"Context: %s (total in %s, out %s, cached %s)",
 			FormatContextUsage(state.Context, cw),

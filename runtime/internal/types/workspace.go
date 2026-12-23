@@ -73,7 +73,7 @@ func SameRoots(a, b []WorkspaceRoot) bool {
 // SameFolders reports whether the folders at paths are those of roots: all of them and no others, in any order.
 func SameFolders(roots []WorkspaceRoot, paths []string) bool {
 	return len(paths) == len(roots) && !slices.ContainsFunc(roots, func(r WorkspaceRoot) bool {
-		return !slices.ContainsFunc(paths, func(path string) bool { return fsutil.SameDir(path, r.Path) })
+		return !fsutil.ContainsDir(paths, r.Path)
 	})
 }
 
@@ -94,6 +94,18 @@ func RootNames(roots []WorkspaceRoot) string {
 		names[i] = r.Name
 	}
 	return strings.Join(names, ", ")
+}
+
+// ListRoots lists the paths of the folders, for a message. With several, the paths in the conversation start with a
+// folder's name; where that is not the last part of its path, it is given as well.
+func ListRoots(roots []WorkspaceRoot) string {
+	paths := RootPaths(roots)
+	for i, r := range roots {
+		if len(roots) > 1 && r.Name != filepath.Base(r.Path) {
+			paths[i] += fmt.Sprintf(" (%s)", r.Name)
+		}
+	}
+	return strings.Join(paths, ", ")
 }
 
 // CheckRoots reports what makes roots unusable as the folders of one session, judging by names and spelling alone.

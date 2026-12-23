@@ -543,9 +543,9 @@ export interface SessionsResponse {
   primary: string | null;
   /** False when the server runs one fixed session and can't start or open others. */
   canCreate: boolean;
-  /** The workspace a new session starts in unless told otherwise. */
-  cwd: string;
-  defaultWorkspaceMode?: WorkspaceMode;
+  /** The workspace of a new session unless told otherwise: what `POST /sessions` uses when the body names neither. */
+  defaultFolders: string[];
+  defaultWorkspaceMode: WorkspaceMode;
 }
 
 /** One folder of a `FolderList`. `name` is what to show for it. */

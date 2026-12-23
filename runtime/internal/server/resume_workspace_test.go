@@ -70,10 +70,10 @@ func TestOpenKeepsTheSavedWorkspace(t *testing.T) {
 			}
 
 			mgr := NewSessionManager(ManagerOptions{
-				Registry: makeServerScriptedRegistry(provider.NewScriptedProvider(nil, "mock")),
-				Store:    ss,
-				Provider: "mock",
-				Cwd:      web, // where the server was started: no business of a saved session
+				Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider(nil, "mock")),
+				Store:          ss,
+				Provider:       "mock",
+				DefaultFolders: []string{web}, // where the server was started: no business of a saved session
 			})
 			ms, err := mgr.Open(context.Background(), id, tc.ask)
 			if tc.wantErr != "" {
@@ -209,12 +209,12 @@ func TestRollbackAfterTheFolderMovedLeavesFilesAlone(t *testing.T) {
 	}
 	manager := func(steps ...provider.ScriptStep) *SessionManager {
 		return NewSessionManager(ManagerOptions{
-			Registry:     makeServerScriptedRegistry(provider.NewScriptedProvider(steps, "mock")),
-			Store:        store.NewSessionStore(filepath.Join(root, "sessions")),
-			SnapshotsDir: filepath.Join(root, "snapshots"),
-			Provider:     "mock",
-			Cwd:          api,
-			AutoApprove:  []core.Risk{core.RiskRead, core.RiskWrite},
+			Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider(steps, "mock")),
+			Store:          store.NewSessionStore(filepath.Join(root, "sessions")),
+			SnapshotsDir:   filepath.Join(root, "snapshots"),
+			Provider:       "mock",
+			DefaultFolders: []string{api},
+			AutoApprove:    []core.Risk{core.RiskRead, core.RiskWrite},
 		})
 	}
 
@@ -278,7 +278,7 @@ func TestWorkspaceOfNewSessionsAndForks(t *testing.T) {
 
 	for _, tc := range []struct {
 		name        string
-		defaultCwd  string
+		defaults    []string
 		defaultMode types.WorkspaceMode
 		folders     []string
 		mode        types.WorkspaceMode
@@ -294,8 +294,9 @@ func TestWorkspaceOfNewSessionsAndForks(t *testing.T) {
 		{name: "a mode without a folder", mode: general, wantErr: "folder is required"},
 		{name: "an unknown mode", folders: []string{web}, mode: "x", wantErr: "Invalid workspace mode"},
 		{name: "none with a folder", folders: []string{web}, mode: none, wantErr: "No workspace folder may be set"},
-		{name: "the default folder", defaultCwd: api, wantCwd: api, wantMode: coding, forkCwd: api, forkMode: coding},
-		{name: "none for once", defaultCwd: api, mode: none, wantMode: none, forkMode: none},
+		{name: "the default folder", defaults: []string{api}, wantCwd: api, wantMode: coding, forkCwd: api, forkMode: coding},
+		{name: "the default folder, general by default", defaults: []string{api}, defaultMode: general, wantCwd: api, wantMode: general, forkCwd: api, forkMode: general},
+		{name: "none for once", defaults: []string{api}, mode: none, wantMode: none, forkMode: none},
 		{name: "a folder", folders: []string{web}, wantCwd: web, wantMode: coding, forkCwd: web, forkMode: coding},
 		{
 			name: "a folder, general by default", defaultMode: general, folders: []string{web}, wantCwd: web, wantMode: general,
@@ -308,7 +309,7 @@ func TestWorkspaceOfNewSessionsAndForks(t *testing.T) {
 			mgr := NewSessionManager(ManagerOptions{
 				Registry:             makeServerScriptedRegistry(provider.NewScriptedProvider(nil, "mock")),
 				Provider:             "mock",
-				Cwd:                  tc.defaultCwd,
+				DefaultFolders:       tc.defaults,
 				DefaultWorkspaceMode: tc.defaultMode,
 			})
 			t.Cleanup(func() { _ = mgr.Dispose(ctx) })

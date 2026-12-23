@@ -87,7 +87,7 @@ func TestSeveralFoldersAreSavedWithTheSession(t *testing.T) {
 	if _, err := ss.Rename(rec.ID, "New title"); err != nil {
 		t.Fatal(err)
 	}
-	list, err := ss.List(ListFilter{Cwd: roots[0].Path})
+	list, err := ss.List(ListFilter{Folder: roots[1].Path})
 	if err != nil || len(list) != 3 {
 		t.Fatalf("listed %+v, %v", list, err)
 	}

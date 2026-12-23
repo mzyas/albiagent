@@ -1,7 +1,7 @@
 import { createSignal, For, onMount, Show } from "solid-js";
 import { typedFolders } from "../lib/workspace.ts";
 import type { WorkspaceMode } from "../protocol.ts";
-import { activeId, sessions, updateWorkspace } from "../state/sessions.ts";
+import { activeId, defaultFolders, updateWorkspace } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
 import { Button, Dialog } from "../ui/index.ts";
 import { FolderField } from "./FolderField.tsx";
@@ -28,7 +28,7 @@ export function WorkspaceDialog(props: { open: boolean; onClose: () => void }) {
 /** What is in the dialog, made anew each time it opens. */
 function WorkspaceForm(props: { onClose: () => void }) {
   let field: HTMLInputElement | undefined;
-  const [folders, setFolders] = createSignal<string[]>([sessions()?.cwd || ""]);
+  const [folders, setFolders] = createSignal<string[]>(defaultFolders());
   const [mode, setMode] = createSignal<Extract<WorkspaceMode, "general" | "coding">>("general");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);

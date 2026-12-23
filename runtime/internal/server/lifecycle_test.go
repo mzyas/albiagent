@@ -34,9 +34,9 @@ func newHeldManager(t *testing.T, root string, ss *store.SessionStore) *heldMana
 			})
 			return scripted
 		}),
-		Store:    ss,
-		Provider: "mock",
-		Cwd:      root,
+		Store:          ss,
+		Provider:       "mock",
+		DefaultFolders: []string{root},
 	})
 	return h
 }
@@ -47,10 +47,10 @@ func savedSession(t *testing.T) (root string, ss *store.SessionStore, id string)
 	root = t.TempDir()
 	ss = store.NewSessionStore(filepath.Join(root, "sessions"))
 	mgr := NewSessionManager(ManagerOptions{
-		Registry: makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "reply"}}, "mock")),
-		Store:    ss,
-		Provider: "mock",
-		Cwd:      root,
+		Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "reply"}}, "mock")),
+		Store:          ss,
+		Provider:       "mock",
+		DefaultFolders: []string{root},
 	})
 	managed, err := mgr.Create(context.Background(), CreateSessionOptions{})
 	if err != nil {

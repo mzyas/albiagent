@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -188,4 +189,9 @@ func SameDir(a, b string) bool {
 		return abs
 	}
 	return norm(a) == norm(b)
+}
+
+// ContainsDir reports whether dir is one of the folders at paths, by SameDir.
+func ContainsDir(paths []string, dir string) bool {
+	return slices.ContainsFunc(paths, func(path string) bool { return SameDir(path, dir) })
 }

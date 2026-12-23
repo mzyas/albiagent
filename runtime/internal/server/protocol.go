@@ -101,12 +101,13 @@ type SessionSummary struct {
 
 // SessionsResponse is the response payload of GET /sessions.
 type SessionsResponse struct {
-	Sessions             []SessionSummary    `json:"sessions"`
-	Workspaces           []string            `json:"workspaces"`
-	Primary              *string             `json:"primary"`
-	CanCreate            bool                `json:"canCreate"`
-	Cwd                  string              `json:"cwd"`
-	DefaultWorkspaceMode types.WorkspaceMode `json:"defaultWorkspaceMode,omitempty"`
+	Sessions   []SessionSummary `json:"sessions"`
+	Workspaces []string         `json:"workspaces"`
+	Primary    *string          `json:"primary"`
+	CanCreate  bool             `json:"canCreate"`
+	// DefaultFolders and DefaultWorkspaceMode are what POST /sessions uses when the request names neither.
+	DefaultFolders       []string            `json:"defaultFolders"` // never null
+	DefaultWorkspaceMode types.WorkspaceMode `json:"defaultWorkspaceMode"`
 }
 
 // CheckpointsResponse is the response payload of GET /checkpoints.

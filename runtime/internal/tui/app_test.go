@@ -65,7 +65,7 @@ func setupTuiHarness(t *testing.T, steps []provider.ScriptStep, extra map[string
 		Registry:         reg,
 		Tools:            tools.BuiltinTools(),
 		Provider:         "scripted",
-		Cwd:              cwd,
+		DefaultFolders:   []string{cwd},
 		DisableSubagents: true,
 	})
 	managed, err := manager.Create(context.Background(), server.CreateSessionOptions{
@@ -349,7 +349,7 @@ func TestRunTuiSteerFollowUpCompletionEscAbortRetryAndDoubleCtrlC(t *testing.T) 
 		Registry:         reg,
 		Tools:            tools.BuiltinTools(),
 		Provider:         "scripted",
-		Cwd:              cwd,
+		DefaultFolders:   []string{cwd},
 		DisableSubagents: true,
 	})
 	managed, err := manager.Create(context.Background(), server.CreateSessionOptions{Folders: []string{cwd}, Provider: "scripted"})
@@ -477,6 +477,7 @@ func TestRunTuiSteerFollowUpCompletionEscAbortRetryAndDoubleCtrlC(t *testing.T) 
 // A session with several folders completes files of all of them, and /new starts another session in all of them.
 func TestSeveralFoldersInTheTerminal(t *testing.T) {
 	h := setupTuiHarness(t, nil, nil)
+	h.terminal.Resize(600, 40) // the paths are not to be wrapped
 	docs := filepath.Join(h.root, "docs")
 	if err := os.Mkdir(docs, 0o755); err != nil {
 		t.Fatal(err)
@@ -503,12 +504,27 @@ func TestSeveralFoldersInTheTerminal(t *testing.T) {
 
 	h.terminal.EmitData("@guide")
 	waitUntil(t, "a file of the second folder", func() bool { return strings.Contains(h.terminal.Output(), "docs/guide.md") })
-	h.terminal.EmitData("\x15/new\r")
+	folders := "general · " + h.cwd + ", " + docs
+	shows := func(command, want string) {
+		t.Helper()
+		h.terminal.ClearWrites()
+		h.terminal.EmitData("\x15" + command + "\r")
+		waitUntil(t, command+": "+want, func() bool { return strings.Contains(h.terminal.Output(), want) })
+	}
+	for _, want := range []string{"(" + folders + ")", " work +1 · general "} {
+		if out := h.terminal.Output(); !strings.Contains(out, want) {
+			t.Errorf("the terminal does not show %q:\n%s", want, out)
+		}
+	}
+	shows("/workspace", "Workspace: "+folders)
+	shows("/context", "Workspace: "+folders)
+	h.terminal.EmitData("/new\r")
 	waitUntil(t, "/new", func() bool { return len(h.manager.Sessions()) == 3 })
 	created := h.manager.Sessions()[2].Session
 	if !slices.Equal(created.Roots(), both.Session.Roots()) || created.WorkspaceMode() != types.WorkspaceModeGeneral {
 		t.Errorf("/new works in %+v (%s), want %+v", created.Roots(), created.WorkspaceMode(), both.Session.Roots())
 	}
+	shows("/workspace coding", "Upgraded workspace to coding mode: "+h.cwd+", "+docs)
 	h.terminal.EmitData("/exit\r")
 	if err := <-done; err != nil {
 		t.Error(err)

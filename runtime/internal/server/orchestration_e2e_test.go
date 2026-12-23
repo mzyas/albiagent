@@ -365,7 +365,7 @@ func TestMidTurnInsertNonPreemptiveHTTPE2E(t *testing.T) {
 		AutoApprove:          []core.Risk{core.RiskRead, core.RiskWrite},
 		Store:                store.NewSessionStore(storeDir),
 		Provider:             "scripted",
-		Cwd:                  wsDir,
+		DefaultFolders:       []string{wsDir},
 		DefaultWorkspaceMode: types.WorkspaceModeGeneral,
 		Plugins:              []ManagerPlugin{blockerPlugin},
 	})
@@ -612,7 +612,7 @@ func TestRollbackGitNonGitRunningGuardAndCleanupHTTPE2E(t *testing.T) {
 			AutoApprove:          []core.Risk{core.RiskRead, core.RiskWrite, core.RiskExec},
 			Store:                store.NewSessionStore(storeDir),
 			Provider:             "scripted",
-			Cwd:                  repoDir,
+			DefaultFolders:       []string{repoDir},
 			DefaultWorkspaceMode: types.WorkspaceModeCoding,
 			SnapshotsDir:         snapDir,
 		})
@@ -781,7 +781,7 @@ func TestRollbackGitNonGitRunningGuardAndCleanupHTTPE2E(t *testing.T) {
 			AutoApprove:          []core.Risk{core.RiskRead, core.RiskWrite, core.RiskExec},
 			Store:                store.NewSessionStore(storeDir),
 			Provider:             "scripted",
-			Cwd:                  wsDir,
+			DefaultFolders:       []string{wsDir},
 			DefaultWorkspaceMode: types.WorkspaceModeCoding,
 			SnapshotsDir:         snapDir,
 		})

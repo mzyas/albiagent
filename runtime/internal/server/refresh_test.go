@@ -45,7 +45,7 @@ func TestVaultRefreshWaitsForATurnThatStartedUnderIt(t *testing.T) {
 		},
 	}
 	reg := provider.CreateVaultRegistry(vstore, factories, cfg)
-	mgr := NewSessionManager(ManagerOptions{Registry: reg, Provider: "local", Cwd: root})
+	mgr := NewSessionManager(ManagerOptions{Registry: reg, Provider: "local", DefaultFolders: []string{root}})
 	t.Cleanup(func() { _ = mgr.Dispose(ctx) })
 	managed, err := mgr.Create(ctx, CreateSessionOptions{})
 	if err != nil {
@@ -81,7 +81,7 @@ func TestUnsetSessionAutoAttachesWhenProviderConfigured(t *testing.T) {
 	mgr := NewSessionManager(ManagerOptions{
 		Registry:        reg,
 		DefaultProvider: func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
-		Cwd:             root,
+		DefaultFolders:  []string{root},
 	})
 	t.Cleanup(func() { _ = mgr.Dispose(ctx) })
 
@@ -155,7 +155,7 @@ func TestUnsetSessionKeepsTheAskedModelUntilAProviderAttaches(t *testing.T) {
 	mgr := NewSessionManager(ManagerOptions{
 		Registry:        reg,
 		DefaultProvider: func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
-		Cwd:             root,
+		DefaultFolders:  []string{root},
 	})
 	t.Cleanup(func() { _ = mgr.Dispose(ctx) })
 	asked, err := mgr.Create(ctx, CreateSessionOptions{Model: "gpt-5.2"})

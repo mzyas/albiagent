@@ -158,7 +158,7 @@ func (a *App) startKernel(ctx context.Context) error {
 		Save:                 &saveEnabled,
 		AutoCompact:          core.DefaultAutoCompact(),
 		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
-		Cwd:                  types.RootsCwd(roots),
+		DefaultFolders:       types.RootPaths(roots),
 		DefaultWorkspaceMode: types.WorkspaceModeNone,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
 		SnapshotsDir:         fsutil.DefaultSnapshotsDir(configDir),

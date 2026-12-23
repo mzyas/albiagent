@@ -215,7 +215,7 @@ snapOK:
 	}
 
 	ss := store.NewSessionStore(filepath.Join(cfgDir, "sessions"))
-	list, err := ss.List(store.ListFilter{Cwd: workDir})
+	list, err := ss.List(store.ListFilter{Folder: workDir})
 	if err != nil || len(list) != 1 || list[0].MessageCount != 2 {
 		t.Fatalf("expected persisted web session with 2 messages, got %+v err=%v", list, err)
 	}

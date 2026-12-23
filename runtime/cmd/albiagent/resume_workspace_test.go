@@ -71,9 +71,34 @@ func (e *resumeEnv) saveIn(roots []types.WorkspaceRoot, mode types.WorkspaceMode
 	return rec.ID
 }
 
-// starters run the command in each mode from workingDir and return what tells the folder the session works in (empty
-// when it did not start), the exit code and what was printed to stderr.
-var starters = map[string]func(t *testing.T, e *resumeEnv, workingDir string, argv ...string) (where string, code int, stderr string){
+// makeFolders makes folders with these names in a new one, and returns their paths.
+func makeFolders(t *testing.T, names ...string) (root string, paths []string) {
+	t.Helper()
+	root = t.TempDir()
+	for _, name := range names {
+		path := filepath.Join(root, name)
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	return root, paths
+}
+
+// refuses checks that the command does not start, and says want.
+func (e *resumeEnv) refuses(t *testing.T, start starter, workingDir, want string, argv ...string) {
+	t.Helper()
+	if where, code, stderr := start(t, e, workingDir, argv...); code != 1 || where != "" || !strings.Contains(stderr, want) {
+		t.Errorf("%v: exit %d, works in %q, stderr %q; want it refused with %q", argv, code, where, stderr, want)
+	}
+}
+
+// starter runs the command from workingDir and returns what tells the folder and the mode the session works in (empty when
+// it did not start; only a coding session's has "coding" in it), the exit code and what was printed to stderr.
+type starter func(t *testing.T, e *resumeEnv, workingDir string, argv ...string) (where string, code int, stderr string)
+
+// starters has one for each mode.
+var starters = map[string]starter{
 	"--prompt": func(t *testing.T, e *resumeEnv, workingDir string, argv ...string) (string, int, string) {
 		t.Helper()
 		e.system.Store("")
@@ -109,8 +134,8 @@ var starters = map[string]func(t *testing.T, e *resumeEnv, workingDir string, ar
 			Stderr: &stderr, WorkingDir: workingDir, ConfigDir: e.cfgDir, Terminal: term, DisableProtector: true,
 			OnReady: func(tui.TuiController) { term.EmitData("/exit\r") },
 		})
-		// The header names the mode and the folder; notices about the folder do not have the mode before it.
-		_, after, _ := strings.Cut(term.Output(), "(coding · ")
+		// The header names the mode and the folder, after the model.
+		_, after, _ := strings.Cut(term.Output(), "m1  (")
 		where, _, _ := strings.Cut(after, ")")
 		return where, code, stderr.String()
 	},
@@ -142,26 +167,79 @@ func liveSessionFolder(panelURL string) string {
 	}
 	for _, s := range list.Sessions {
 		if s.Live {
-			if s.Cwd != list.Cwd {
-				return fmt.Sprintf("session in %s, new ones in %s", s.Cwd, list.Cwd)
+			folders := types.RootPaths(s.Roots)
+			if !slices.Equal(folders, list.DefaultFolders) {
+				// Without their names, which the tests look for.
+				return fmt.Sprintf("the session has %d folder(s), and a new one would have %d or others", len(folders), len(list.DefaultFolders))
 			}
-			return strings.Join(types.RootPaths(s.Roots), ", ")
+			return fmt.Sprintf("%s · %s", s.WorkspaceMode, strings.Join(folders, ", "))
 		}
 	}
 	return "no live session"
+}
+
+// However it is started, each --cwd adds a folder, and --continue looks for a session in exactly those.
+func TestSeveralFoldersOnTheCommandLine(t *testing.T) {
+	for name, start := range starters {
+		t.Run(name, func(t *testing.T) {
+			root, dirs := makeFolders(t, "api-folder", "web-folder", "gone-folder")
+			both, gone := dirs[:2], dirs[2]
+			t.Chdir(root)
+			env := newResumeEnv(t)
+			coding := func(where string) bool { return strings.Contains(strings.ToLower(where), "coding") }
+			// worksInBoth starts one and checks that it is a coding session in both folders, api first.
+			worksInBoth := func(argv ...string) {
+				t.Helper()
+				where, code, stderr := start(t, env, root, argv...)
+				a, w := strings.Index(where, "api-folder"), strings.Index(where, "web-folder")
+				if code != 0 || a < 0 || w < a || !coding(where) {
+					t.Errorf("%v: exit %d, works in %q, stderr %q; want coding in api-folder and web-folder", argv, code, where, stderr)
+				}
+			}
+			refuses := func(want string, argv ...string) {
+				t.Helper()
+				env.refuses(t, start, root, want, argv...)
+			}
+
+			// Not saved: --continue is not to find it. An empty --cwd is as good as none.
+			worksInBoth("--cwd", "api-folder", "--cwd=", "--cwd=web-folder", "--no-save")
+			if where, code, stderr := start(t, env, root, "--cwd", "api-folder", "--workspace-mode", "general", "--no-save"); code != 0 || !strings.Contains(where, "api-folder") || coding(where) {
+				t.Errorf("--workspace-mode general: exit %d, works in %q, stderr %q; want no coding session", code, where, stderr)
+			}
+			refuses("overlap", "--cwd", ".", "--cwd", "api-folder")
+			refuses("nowhere", "--cwd", "api-folder", "--cwd", "nowhere")
+
+			roots := types.NameRoots(both)
+			id := env.saveIn(roots, types.WorkspaceModeGeneral)
+			// That the saved one goes on, and not a new one, shows in its file: this upgrades it.
+			worksInBoth("--continue", "--cwd", "web-folder", "--cwd", "api-folder", "--workspace-mode", "coding")
+			if loaded, err := env.store().Load(id); err != nil || !slices.Equal(loaded.Meta.Roots, roots) || loaded.Meta.WorkspaceMode != types.WorkspaceModeCoding {
+				t.Errorf("--continue left the session in %+v (%s), %v; want it upgraded in %+v", loaded.Meta.Roots, loaded.Meta.WorkspaceMode, err, roots)
+			}
+			worksInBoth("--resume", id, "--cwd", "web-folder", "--cwd", "api-folder")
+			refuses("Start a new session", "--resume", id, "--cwd", "web-folder", "--cwd", "api-folder", "--cwd", "gone-folder")
+
+			bare := env.save("", types.WorkspaceModeNone)
+			worksInBoth("--resume", bare, "--cwd", "api-folder", "--cwd", "web-folder")
+			if loaded, err := env.store().Load(bare); err != nil || !slices.Equal(loaded.Meta.Roots, roots) {
+				t.Errorf("saved with %+v, %v; want %+v", loaded.Meta.Roots, err, roots)
+			}
+
+			lost := env.save(gone, types.WorkspaceModeCoding)
+			if err := os.Remove(gone); err != nil {
+				t.Fatal(err)
+			}
+			refuses("it can't go on in several", "--resume", lost, "--cwd", "api-folder", "--cwd", "web-folder")
+		})
+	}
 }
 
 // However it is started, a saved session with several folders goes on in all of them, and in nothing else.
 func TestResumeKeepsAllFoldersOfASession(t *testing.T) {
 	for name, start := range starters {
 		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			api, web := filepath.Join(root, "api-folder"), filepath.Join(root, "web-folder")
-			for _, dir := range []string{api, web} {
-				if err := os.Mkdir(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
+			root, dirs := makeFolders(t, "api-folder", "web-folder")
+			api, web := dirs[0], dirs[1]
 			env := newResumeEnv(t)
 			roots := types.NameRoots([]string{api, web})
 			id := env.saveIn(roots, types.WorkspaceModeCoding)
@@ -173,13 +251,7 @@ func TestResumeKeepsAllFoldersOfASession(t *testing.T) {
 			if loaded, err := env.store().Load(id); err != nil || !slices.Equal(loaded.Meta.Roots, roots) {
 				t.Errorf("saved with %+v, %v; want %+v", loaded.Meta.Roots, err, roots)
 			}
-			refuses := func(want string, argv ...string) {
-				t.Helper()
-				if where, code, stderr := start(t, env, api, argv...); code != 1 || where != "" || !strings.Contains(stderr, want) {
-					t.Errorf("%v: exit %d, works in %q, stderr %q; want it refused with %q", argv, code, where, stderr, want)
-				}
-			}
-			refuses("Start a new session", "--resume", id, "--cwd", api)
+			env.refuses(t, start, api, "Start a new session", "--resume", id, "--cwd", api)
 
 			// It is not the latest session of its first folder, so there is none to continue.
 			if where, code, stderr := start(t, env, api, "--continue"); code != 0 || !strings.Contains(where, "api-folder") || strings.Contains(where, "web-folder") {
@@ -189,8 +261,8 @@ func TestResumeKeepsAllFoldersOfASession(t *testing.T) {
 			if err := os.Rename(web, web+"-away"); err != nil {
 				t.Fatal(err)
 			}
-			refuses("web-folder ("+web+") no longer exists", "--resume", id)
-			refuses("web-folder ("+web+") no longer exists", "--resume", id, "--cwd", web+"-away")
+			env.refuses(t, start, api, "web-folder ("+web+") no longer exists", "--resume", id)
+			env.refuses(t, start, api, "web-folder ("+web+") no longer exists", "--resume", id, "--cwd", web+"-away")
 		})
 	}
 }
@@ -199,13 +271,8 @@ func TestResumeKeepsAllFoldersOfASession(t *testing.T) {
 func TestResumeWorksInTheSessionsFolder(t *testing.T) {
 	for name, start := range starters {
 		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			api, web := filepath.Join(root, "api-folder"), filepath.Join(root, "web-folder")
-			for _, dir := range []string{api, web} {
-				if err := os.Mkdir(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
+			root, dirs := makeFolders(t, "api-folder", "web-folder")
+			api, web := dirs[0], dirs[1]
 			env := newResumeEnv(t)
 			saved := func(id string) store.SessionMeta {
 				t.Helper()
@@ -222,19 +289,12 @@ func TestResumeWorksInTheSessionsFolder(t *testing.T) {
 					t.Errorf("%s: exit %d, works in %q, want %s; stderr %q", what, code, where, want, stderr)
 				}
 			}
-			refuses := func(what, workingDir, want string, argv ...string) {
-				t.Helper()
-				where, code, stderr := start(t, env, workingDir, argv...)
-				if code != 1 || where != "" || !strings.Contains(stderr, want) {
-					t.Errorf("%s: exit %d, works in %q, stderr %q; want it refused with %q", what, code, where, stderr, want)
-				}
-			}
 
 			id := env.save(api, types.WorkspaceModeCoding)
 			worksIn("from another folder", web, api, web, "--resume", id)
 			worksIn("from a drive root", filepath.VolumeName(root)+string(filepath.Separator), api, web, "--resume", id)
 			worksIn("with --continue", api, api, web, "--continue")
-			refuses("into another folder", api, "Start a new session", "--resume", id, "--cwd", web)
+			env.refuses(t, start, api, "Start a new session", "--resume", id, "--cwd", web)
 			if got := saved(id); got.Cwd != api {
 				t.Errorf("the session is saved in %q now, want %q", got.Cwd, api)
 			}
@@ -244,7 +304,7 @@ func TestResumeWorksInTheSessionsFolder(t *testing.T) {
 			if err := os.Rename(api, moved); err != nil {
 				t.Fatal(err)
 			}
-			refuses("after its folder is gone", web, "--cwd", "--resume", id)
+			env.refuses(t, start, web, "--cwd", "--resume", id)
 			worksIn("pointed at the new place", web, moved, web, "--resume", id, "--cwd", moved)
 			worksIn("the next time", web, moved, web, "--resume", id)
 
@@ -253,6 +313,10 @@ func TestResumeWorksInTheSessionsFolder(t *testing.T) {
 			if got := saved(bare); got.Cwd != web || got.WorkspaceMode != types.WorkspaceModeCoding {
 				t.Errorf("the session is saved in %q (%s), want %q (coding)", got.Cwd, got.WorkspaceMode, web)
 			}
+
+			// Asked for a mode only, it works where the command runs.
+			bare = env.save("", types.WorkspaceModeNone)
+			worksIn("a session without a workspace, given a mode", web, web, moved, "--resume", bare, "--workspace-mode", "coding")
 
 			// --no-save leaves the saved session as it is, so its folder too.
 			bare = env.save("", types.WorkspaceModeNone)

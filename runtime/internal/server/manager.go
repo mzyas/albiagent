@@ -56,8 +56,8 @@ func checkFolder(value string) (string, error) {
 	return resolved, nil
 }
 
-// CheckWorkspace is checkFolder for the folder a session works in, which can't be a filesystem root.
-func CheckWorkspace(value string) (string, error) {
+// checkWorkspace is checkFolder for the folder a session works in, which can't be a filesystem root.
+func checkWorkspace(value string) (string, error) {
 	if strings.TrimSpace(value) == "" {
 		return "", &ManagerError{Code: ManagerErrInvalid, Message: "A workspace folder is required."}
 	}
@@ -121,7 +121,7 @@ func ResumeWorkspace(meta store.SessionMeta, folders []string, mode types.Worksp
 	switch {
 	case gone < 0:
 		if asked && !types.SameFolders(roots, folders) {
-			return invalid("This session works in %s. Start a new session to work in another folder.", strings.Join(types.RootPaths(roots), ", "))
+			return invalid("This session works in %s. Start a new session to work in another folder.", types.ListRoots(roots))
 		}
 		return roots, mode, nil
 	case len(roots) > 1:
@@ -184,8 +184,9 @@ type ManagerOptions struct {
 	Save        *bool // defaults to true when Store != nil
 	Provider    string
 	// DefaultProvider dynamically resolves a fallback provider ID when Provider is empty.
-	DefaultProvider      func() string
-	Cwd                  string
+	DefaultProvider func() string
+	// DefaultFolders and DefaultWorkspaceMode are where a new session works unless told otherwise.
+	DefaultFolders       []string
 	DefaultWorkspaceMode types.WorkspaceMode
 	Artifacts            types.ArtifactStore
 	SnapshotsDir         string
@@ -206,7 +207,7 @@ type ManagerOptions struct {
 
 // CreateSessionOptions overrides workspace, provider, or model when creating a session.
 type CreateSessionOptions struct {
-	// Folders are absolute paths. The first is the session's cwd; without any, it is the manager's.
+	// Folders are absolute paths, the first being the session's cwd. Without any, it works in ManagerOptions.DefaultFolders.
 	Folders       []string
 	WorkspaceMode types.WorkspaceMode
 	Provider      string
@@ -342,8 +343,8 @@ func NewSessionManager(opts ManagerOptions) *SessionManager {
 // SingleSessionManager wraps one pre-built Session with canCreate=false.
 func SingleSessionManager(sess *core.Session) *SessionManager {
 	m := newSessionManagerBase(ManagerOptions{
-		Registry: provider.NewRegistry(),
-		Cwd:      sess.Cwd(),
+		Registry:       provider.NewRegistry(),
+		DefaultFolders: types.RootPaths(sess.Roots()),
 	}, false)
 	sid := sess.SessionID()
 	if sid == "" {
@@ -358,7 +359,6 @@ func SingleSessionManager(sess *core.Session) *SessionManager {
 }
 
 func (m *SessionManager) CanCreate() bool { return m.canCreate }
-func (m *SessionManager) Cwd() string     { return m.options.Cwd }
 func (m *SessionManager) defaultProvider() string {
 	if m.options.Provider != "" {
 		return m.options.Provider
@@ -442,13 +442,10 @@ func (m *SessionManager) untilClosing(ctx context.Context) (context.Context, fun
 }
 
 func (m *SessionManager) effectiveDefaultWorkspaceMode() types.WorkspaceMode {
-	if m.options.DefaultWorkspaceMode != "" {
-		return m.options.DefaultWorkspaceMode
-	}
-	if strings.TrimSpace(m.options.Cwd) == "" {
+	if len(m.options.DefaultFolders) == 0 {
 		return types.WorkspaceModeNone
 	}
-	return types.WorkspaceModeCoding
+	return cmp.Or(m.options.DefaultWorkspaceMode, types.WorkspaceModeCoding)
 }
 
 func (m *SessionManager) resolveCreateWorkspace(mode types.WorkspaceMode, folders []string) ([]types.WorkspaceRoot, types.WorkspaceMode, error) {
@@ -464,8 +461,6 @@ func (m *SessionManager) resolveCreateWorkspace(mode types.WorkspaceMode, folder
 		if m.options.DefaultWorkspaceMode == types.WorkspaceModeGeneral {
 			mode = types.WorkspaceModeGeneral
 		}
-	case strings.TrimSpace(m.options.Cwd) == "":
-		mode = types.WorkspaceModeNone
 	default:
 		mode = m.effectiveDefaultWorkspaceMode()
 	}
@@ -473,7 +468,7 @@ func (m *SessionManager) resolveCreateWorkspace(mode types.WorkspaceMode, folder
 		return nil, mode, nil
 	}
 	if !asked {
-		folders = []string{m.options.Cwd}
+		folders = m.options.DefaultFolders
 	}
 	roots, err := CheckWorkspaces(folders)
 	if err != nil {
@@ -835,20 +830,20 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 		return sessions[i].ID > sessions[j].ID
 	})
 
-	var workspaces []string
-	for _, row := range sessions {
-		for _, root := range row.Roots {
-			// Nearly every folder is there already, spelled the same: that is quicker to see.
-			if !slices.Contains(workspaces, root.Path) && !containsSameDir(workspaces, root.Path) {
-				workspaces = append(workspaces, root.Path)
-			}
+	workspaces := []string{}
+	used := func(folder string) {
+		// Nearly every folder is there already, spelled the same: that is quicker to see.
+		if !slices.Contains(workspaces, folder) && !fsutil.ContainsDir(workspaces, folder) {
+			workspaces = append(workspaces, folder)
 		}
 	}
-	if m.options.Cwd != "" && !containsSameDir(workspaces, m.options.Cwd) {
-		workspaces = append(workspaces, m.options.Cwd)
+	for _, row := range sessions {
+		for _, root := range row.Roots {
+			used(root.Path)
+		}
 	}
-	if workspaces == nil {
-		workspaces = []string{}
+	for _, folder := range m.options.DefaultFolders {
+		used(folder)
 	}
 
 	m.mu.Lock()
@@ -864,7 +859,7 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 		Workspaces:           workspaces,
 		Primary:              primaryCopy,
 		CanCreate:            m.canCreate,
-		Cwd:                  m.options.Cwd,
+		DefaultFolders:       append([]string{}, m.options.DefaultFolders...),
 		DefaultWorkspaceMode: m.effectiveDefaultWorkspaceMode(),
 	}, nil
 }
@@ -894,15 +889,6 @@ func summaryFromMeta(meta store.SessionMeta) SessionSummary {
 		Status:        "idle",
 		Pending:       0,
 	}
-}
-
-func containsSameDir(list []string, target string) bool {
-	for _, item := range list {
-		if fsutil.SameDir(item, target) {
-			return true
-		}
-	}
-	return false
 }
 
 // Summarize builds a SessionSummary snapshot for a live ManagedSession.
