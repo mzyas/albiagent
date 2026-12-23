@@ -49,10 +49,10 @@ type fileBackupBackend struct {
 	pending map[string]filePendingWrite
 }
 
-func newFileBackupBackend(absCwd, sessionDir string, maxFileBytes int64) *fileBackupBackend {
+func newFileBackupBackend(absCwd, storeDir string, maxFileBytes int64) *fileBackupBackend {
 	return &fileBackupBackend{
 		cwd:          absCwd,
-		baseDir:      filepath.Join(sessionDir, "file"),
+		baseDir:      filepath.Join(storeDir, "file"),
 		maxFileBytes: maxFileBytes,
 		pending:      make(map[string]filePendingWrite),
 	}
@@ -106,47 +106,31 @@ func (f *fileBackupBackend) storeBlob(data []byte) (string, error) {
 	return hash, nil
 }
 
-func (f *fileBackupBackend) CaptureBeforeTurn(context.Context) (string, int, bool, []string, error) {
+func (f *fileBackupBackend) Capture(_ context.Context, since *FolderState) (FolderState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ensureLoadedLocked()
-	return "", len(f.ops), false, nil, nil
-}
-
-func (f *fileBackupBackend) CaptureAfterTurn(_ context.Context, sinceOp int) (string, int, bool, []string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.ensureLoadedLocked()
-	partial := false
-	var warnings []string
-	start := min(max(sinceOp, 0), len(f.ops))
-	for _, op := range f.ops[start:] {
+	state := FolderState{OpIndex: len(f.ops)}
+	if since == nil {
+		return state, nil
+	}
+	for _, op := range f.ops[min(max(since.OpIndex, 0), len(f.ops)):] {
 		if op.Partial {
-			partial = true
+			state.Partial = true
 		}
 		if op.Warning != "" {
-			warnings = append(warnings, op.Warning)
+			state.Warnings = append(state.Warnings, op.Warning)
 		}
 	}
-	return "", len(f.ops), partial, warnings, nil
+	return state, nil
 }
 
-func (f *fileBackupBackend) normalizeRel(rel string) (absPath, cleanRel string, err error) {
-	abs, err := tools.ResolveInside(f.cwd, rel)
-	if err != nil {
-		return "", "", err
-	}
-	relClean, err := filepath.Rel(f.cwd, abs)
-	if err != nil {
-		return "", "", err
-	}
-	slashed := filepath.ToSlash(relClean)
-	if slashed == ".git" || strings.HasPrefix(slashed, ".git/") {
-		return "", "", errors.New("refusing to snapshot .git directory")
-	}
-	return abs, slashed, nil
+func isGitData(rel string) bool {
+	return rel == ".git" || strings.HasPrefix(rel, ".git/")
 }
 
+// readRegularFile saves the file as a blob. One it can't save counts as there, but has no hash: a rollback then leaves
+// it alone instead of taking it for new.
 func (f *fileBackupBackend) readRegularFile(absPath, rel string) (existed bool, hash string, mode uint32, partial bool, warning string, err error) {
 	info, stErr := os.Lstat(absPath)
 	if stErr != nil {
@@ -156,7 +140,7 @@ func (f *fileBackupBackend) readRegularFile(absPath, rel string) (existed bool, 
 		return false, "", 0, false, "", stErr
 	}
 	if !info.Mode().IsRegular() {
-		return false, "", 0, true, fmt.Sprintf("Skipped non-regular path: %s", rel), nil
+		return true, "", 0, true, fmt.Sprintf("Skipped non-regular path: %s", rel), nil
 	}
 	if info.Size() > f.maxFileBytes {
 		return true, "", uint32(info.Mode().Perm()), true, fmt.Sprintf("Skipped large file backup (>%d MB): %s", f.maxFileBytes/(1024*1024), rel), nil
@@ -172,11 +156,7 @@ func (f *fileBackupBackend) readRegularFile(absPath, rel string) (existed bool, 
 	return true, h, uint32(info.Mode().Perm()), false, "", nil
 }
 
-func (f *fileBackupBackend) RecordWriteBefore(relPath string) error {
-	abs, rel, err := f.normalizeRel(relPath)
-	if err != nil {
-		return nil
-	}
+func (f *fileBackupBackend) RecordWriteBefore(abs, rel string) error {
 	existed, hash, mode, partial, warn, rerr := f.readRegularFile(abs, rel)
 	if rerr != nil {
 		return rerr
@@ -195,11 +175,7 @@ func (f *fileBackupBackend) RecordWriteBefore(relPath string) error {
 	return nil
 }
 
-func (f *fileBackupBackend) RecordWriteAfter(relPath string) error {
-	abs, rel, err := f.normalizeRel(relPath)
-	if err != nil {
-		return nil
-	}
+func (f *fileBackupBackend) RecordWriteAfter(abs, rel string) error {
 	afterExisted, afterHash, afterMode, afterPartial, afterWarn, rerr := f.readRegularFile(abs, rel)
 	if rerr != nil {
 		return rerr
@@ -255,14 +231,18 @@ func (f *fileBackupBackend) MarkExecUntracked(command string) error {
 }
 
 type targetFileState struct {
+	abs     string
 	existed bool
 	hash    string
 	mode    uint32
 }
 
-func (f *fileBackupBackend) computeDiffLocked(targetOpIndex int) ([]FileDiffEntry, map[string]targetFileState, []string) {
+func (f *fileBackupBackend) computeDiffLocked(targetOpIndex int) ([]FileDiffEntry, map[string]targetFileState, []string, error) {
 	f.ensureLoadedLocked()
-	start := min(max(targetOpIndex, 0), len(f.ops))
+	if targetOpIndex > len(f.ops) {
+		return nil, nil, nil, errors.New("The record of what the tools changed is damaged, so these files can't be restored.")
+	}
+	start := max(targetOpIndex, 0)
 	targetStates := make(map[string]targetFileState)
 	var pathOrder []string
 	var warnings []string
@@ -274,24 +254,26 @@ func (f *fileBackupBackend) computeDiffLocked(targetOpIndex int) ([]FileDiffEntr
 		if op.Path == "" {
 			continue
 		}
-		if _, seen := targetStates[op.Path]; !seen {
-			targetStates[op.Path] = targetFileState{
-				existed: op.BeforeExisted,
-				hash:    op.BeforeHash,
-				mode:    op.BeforeMode,
-			}
-			pathOrder = append(pathOrder, op.Path)
+		if _, seen := targetStates[op.Path]; seen {
+			continue
 		}
+		abs, err := tools.ResolveInsideByName(f.cwd, op.Path)
+		if err != nil {
+			continue
+		}
+		targetStates[op.Path] = targetFileState{
+			abs:     abs,
+			existed: op.BeforeExisted,
+			hash:    op.BeforeHash,
+			mode:    op.BeforeMode,
+		}
+		pathOrder = append(pathOrder, op.Path)
 	}
 
 	diffs := make([]FileDiffEntry, 0, len(pathOrder))
 	for _, rel := range pathOrder {
 		want := targetStates[rel]
-		abs, err := tools.ResolveInsideByName(f.cwd, rel)
-		if err != nil {
-			continue
-		}
-		liveBytes, rerr := os.ReadFile(abs)
+		liveBytes, rerr := os.ReadFile(want.abs)
 		liveExists := rerr == nil
 		liveHash := ""
 		if liveExists {
@@ -311,78 +293,82 @@ func (f *fileBackupBackend) computeDiffLocked(targetOpIndex int) ([]FileDiffEntr
 			diffs = append(diffs, FileDiffEntry{Path: rel, Action: ActionRestore})
 		}
 	}
-	return diffs, targetStates, warnings
+	return diffs, targetStates, warnings, nil
 }
 
-func (f *fileBackupBackend) Diff(_ context.Context, snap SnapshotMeta) ([]FileDiffEntry, []string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	diffs, _, warnings := f.computeDiffLocked(snap.OpIndex)
-	return diffs, append(warnings, snap.Warnings...), nil
+// fileBackupChanges are those a restore makes. Whatever this backend warns about is something it can't bring back.
+func fileBackupChanges(files []FileDiffEntry, warnings []string) Changes {
+	return Changes{Files: files, Partial: len(warnings) > 0, Warnings: warnings}
 }
 
-func (f *fileBackupBackend) Restore(_ context.Context, snap SnapshotMeta) (string, int, []FileDiffEntry, []string, error) {
+func (f *fileBackupBackend) Diff(_ context.Context, target FolderState) (Changes, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.ensureLoadedLocked()
+	diffs, _, warnings, err := f.computeDiffLocked(target.OpIndex)
+	return fileBackupChanges(diffs, warnings), err
+}
 
-	undoOpIdx := len(f.ops)
-	diffs, targetStates, warnings := f.computeDiffLocked(snap.OpIndex)
-	if len(diffs) == 0 {
-		return "", undoOpIdx, []FileDiffEntry{}, warnings, nil
+func (f *fileBackupBackend) Restore(_ context.Context, _, target FolderState) (Changes, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	diffs, targetStates, warnings, err := f.computeDiffLocked(target.OpIndex)
+	if err != nil || len(diffs) == 0 {
+		return fileBackupChanges(nil, warnings), err
 	}
 
-	var applied []FileDiffEntry
-	for _, d := range diffs {
+	// All files are saved before the first one changes, so that the rest can be undone wherever it stops.
+	ops := make([]fileOpRecord, len(diffs))
+	for i, d := range diffs {
 		want := targetStates[d.Path]
-		abs, err := tools.ResolveInsideByName(f.cwd, d.Path)
+		existed, hash, mode, partial, warning, err := f.readRegularFile(want.abs, d.Path)
 		if err != nil {
-			return "", undoOpIdx, applied, warnings, fmt.Errorf("unsafe rollback path %q: %w", d.Path, err)
+			return Changes{}, err
 		}
-		beforeExisted, beforeHash, beforeMode, _, _, _ := f.readRegularFile(abs, d.Path)
-
-		switch d.Action {
-		case ActionDelete:
-			if resolved, rerr := tools.ResolveInside(f.cwd, d.Path); rerr == nil {
-				abs = resolved
-			}
-			if err := os.Remove(abs); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return "", undoOpIdx, applied, warnings, err
-			}
-			pruneEmptyParents(filepath.Dir(abs), f.cwd)
-		case ActionRestore, ActionRecreate:
-			if fi, lerr := os.Lstat(abs); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-				return "", undoOpIdx, applied, warnings, fmt.Errorf("unsafe rollback target %q: symlink", d.Path)
-			}
-			data, rerr := os.ReadFile(f.blobPath(want.hash))
-			if rerr != nil {
-				return "", undoOpIdx, applied, warnings, fmt.Errorf("missing snapshot blob for %s: %w", d.Path, rerr)
-			}
-			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-				return "", undoOpIdx, applied, warnings, err
-			}
-			mode := os.FileMode(want.mode)
-			if mode == 0 {
-				mode = 0o644
-			}
-			if err := os.WriteFile(abs, data, mode); err != nil {
-				return "", undoOpIdx, applied, warnings, err
-			}
-		}
-
-		f.ops = append(f.ops, fileOpRecord{
+		ops[i] = fileOpRecord{
 			Path:          d.Path,
-			BeforeExisted: beforeExisted,
-			BeforeHash:    beforeHash,
-			BeforeMode:    beforeMode,
+			BeforeExisted: existed,
+			BeforeHash:    hash,
+			BeforeMode:    mode,
 			AfterExisted:  want.existed,
 			AfterHash:     want.hash,
 			AfterMode:     want.mode,
-		})
-		applied = append(applied, d)
+			Partial:       partial,
+			Warning:       warning,
+		}
+		if warning != "" {
+			warnings = append(warnings, warning)
+		}
 	}
+	f.ops = append(f.ops, ops...)
 	if err := f.persistOpsLocked(); err != nil {
-		return "", undoOpIdx, applied, warnings, err
+		return Changes{}, err
 	}
-	return "", undoOpIdx, applied, warnings, nil
+
+	for _, d := range diffs {
+		if err := f.restoreFile(d.Path, targetStates[d.Path]); err != nil {
+			return Changes{}, err
+		}
+	}
+	return fileBackupChanges(diffs, warnings), nil
+}
+
+func (f *fileBackupBackend) restoreFile(rel string, want targetFileState) error {
+	if !want.existed {
+		return removeFile(want.abs, f.cwd)
+	}
+	if fi, err := os.Lstat(want.abs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("unsafe rollback target %q: symlink", rel)
+	}
+	data, err := os.ReadFile(f.blobPath(want.hash))
+	if err != nil {
+		return fmt.Errorf("missing snapshot blob for %s: %w", rel, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(want.abs), 0o755); err != nil {
+		return err
+	}
+	mode := os.FileMode(want.mode)
+	if mode == 0 {
+		mode = 0o644
+	}
+	return os.WriteFile(want.abs, data, mode)
 }

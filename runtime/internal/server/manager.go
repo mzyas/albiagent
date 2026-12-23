@@ -72,7 +72,7 @@ func CheckWorkspace(value string) (string, error) {
 }
 
 // refuseSeveralFolders keeps a saved session that works in several folders closed. The rest of the kernel can run one,
-// but snapshots know a single folder: they would back up a file of one folder as one of another, and restore it there.
+// but the /workspace/* routes know a single folder: they would show and open files of the first one for those of others.
 func refuseSeveralFolders(meta store.SessionMeta) error {
 	if len(meta.Roots) == 0 {
 		return nil
@@ -2055,11 +2055,9 @@ func (m *SessionManager) Checkpoints(sessionID string) (CheckpointsResponse, err
 			}
 			if meta, ok := ms.Snapshots.LookupForRollbackWith(branchNodeIDs(branch), id, mode, snapshotOrigin(nodeMap)); ok {
 				cps[i].HasSnapshot = true
-				cps[i].SnapshotBackend = meta.Backend
-				cps[i].SnapshotPartial = meta.Partial
-				if len(meta.Warnings) > 0 {
-					cps[i].SnapshotWarnings = slices.Clone(meta.Warnings)
-				}
+				cps[i].SnapshotBackend = meta.Backend()
+				cps[i].SnapshotPartial = meta.Partial()
+				cps[i].SnapshotWarnings = meta.Warnings()
 			}
 		}
 	}
@@ -2209,25 +2207,23 @@ func (m *SessionManager) PreviewRollback(ctx context.Context, sessionID string, 
 	partial := false
 
 	if plan.hasSnap {
-		be := plan.snap.Backend
+		be := plan.snap.Backend()
 		backend = &be
-		partial = plan.snap.Partial
-		warnings = mergeUniqueWarnings(plan.snap.Warnings)
-		entries, diffWarns, derr := ms.Snapshots.PreviewRestore(ctx, ms.Session.Cwd(), plan.snap)
+		partial = plan.snap.Partial()
+		warnings = mergeUniqueWarnings(plan.snap.Warnings())
+		changes, derr := ms.Snapshots.PreviewRestore(ctx, ms.Session.Roots(), plan.snap)
 		if derr != nil {
 			warnings = mergeUniqueWarnings(warnings, []string{derr.Error()})
 		} else {
 			workspaceAvailable = true
-			if len(diffWarns) > 0 && be == types.SnapshotBackendFile {
-				partial = true
-			}
-			for _, e := range entries {
+			partial = partial || changes.Partial
+			for _, e := range changes.Files {
 				files = append(files, core.RollbackFileChange{
 					Path:   e.Path,
 					Action: string(e.Action),
 				})
 			}
-			warnings = mergeUniqueWarnings(warnings, diffWarns)
+			warnings = mergeUniqueWarnings(warnings, changes.Warnings)
 		}
 	} else if plan.scope != types.RollbackConversation {
 		warnings = []string{"No workspace snapshot is available for this checkpoint."}
@@ -2276,7 +2272,7 @@ func (m *SessionManager) Rollback(ctx context.Context, sessionID string, opts Ro
 
 	if plan.scope != types.RollbackConversation {
 		applyWorkspace = func() (string, error) {
-			res, rerr := ms.Snapshots.Restore(ctx, ms.Session.Cwd(), plan.snap)
+			res, rerr := ms.Snapshots.Restore(ctx, ms.Session.Roots(), plan.snap)
 			if rerr != nil {
 				return "", rerr
 			}
@@ -2287,7 +2283,7 @@ func (m *SessionManager) Rollback(ctx context.Context, sessionID string, opts Ro
 					Action: string(f.Action),
 				})
 			}
-			warnings = mergeUniqueWarnings(warnings, plan.snap.Warnings, res.Warnings)
+			warnings = mergeUniqueWarnings(warnings, plan.snap.Warnings(), res.Warnings)
 			if plan.scope == types.RollbackWorkspace {
 				return fmt.Sprintf("Restored %d workspace file(s) from snapshot.", len(restoredFiles)), nil
 			}

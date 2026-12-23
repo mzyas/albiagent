@@ -37,7 +37,7 @@ type gitShadowBackend struct {
 	mu           sync.Mutex
 }
 
-func newGitShadowBackend(ctx context.Context, absCwd, sessionDir string, maxFileBytes int64) (*gitShadowBackend, bool) {
+func newGitShadowBackend(ctx context.Context, absCwd, storeDir string, maxFileBytes int64) (*gitShadowBackend, bool) {
 	repo, ok := detectGitRepo(ctx, absCwd)
 	if !ok {
 		return nil, false
@@ -45,7 +45,7 @@ func newGitShadowBackend(ctx context.Context, absCwd, sessionDir string, maxFile
 	return &gitShadowBackend{
 		cwd:          absCwd,
 		repo:         repo,
-		snapDir:      filepath.Join(sessionDir, "git"),
+		snapDir:      filepath.Join(storeDir, "git"),
 		maxFileBytes: maxFileBytes,
 	}, true
 }
@@ -178,7 +178,7 @@ func (g *gitShadowBackend) scopeArg() string {
 
 func (g *gitShadowBackend) toCwdRel(repoRel string) (string, bool) {
 	slashed := filepath.ToSlash(strings.TrimPrefix(repoRel, "./"))
-	if slashed == ".git" || strings.HasPrefix(slashed, ".git/") {
+	if isGitData(slashed) {
 		return "", false
 	}
 	if g.repo.prefix != "" {
@@ -187,10 +187,7 @@ func (g *gitShadowBackend) toCwdRel(repoRel string) (string, bool) {
 		}
 		slashed = strings.TrimPrefix(slashed, g.repo.prefix)
 	}
-	if slashed == "" || slashed == "." {
-		return "", false
-	}
-	if slashed == ".git" || strings.HasPrefix(slashed, ".git/") {
+	if slashed == "" || slashed == "." || isGitData(slashed) {
 		return "", false
 	}
 	return slashed, true
@@ -244,18 +241,12 @@ func (g *gitShadowBackend) captureTreeLocked(ctx context.Context) (treeHash stri
 	return treeHash, warnings, nil
 }
 
-func (g *gitShadowBackend) CaptureBeforeTurn(ctx context.Context) (string, int, bool, []string, error) {
+// Capture has nothing to add about since: git sees every change, whoever made it.
+func (g *gitShadowBackend) Capture(ctx context.Context, _ *FolderState) (FolderState, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	tree, warnings, err := g.captureTreeLocked(ctx)
-	return tree, 0, false, warnings, err
-}
-
-func (g *gitShadowBackend) CaptureAfterTurn(ctx context.Context, _ int) (string, int, bool, []string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	tree, warnings, err := g.captureTreeLocked(ctx)
-	return tree, 0, false, warnings, err
+	return FolderState{TreeHash: tree, Warnings: warnings}, err
 }
 
 func (g *gitShadowBackend) diffTreesLocked(ctx context.Context, curTree, targetTree string) ([]FileDiffEntry, error) {
@@ -301,72 +292,50 @@ func (g *gitShadowBackend) diffTreesLocked(ctx context.Context, curTree, targetT
 	return diffs, nil
 }
 
-func (g *gitShadowBackend) Diff(ctx context.Context, snap SnapshotMeta) ([]FileDiffEntry, []string, error) {
+func (g *gitShadowBackend) Diff(ctx context.Context, target FolderState) (Changes, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	curTree, warnings, err := g.captureTreeLocked(ctx)
 	if err != nil {
-		return nil, warnings, err
+		return Changes{}, err
 	}
-	diffs, err := g.diffTreesLocked(ctx, curTree, snap.TreeHash)
-	if err != nil {
-		return nil, warnings, err
-	}
-	return diffs, append(warnings, snap.Warnings...), nil
+	diffs, err := g.diffTreesLocked(ctx, curTree, target.TreeHash)
+	return Changes{Files: diffs, Warnings: warnings}, err
 }
 
-func (g *gitShadowBackend) Restore(ctx context.Context, snap SnapshotMeta) (string, int, []FileDiffEntry, []string, error) {
+func (g *gitShadowBackend) Restore(ctx context.Context, now, target FolderState) (Changes, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	curTree, warnings, err := g.captureTreeLocked(ctx)
-	if err != nil {
-		return "", 0, nil, warnings, err
-	}
-	diffs, err := g.diffTreesLocked(ctx, curTree, snap.TreeHash)
-	if err != nil {
-		return "", 0, nil, warnings, err
-	}
-	if len(diffs) == 0 {
-		return curTree, 0, []FileDiffEntry{}, warnings, nil
+	diffs, err := g.diffTreesLocked(ctx, now.TreeHash, target.TreeHash)
+	if err != nil || len(diffs) == 0 {
+		return Changes{}, err
 	}
 
-	var checkoutPaths []string
-	var deletePaths []string
+	var deletePaths []string   // absolute
+	var checkoutPaths []string // in the repository
 	for _, d := range diffs {
-		switch d.Action {
-		case ActionDelete:
-			if _, err := tools.ResolveInsideByName(g.cwd, d.Path); err != nil {
-				return "", 0, nil, warnings, fmt.Errorf("unsafe rollback delete path %q: %w", d.Path, err)
-			}
-			deletePaths = append(deletePaths, d.Path)
-		case ActionRestore, ActionRecreate:
-			if _, err := tools.ResolveInsideByName(g.cwd, d.Path); err != nil {
-				return "", 0, nil, warnings, fmt.Errorf("unsafe rollback restore path %q: %w", d.Path, err)
-			}
+		abs, err := tools.ResolveInsideByName(g.cwd, d.Path)
+		if err != nil {
+			return Changes{}, fmt.Errorf("unsafe rollback path %q: %w", d.Path, err)
+		}
+		if d.Action == ActionDelete {
+			deletePaths = append(deletePaths, abs)
+		} else {
 			checkoutPaths = append(checkoutPaths, g.repo.prefix+d.Path)
 		}
 	}
 
-	for _, rel := range deletePaths {
-		abs, err := tools.ResolveInside(g.cwd, rel)
-		if err != nil {
-			// Fall back to lexical check when trailing file is a broken symlink.
-			abs, err = tools.ResolveInsideByName(g.cwd, rel)
-			if err != nil {
-				return "", 0, nil, warnings, err
-			}
+	for _, abs := range deletePaths {
+		if err := removeFile(abs, g.cwd); err != nil {
+			return Changes{}, err
 		}
-		if err := os.Remove(abs); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", 0, nil, warnings, err
-		}
-		pruneEmptyParents(filepath.Dir(abs), g.cwd)
 	}
 
 	if len(checkoutPaths) > 0 {
 		_ = os.Remove(g.shadowIndexFile())
-		if _, err := g.runShadowGit(ctx, nil, "read-tree", snap.TreeHash); err != nil {
-			return "", 0, nil, warnings, err
+		if _, err := g.runShadowGit(ctx, nil, "read-tree", target.TreeHash); err != nil {
+			return Changes{}, err
 		}
 		var stdin bytes.Buffer
 		for _, p := range checkoutPaths {
@@ -374,11 +343,20 @@ func (g *gitShadowBackend) Restore(ctx context.Context, snap SnapshotMeta) (stri
 			stdin.WriteByte(0)
 		}
 		if _, err := g.runShadowGit(ctx, stdin.Bytes(), "-c", "core.autocrlf=false", "checkout-index", "-f", "-z", "--stdin"); err != nil {
-			return "", 0, nil, warnings, err
+			return Changes{}, err
 		}
 	}
 
-	return curTree, 0, diffs, warnings, nil
+	return Changes{Files: diffs}, nil
+}
+
+// removeFile deletes a file of the folder root, and the folders in it that are empty then.
+func removeFile(abs, root string) error {
+	if err := os.Remove(abs); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	pruneEmptyParents(filepath.Dir(abs), root)
+	return nil
 }
 
 func pruneEmptyParents(dir, stopAt string) {

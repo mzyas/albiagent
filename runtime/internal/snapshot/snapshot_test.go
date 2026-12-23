@@ -84,11 +84,11 @@ func TestGitShadowBackendCaptureDiffRestoreAndZeroGitPollution(t *testing.T) {
 	objsBefore := snapshotDirEntries(t, filepath.Join(repoDir, ".git", "objects"))
 
 	mgr := NewManager(ManagerOptions{Dir: snapRoot, SessionID: "s1"})
-	snap0, err := mgr.CaptureBeforeTurn(ctx, repoDir, "u1")
+	snap0, err := mgr.CaptureBeforeTurn(ctx, types.SingleRoot(repoDir), "u1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap0.Backend != types.SnapshotBackendGit || snap0.TreeHash == "" {
+	if snap0.Backend() != types.SnapshotBackendGit || snap0.Folders[0].TreeHash == "" {
 		t.Fatalf("unexpected git shadow meta: %+v", snap0)
 	}
 
@@ -118,22 +118,22 @@ func TestGitShadowBackendCaptureDiffRestoreAndZeroGitPollution(t *testing.T) {
 		t.Fatalf("shadow capture wrote objects into user's .git/objects: before=%v after=%v", objsBefore, objsAfter)
 	}
 
-	diffs, _, err := mgr.PreviewRestore(ctx, repoDir, snap0)
+	changes, err := mgr.PreviewRestore(ctx, types.SingleRoot(repoDir), snap0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotActions := make(map[string]FileChangeAction, len(diffs))
-	for _, d := range diffs {
+	gotActions := make(map[string]FileChangeAction, len(changes.Files))
+	for _, d := range changes.Files {
 		gotActions[d.Path] = d.Action
 	}
 	if gotActions["tracked.txt"] != ActionRestore ||
 		gotActions["to_delete.txt"] != ActionRecreate ||
 		gotActions["sub/added.txt"] != ActionDelete ||
 		gotActions["cmd_created.txt"] != ActionDelete {
-		t.Fatalf("unexpected rollback diff preview: %+v", diffs)
+		t.Fatalf("unexpected rollback diff preview: %+v", changes.Files)
 	}
 
-	res, err := mgr.Restore(ctx, repoDir, snap0)
+	res, err := mgr.Restore(ctx, types.SingleRoot(repoDir), snap0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestGitShadowBackendCaptureDiffRestoreAndZeroGitPollution(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing undo snapshot %q", res.UndoSnapshotID)
 	}
-	if _, err := mgr.Restore(ctx, repoDir, undoSnap); err != nil {
+	if _, err := mgr.Restore(ctx, types.SingleRoot(repoDir), undoSnap); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(repoDir, "tracked.txt")); string(got) != "v2\n" {
@@ -199,18 +199,18 @@ func TestGitShadowSubdirIsolationAndLargeFileWarning(t *testing.T) {
 
 	// Create a huge untracked file exceeding 64 bytes -> skipped with warning.
 	_ = os.WriteFile(filepath.Join(workDir, "huge.bin"), []byte(strings.Repeat("x", 128)), 0o644)
-	snap0, err := mgr.CaptureBeforeTurn(ctx, workDir, "u1")
+	snap0, err := mgr.CaptureBeforeTurn(ctx, types.SingleRoot(workDir), "u1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snap0.Warnings) == 0 || !strings.Contains(snap0.Warnings[0], "huge.bin") {
-		t.Fatalf("expected large untracked file warning, got %+v", snap0.Warnings)
+	if len(snap0.Warnings()) == 0 || !strings.Contains(snap0.Warnings()[0], "huge.bin") {
+		t.Fatalf("expected large untracked file warning, got %+v", snap0.Warnings())
 	}
 
 	_ = os.WriteFile(filepath.Join(workDir, "app.txt"), []byte("app-v2\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(siblingDir, "other.txt"), []byte("sibling-modified-externally\n"), 0o644)
 
-	if _, err := mgr.Restore(ctx, workDir, snap0); err != nil {
+	if _, err := mgr.Restore(ctx, types.SingleRoot(workDir), snap0); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(workDir, "app.txt")); string(got) != "app-v1\n" {
@@ -274,7 +274,7 @@ func TestFileBackupBackendAndSnapshotPluginNonGit(t *testing.T) {
 	}
 
 	byNode := mgr.SnapshotsByNode()
-	if s2, ok := byNode[a2ID]; !ok || s2.Backend != types.SnapshotBackendFile || !s2.Partial {
+	if s2, ok := byNode[a2ID]; !ok || s2.Backend() != types.SnapshotBackendFile || !s2.Partial() {
 		t.Fatalf("expected partial FileBackup snapshot on Turn 2 (%s), got %+v", a2ID, s2)
 	}
 
@@ -286,15 +286,15 @@ func TestFileBackupBackendAndSnapshotPluginNonGit(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing before_turn snapshot for %s (u2=%s)", u1ID, u2ID)
 	}
-	previewDiff, warns, err := mgr.PreviewRestore(ctx, wsDir, snapBeforeU1)
+	changes, err := mgr.PreviewRestore(ctx, types.SingleRoot(wsDir), snapBeforeU1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(previewDiff) != 2 || len(warns) == 0 {
-		t.Fatalf("expected 2 file changes + run_command warning, got diff=%+v warns=%v", previewDiff, warns)
+	if len(changes.Files) != 2 || len(changes.Warnings) == 0 {
+		t.Fatalf("expected 2 file changes + run_command warning, got %+v", changes)
 	}
 
-	res, err := mgr.Restore(ctx, wsDir, snapBeforeU1)
+	res, err := mgr.Restore(ctx, types.SingleRoot(wsDir), snapBeforeU1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestFileBackupBackendAndSnapshotPluginNonGit(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing undo snapshot")
 	}
-	if _, err := mgr.Restore(ctx, wsDir, undoSnap); err != nil {
+	if _, err := mgr.Restore(ctx, types.SingleRoot(wsDir), undoSnap); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(wsDir, "existing.txt")); string(got) != "updated line\n" {
@@ -326,22 +326,22 @@ func TestFileBackupMarkExecUntrackedRuneSafe(t *testing.T) {
 	wsDir := t.TempDir()
 	mgr := NewManager(ManagerOptions{Dir: filepath.Join(t.TempDir(), "snaps"), SessionID: "utf8-1"})
 
-	snap, err := mgr.CaptureBeforeTurn(ctx, wsDir, "u1")
+	snap, err := mgr.CaptureBeforeTurn(ctx, types.SingleRoot(wsDir), "u1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cjkCmd := strings.Repeat("中文命令", 20)
-	if err := mgr.MarkExecUntracked(ctx, wsDir, cjkCmd); err != nil {
+	if err := mgr.MarkExecUntracked(ctx, types.SingleRoot(wsDir), cjkCmd); err != nil {
 		t.Fatal(err)
 	}
-	_, warns, err := mgr.PreviewRestore(ctx, wsDir, snap)
+	changes, err := mgr.PreviewRestore(ctx, types.SingleRoot(wsDir), snap)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(warns) == 0 {
+	if len(changes.Warnings) == 0 {
 		t.Fatal("expected run_command warning")
 	}
-	for _, w := range warns {
+	for _, w := range changes.Warnings {
 		if !utf8.ValidString(w) {
 			t.Fatalf("warning contains invalid UTF-8: %q", w)
 		}
@@ -372,15 +372,15 @@ func TestSnapshotIsNotRestoredIntoAnotherFolder(t *testing.T) {
 			}
 
 			mgr := NewManager(ManagerOptions{Dir: t.TempDir(), SessionID: "s1"})
-			snap, err := mgr.CaptureBeforeTurn(ctx, api, "n1")
-			if err != nil || snap.Backend != kind {
-				t.Fatalf("capture: backend %q, %v", snap.Backend, err)
+			snap, err := mgr.CaptureBeforeTurn(ctx, types.SingleRoot(api), "n1")
+			if err != nil || snap.Backend() != kind {
+				t.Fatalf("capture: backend %q, %v", snap.Backend(), err)
 			}
 
-			if files, _, err := mgr.PreviewRestore(ctx, web, snap); err == nil || !strings.Contains(err.Error(), "another folder") {
-				t.Errorf("PreviewRestore: %+v, %v; want it refused", files, err)
+			if changes, err := mgr.PreviewRestore(ctx, types.SingleRoot(web), snap); err == nil || !strings.Contains(err.Error(), "another folder") {
+				t.Errorf("PreviewRestore: %+v, %v; want it refused", changes, err)
 			}
-			if res, err := mgr.Restore(ctx, web, snap); err == nil || !strings.Contains(err.Error(), "another folder") {
+			if res, err := mgr.Restore(ctx, types.SingleRoot(web), snap); err == nil || !strings.Contains(err.Error(), "another folder") {
 				t.Errorf("Restore: %+v, %v; want it refused", res, err)
 			}
 			for name, want := range map[string]string{"main.txt": "web", "only-web.txt": "keep"} {
@@ -389,7 +389,7 @@ func TestSnapshotIsNotRestoredIntoAnotherFolder(t *testing.T) {
 				}
 			}
 
-			if _, err := mgr.Restore(ctx, api, snap); err != nil {
+			if _, err := mgr.Restore(ctx, types.SingleRoot(api), snap); err != nil {
 				t.Errorf("Restore in its own folder: %v", err)
 			}
 		})
