@@ -25,9 +25,10 @@ func listenOnBlockedPort(t *testing.T) (net.Listener, int) {
 	return nil, 0
 }
 
-func startPanelOn(t *testing.T, port int) *PanelServer {
+// startPanelOn starts a panel server whose new sessions work in cwd.
+func startPanelOn(t *testing.T, port int, cwd string) *PanelServer {
 	t.Helper()
-	mgr := NewSessionManager(ManagerOptions{Registry: provider.NewRegistry(), Cwd: t.TempDir()})
+	mgr := NewSessionManager(ManagerOptions{Registry: provider.NewRegistry(), Cwd: cwd})
 	t.Cleanup(func() { _ = mgr.Dispose(context.Background()) })
 	srv, err := StartPanelServer(mgr, PanelServerOptions{Port: port})
 	if err != nil {
@@ -56,7 +57,7 @@ func TestPanelServerNeverTakesAFreePortBrowsersRefuse(t *testing.T) {
 		return listen(network, address)
 	}
 
-	srv := startPanelOn(t, 0)
+	srv := startPanelOn(t, 0, t.TempDir())
 	if got := portOf(t, srv); got == blocked || got == 0 {
 		t.Fatalf("the panel is served on port %d", got)
 	}
@@ -74,7 +75,7 @@ func TestPanelServerNeverTakesAFreePortBrowsersRefuse(t *testing.T) {
 func TestPanelServerKeepsAPortAskedForByNumber(t *testing.T) {
 	ln, blocked := listenOnBlockedPort(t)
 	_ = ln.Close()
-	if got := portOf(t, startPanelOn(t, blocked)); got != blocked {
+	if got := portOf(t, startPanelOn(t, blocked, t.TempDir())); got != blocked {
 		t.Fatalf("asked for port %d, got %d", blocked, got)
 	}
 }

@@ -57,6 +57,22 @@ type FilePreview struct {
 	Truncated bool   `json:"truncated"`
 }
 
+// Folder is one folder of a FolderList. Name is what to show for it.
+type Folder struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// FolderList is the response payload of GET /folders: the folders inside Path, or, with an empty Path, the places to
+// start looking from.
+type FolderList struct {
+	Path string `json:"path"`
+	// Parent is empty at a drive or filesystem root, which can be listed but can't be a workspace.
+	Parent    string   `json:"parent"`
+	Folders   []Folder `json:"folders"`
+	Truncated bool     `json:"truncated"`
+}
+
 // SessionSummary describes one live or disk-persisted session in GET /sessions.
 type SessionSummary struct {
 	ID            string              `json:"id"`

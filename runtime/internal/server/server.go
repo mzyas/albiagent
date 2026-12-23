@@ -389,6 +389,12 @@ func (s *PanelServer) serveHTTP(w http.ResponseWriter, r *http.Request, allowedH
 		return
 	}
 
+	// Only for choosing the folder of a session, so not where sessions can't be started.
+	if r.Method == http.MethodGet && escapedPath == "/folders" && s.manager.CanCreate() {
+		s.handleFolders(w, r)
+		return
+	}
+
 	if escapedPath == "/secrets" || strings.HasPrefix(escapedPath, "/secrets/") ||
 		escapedPath == "/providers" || strings.HasPrefix(escapedPath, "/providers/") {
 		s.handleSecrets(w, r, escapedPath)
