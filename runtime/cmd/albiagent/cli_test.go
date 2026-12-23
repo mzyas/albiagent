@@ -232,6 +232,31 @@ func TestSessionsCommandListFilterDelete(t *testing.T) {
 	}
 }
 
+// A session with several folders is listed for each of them, with all of them next to it.
+func TestSessionsCommandListsSeveralFolders(t *testing.T) {
+	root := t.TempDir()
+	api, web := filepath.Join(root, "api"), filepath.Join(root, "web")
+	env := &resumeEnv{cfgDir: t.TempDir()}
+	id := env.saveIn(types.NameRoots([]string{api, web}), types.WorkspaceModeCoding)
+
+	list := func(argv ...string) string {
+		var out strings.Builder
+		write := func(s string) { out.WriteString(s) }
+		if code := RunSessionsCommand(argv, SessionsIO{Stdout: write, Stderr: write}, env.store(), root); code != 0 {
+			t.Errorf("%v: exit %d", argv, code)
+		}
+		return out.String()
+	}
+	for _, argv := range [][]string{{"--cwd", api}, {"--cwd", web}, {"--all"}} {
+		if got := list(argv...); !strings.Contains(got, id) || !strings.Contains(got, api+", "+web+"  hi") {
+			t.Errorf("%v: %q, want %s with both folders", argv, got, id)
+		}
+	}
+	if got := list(); strings.Contains(got, id) {
+		t.Errorf("listed for the folder above them: %q", got)
+	}
+}
+
 func TestMainHelpAndVersion(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := runMain([]string{"--help"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "albiagent keys") {

@@ -11,6 +11,7 @@ import {
 } from "../src/lib/sessions.ts";
 import { folderName } from "../src/lib/workspace.ts";
 import type { SessionSummary, SessionsResponse } from "../src/protocol.ts";
+import { activeId, defaultFolders, loadSessions } from "../src/state/sessions.ts";
 
 /** The folders at `paths`, each called by its last part. */
 const roots = (...paths: string[]) => paths.map((path) => ({ name: folderName(path), path }));
@@ -37,7 +38,14 @@ function summary(over: Partial<SessionSummary> = {}): SessionSummary {
 }
 
 function list(sessions: SessionSummary[], primary: string | null = null): SessionsResponse {
-  return { sessions, workspaces: [], primary, canCreate: true, cwd: "/work/app" };
+  return {
+    sessions,
+    workspaces: [],
+    primary,
+    canCreate: true,
+    defaultFolders: ["/work/app"],
+    defaultWorkspaceMode: "coding",
+  };
 }
 
 test("sessionTitle names a session that has no message yet", () => {
@@ -188,4 +196,23 @@ test("orderWorkspaceSessions safely handles self-cycles and mutual fork cycles w
       ["cycB", 0],
     ],
   );
+});
+
+test("with no session to show, one is started where the server says, and dialogs offer its default folders", async (t) => {
+  const folders = ["/work/api", "/work/web"];
+  const started: unknown[] = [];
+  const created = summary({ live: true });
+  assert.deepEqual(defaultFolders("/used/before"), ["/used/before"]);
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    if (init?.method !== "POST") {
+      return Response.json({ ...list(started.length > 0 ? [created] : []), defaultFolders: folders });
+    }
+    started.push(JSON.parse(String(init.body)));
+    return Response.json({ session: created });
+  });
+  await loadSessions();
+  // Which folders, how many and in what mode is for the server to say.
+  assert.deepEqual(started, [{}]);
+  assert.equal(activeId(), created.id);
+  assert.deepEqual(defaultFolders("/used/before"), folders);
 });

@@ -28,7 +28,7 @@ func listenOnBlockedPort(t *testing.T) (net.Listener, int) {
 // startPanelOn starts a panel server whose new sessions work in cwd.
 func startPanelOn(t *testing.T, port int, cwd string) *PanelServer {
 	t.Helper()
-	mgr := NewSessionManager(ManagerOptions{Registry: provider.NewRegistry(), Cwd: cwd})
+	mgr := NewSessionManager(ManagerOptions{Registry: provider.NewRegistry(), DefaultFolders: []string{cwd}})
 	t.Cleanup(func() { _ = mgr.Dispose(context.Background()) })
 	srv, err := StartPanelServer(mgr, PanelServerOptions{Port: port})
 	if err != nil {

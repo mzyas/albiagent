@@ -109,7 +109,7 @@ type TuiChatState struct {
 	Provider       string
 	Model          string
 	Providers      []string
-	Cwd            string
+	Roots          []types.WorkspaceRoot
 	WorkspaceMode  types.WorkspaceMode
 	Instructions   []types.InstructionInfo
 	Skills         []types.SkillInfo
@@ -280,10 +280,10 @@ func ApplySnapshot(s *TuiChatState, snap core.Snapshot) {
 	s.Provider = snap.Provider
 	s.Model = snap.Model
 	s.Providers = append([]string(nil), snap.Providers...)
-	s.Cwd = snap.Cwd
+	s.Roots = slices.Clone(snap.Roots)
 	s.WorkspaceMode = snap.WorkspaceMode
 	if s.WorkspaceMode == "" {
-		if s.Cwd == "" {
+		if len(s.Roots) == 0 {
 			s.WorkspaceMode = types.WorkspaceModeNone
 		} else {
 			s.WorkspaceMode = types.WorkspaceModeCoding
@@ -444,13 +444,13 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 		})
 	case core.EventWorkspaceChanged:
 		prevMode := s.WorkspaceMode
-		s.Cwd = ev.Cwd
+		s.Roots = slices.Clone(ev.Roots)
 		s.WorkspaceMode = ev.WorkspaceMode
 		s.Instructions = append([]types.InstructionInfo(nil), ev.Instructions...)
 		s.Skills = append([]types.SkillInfo(nil), ev.Skills...)
-		noticeText := fmt.Sprintf("Attached workspace: %s (%s)", ev.Cwd, ev.WorkspaceMode)
+		noticeText := fmt.Sprintf("Attached workspace: %s (%s)", types.ListRoots(ev.Roots), ev.WorkspaceMode)
 		if prevMode == types.WorkspaceModeGeneral && ev.WorkspaceMode == types.WorkspaceModeCoding {
-			noticeText = fmt.Sprintf("Upgraded workspace to coding mode: %s", ev.Cwd)
+			noticeText = "Upgraded workspace to coding mode: " + types.ListRoots(ev.Roots)
 		}
 		s.Items = append(s.Items, &ChatItem{
 			Kind: ItemNotice,

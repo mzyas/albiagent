@@ -34,7 +34,7 @@ func startSecretsPanel(t *testing.T) (srv *PanelServer, base string, cfg *vault.
 	t.Cleanup(func() { vstore.Lock() })
 	cfg = vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: cfgDir})
 	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
-	mgr := NewSessionManager(ManagerOptions{Registry: reg, Tools: tools.BuiltinTools(), Provider: "anthropic", Cwd: wsDir})
+	mgr := NewSessionManager(ManagerOptions{Registry: reg, Tools: tools.BuiltinTools(), Provider: "anthropic", DefaultFolders: []string{wsDir}})
 	t.Cleanup(func() { _ = mgr.Dispose(ctx) })
 	if _, err := mgr.Create(ctx, CreateSessionOptions{}); err != nil {
 		t.Fatal(err)

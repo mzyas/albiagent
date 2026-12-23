@@ -117,7 +117,7 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		AutoCompact:          autoCompactFor(args),
 		Provider:             args.provider,
 		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
-		Cwd:                  types.RootsCwd(roots),
+		DefaultFolders:       types.RootPaths(roots),
 		DefaultWorkspaceMode: wsMode,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
 		SnapshotsDir:         fsutil.DefaultSnapshotsDir(configDir),
@@ -144,12 +144,7 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 			Model:         modelID,
 		})
 	} else {
-		managed, err = manager.Create(ctx, server.CreateSessionOptions{
-			Folders:       types.RootPaths(roots),
-			WorkspaceMode: wsMode,
-			Provider:      providerID,
-			Model:         modelID,
-		})
+		managed, err = manager.Create(ctx, server.CreateSessionOptions{Provider: providerID, Model: modelID})
 	}
 	if err != nil {
 		_ = manager.Dispose(context.Background())

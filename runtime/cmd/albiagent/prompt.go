@@ -25,7 +25,7 @@ import (
 type rootCLIArgs struct {
 	provider      string
 	model         string
-	cwd           string
+	folders       []string // each --cwd, in order; an empty one is as good as none
 	workspaceMode string
 	noWorkspace   bool
 	configDir     string
@@ -46,6 +46,11 @@ type rootCLIArgs struct {
 
 func parseRootArgs(argv []string) (rootCLIArgs, error) {
 	var out rootCLIArgs
+	addFolder := func(dir string) {
+		if dir != "" {
+			out.folders = append(out.folders, dir)
+		}
+	}
 	stopFlags := false
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
@@ -107,9 +112,9 @@ func parseRootArgs(argv []string) (rootCLIArgs, error) {
 				return rootCLIArgs{}, fmt.Errorf("option `--cwd <dir>` argument missing")
 			}
 			i++
-			out.cwd = argv[i]
+			addFolder(argv[i])
 		case strings.HasPrefix(arg, "--cwd="):
-			out.cwd = strings.TrimPrefix(arg, "--cwd=")
+			addFolder(strings.TrimPrefix(arg, "--cwd="))
 		case arg == "--config-dir":
 			if i+1 >= len(argv) {
 				return rootCLIArgs{}, fmt.Errorf("option `--config-dir <dir>` argument missing")
@@ -218,7 +223,7 @@ func resolveCLIWorkspaceMode(args rootCLIArgs) (types.WorkspaceMode, error) {
 		}
 		parsed = types.WorkspaceModeNone
 	}
-	if parsed == types.WorkspaceModeNone && strings.TrimSpace(args.cwd) != "" {
+	if parsed == types.WorkspaceModeNone && len(args.folders) > 0 {
 		return "", fmt.Errorf("--cwd cannot be used together with --no-workspace or --workspace-mode=none")
 	}
 	return parsed, nil

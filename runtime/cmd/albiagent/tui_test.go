@@ -99,7 +99,7 @@ func TestTuiCommandEndToEndAndContinue(t *testing.T) {
 	}
 
 	ss := store.NewSessionStore(filepath.Join(cfgDir, "sessions"))
-	list, err := ss.List(store.ListFilter{Cwd: workDir})
+	list, err := ss.List(store.ListFilter{Folder: workDir})
 	if err != nil || len(list) != 1 || list[0].MessageCount != 2 {
 		t.Fatalf("expected 1 persisted session with 2 messages, got %+v err=%v", list, err)
 	}
@@ -236,6 +236,8 @@ func TestTuiWorkspaceAttachAndUpgrade(t *testing.T) {
 	term.EmitData("/context\r")
 	waitTuiOutputContains(t, term, "Workspace: none")
 
+	term.EmitData("/workspace general\r")
+	waitTuiOutputContains(t, term, "Specify a directory path")
 	term.EmitData(fmt.Sprintf("/workspace general %q\r", workDir))
 	waitTuiOutputContains(t, term, "Attached workspace:")
 	term.EmitData("/context\r")

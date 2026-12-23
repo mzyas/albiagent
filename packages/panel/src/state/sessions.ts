@@ -42,6 +42,12 @@ export const [activeId, setActiveId] = createSignal<string | null>(null);
 /** The last thing that went wrong with listing, opening, starting or deleting a session. */
 export const [sessionError, setSessionError] = createSignal("");
 
+/** What the folder fields of a dialog start with when the session has none: the server's default folders, else `other`. */
+export function defaultFolders(other = ""): string[] {
+  const folders = sessions()?.defaultFolders ?? [];
+  return folders.length > 0 ? [...folders] : [other];
+}
+
 export const activeSession = (): SessionSummary | undefined => sessions()?.sessions.find((s) => s.id === activeId());
 
 /** The page now shows `id`: commands and workspace requests are for it from here on. */
@@ -55,16 +61,11 @@ let listRequests = 0;
 let autoStarting = false;
 
 /** Starts a session because there is none to show. Several list updates in a row start only one. */
-async function autoStart(res: SessionsResponse): Promise<void> {
+async function autoStart(): Promise<void> {
   if (autoStarting) return;
   autoStarting = true;
   try {
-    const mode = res.defaultWorkspaceMode ?? (res.cwd ? "coding" : "none");
-    if (mode === "none" || !res.cwd) {
-      await create({ workspaceMode: "none" });
-    } else {
-      await create({ cwd: res.cwd, workspaceMode: mode });
-    }
+    await create({}); // in the default folders
   } finally {
     autoStarting = false;
   }
@@ -92,13 +93,13 @@ export async function loadSessions(): Promise<void> {
     const row = fresh.sessions.find((s) => s.id === chosen);
     if (row && !row.live && !(await open(chosen))) {
       // It can't be opened (its workspace may be gone): don't leave the page empty.
-      if (fresh.canCreate) await autoStart(fresh);
+      if (fresh.canCreate) await autoStart();
       return;
     }
     activate(chosen);
     return;
   }
-  if (fresh.canCreate) await autoStart(fresh);
+  if (fresh.canCreate) await autoStart();
 }
 
 /** Brings a saved session into the server's memory. Returns false, with the reason shown, if it can't. */
@@ -134,7 +135,7 @@ export async function selectSession(id: string): Promise<void> {
   activate(id);
 }
 
-/** Starts a session in `cwd` and shows it. Resolves to the reason when it can't. */
+/** Starts a session and shows it. Resolves to the reason when it can't. */
 export function startSession(body: CreateSessionBody): Promise<string | null> {
   setSessionError("");
   return create(body);

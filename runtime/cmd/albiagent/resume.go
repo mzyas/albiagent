@@ -15,18 +15,21 @@ import (
 )
 
 // chooseStart works out what a run begins with, the same for --prompt, --web and --tui: the saved session it continues
-// (nil for a new one) and its workspace (no roots without one). The folder the command runs in is where a new session
-// works and where --continue looks; a saved session brings its own (server.ResumeWorkspace). asked is what
-// resolveCLIWorkspaceMode made of args. The error is meant to be shown as it is.
+// (nil for a new one) and its workspace (no roots without one). The folders named with --cwd, else the one the command
+// runs in, are where a new session works and where --continue looks; a saved session brings its own
+// (server.ResumeWorkspace). asked is what resolveCLIWorkspaceMode made of args. The error is meant to be shown as it is.
 func chooseStart(st *store.SessionStore, args rootCLIArgs, asked types.WorkspaceMode, workingDir string, note func(string)) (resumed *store.LoadedSession, roots []types.WorkspaceRoot, mode types.WorkspaceMode, err error) {
-	dir := cmp.Or(args.cwd, workingDir)
-	var cwd string
+	named := len(args.folders) > 0
+	folders := args.folders
+	if !named {
+		folders = []string{workingDir}
+	}
 	if args.resume == nil && asked != types.WorkspaceModeNone {
-		if cwd, err = workspaceFolder(dir); err != nil {
+		if roots, err = workspaceFolders(folders); err != nil {
 			return nil, nil, "", err
 		}
 	}
-	resumed, choiceNote, err := ChooseSession(st, args.continueLast, args.resume, cwd)
+	resumed, choiceNote, err := ChooseSession(st, args.continueLast, args.resume, types.RootPaths(roots))
 	if err != nil {
 		return nil, nil, "", errors.New(storeErrMessage(err))
 	}
@@ -34,51 +37,54 @@ func chooseStart(st *store.SessionStore, args rootCLIArgs, asked types.Workspace
 		note(choiceNote)
 	}
 	if resumed == nil {
-		return nil, types.SingleRoot(cwd), cmp.Or(asked, types.WorkspaceModeCoding), nil
+		return nil, roots, cmp.Or(asked, types.WorkspaceModeCoding), nil
 	}
 	if resumed.Skipped > 0 {
 		note(fmt.Sprintf("%d unreadable line(s) in the saved session were skipped", resumed.Skipped))
 	}
 
-	saved := resumed.Meta.Cwd
-	var folders []string
-	if args.cwd != "" || (saved == "" && asked != "" && asked != types.WorkspaceModeNone) {
-		folder, err := workspaceFolder(dir)
-		if err != nil {
+	saved := resumed.Meta.Workspace()
+	var wanted []string // --continue has found a session in the very folders that were named
+	if args.resume != nil && (named || (len(saved) == 0 && asked != "" && asked != types.WorkspaceModeNone)) {
+		if roots, err = workspaceFolders(folders); err != nil {
 			return nil, nil, "", err
 		}
-		folders = []string{folder}
+		wanted = types.RootPaths(roots)
 	}
-	roots, mode, err = server.ResumeWorkspace(resumed.Meta, folders, asked)
+	roots, mode, err = server.ResumeWorkspace(resumed.Meta, wanted, asked)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	cwd = types.RootsCwd(roots)
+	where := types.ListRoots(roots)
 	switch {
-	case len(roots) > 1:
-		note(fmt.Sprintf("that session works in several folders: %s", strings.Join(types.RootPaths(roots), ", ")))
-	case saved == "" && cwd != "":
-		note(fmt.Sprintf("that session had no workspace; it now works in %s", cwd))
-	case !fsutil.SameDir(saved, cwd):
-		note(fmt.Sprintf("that session's folder %s is gone; it now works in %s", saved, cwd))
-	case cwd != "" && args.cwd == "" && !fsutil.SameDir(cwd, workingDir):
-		note(fmt.Sprintf("that session works in %s, not in the current folder", cwd))
+	case len(roots) == 0:
+	case len(saved) == 0:
+		note("that session had no workspace; it now works in " + where)
+	case !types.SameRoots(saved, roots):
+		note(fmt.Sprintf("that session's folder %s is gone; it now works in %s", saved[0].Path, where))
+	case !named && len(roots) > 1:
+		note("that session works in several folders: " + where)
+	case !named && !fsutil.SameDir(roots[0].Path, workingDir):
+		note(fmt.Sprintf("that session works in %s, not in the current folder", where))
 	}
 	return resumed, roots, mode, nil
 }
 
-// workspaceFolder checks a folder named on the command line by the rules for a session's workspace. Those take only an
-// absolute path; on the command line a relative one is fine.
-func workspaceFolder(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", errors.New("invalid workspace directory")
+// workspaceFolders checks the folders named on the command line by the rules for a session's workspace. Those take only
+// absolute paths; on the command line a relative one is fine.
+func workspaceFolders(dirs []string) ([]types.WorkspaceRoot, error) {
+	paths := make([]string, len(dirs))
+	for i, dir := range dirs {
+		var err error
+		if paths[i], err = filepath.Abs(dir); err != nil {
+			return nil, errors.New("invalid workspace directory")
+		}
 	}
-	return server.CheckWorkspace(abs)
+	return server.CheckWorkspaces(paths)
 }
 
-// ChooseSession resolves --resume <id> or --continue against SessionStore.
-func ChooseSession(st *store.SessionStore, continueLast bool, resumeID *string, cwd string) (*store.LoadedSession, string, error) {
+// ChooseSession resolves --resume <id>, or --continue for these folders, against SessionStore.
+func ChooseSession(st *store.SessionStore, continueLast bool, resumeID *string, folders []string) (*store.LoadedSession, string, error) {
 	if resumeID != nil {
 		loaded, err := st.Load(*resumeID)
 		if err != nil {
@@ -89,15 +95,19 @@ func ChooseSession(st *store.SessionStore, continueLast bool, resumeID *string, 
 	if !continueLast {
 		return nil, "", nil
 	}
-	latest, err := st.Latest(types.RootPaths(types.SingleRoot(cwd)))
+	latest, err := st.Latest(folders)
 	if err != nil {
 		return nil, "", err
 	}
 	if latest == nil {
-		if cwd == "" {
+		switch len(folders) {
+		case 0:
 			return nil, "no earlier no-workspace session; starting a new one", nil
+		case 1:
+			return nil, "no earlier session in this directory; starting a new one", nil
+		default:
+			return nil, "no earlier session in exactly these folders; starting a new one", nil
 		}
-		return nil, "no earlier session in this directory; starting a new one", nil
 	}
 	loaded, err := st.Load(latest.ID)
 	if err != nil {

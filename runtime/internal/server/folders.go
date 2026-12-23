@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 )
 
 // maxListedFolders bounds one FolderList. A folder with more than this is not one to look through by hand.
@@ -43,7 +45,7 @@ func (m *SessionManager) folderStarts() (FolderList, error) {
 	var paths []string
 	list := FolderList{Folders: []Folder{}}
 	add := func(name, path string) {
-		if !containsSameDir(paths, path) {
+		if !fsutil.ContainsDir(paths, path) {
 			paths = append(paths, path)
 			list.Folders = append(list.Folders, Folder{Name: name, Path: path})
 		}

@@ -49,13 +49,13 @@ func TestFoldersNamesAFolderAsAWorkspaceIsNamed(t *testing.T) {
 	base, token := startFolderServer(t, root)
 	for _, typed := range []string{web + ".", web + " "} {
 		status, list, body := getFolders(t, base, token, typed)
-		workspace, err := CheckWorkspace(typed)
+		workspace, err := checkWorkspace(typed)
 		if status != http.StatusOK || err != nil || list.Path != web || workspace != web {
 			t.Errorf("%q: listed as %q (%d, %s), a workspace as %q (%v); want %q", typed, list.Path, status, body, workspace, err, web)
 		}
 	}
 	drive := filepath.VolumeName(root) + `\ `
-	if got, err := CheckWorkspace(drive); err == nil {
+	if got, err := checkWorkspace(drive); err == nil {
 		t.Errorf("%q is accepted as the workspace %q, but it is a drive", drive, got)
 	}
 }

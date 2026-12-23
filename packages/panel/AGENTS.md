@@ -57,7 +57,7 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
 
 ## 测试
 
-`test/*.test.ts`：`node --conditions=browser --test`（要这个条件 Solid 才给浏览器版本，默认的服务端版本不跑 effect），直接运行 TypeScript（Node 的类型剥离，需要 22.18 或更新；所以只能用可擦除语法，相对导入写 `.ts` 后缀）。只测 `state/chat.ts`、`state/activity.ts`、`state/phase.ts`、`lib/` 与 `desktop.ts`/`api.ts` 里的纯函数，以及不碰 DOM 的 effect（`state/homeTab.ts`、`state/contextBreakdown.ts`）和 `state/folders.ts`，不依赖 DOM，也不需要先 build。组件靠在浏览器里手动验证：`pnpm build` 后在 `runtime/` 下 `go run ./cmd/albiagent --web`，或用 Go 测试里的 `ScriptedProvider` 起一个服务看界面。
+`test/*.test.ts`：`node --conditions=browser --test`（要这个条件 Solid 才给浏览器版本，默认的服务端版本不跑 effect），直接运行 TypeScript（Node 的类型剥离，需要 22.18 或更新；所以只能用可擦除语法，相对导入写 `.ts` 后缀）。只测 `state/chat.ts`、`state/activity.ts`、`state/phase.ts`、`lib/` 与 `desktop.ts`/`api.ts` 里的纯函数，以及不碰 DOM 的 effect（`state/homeTab.ts`、`state/contextBreakdown.ts`）、`state/folders.ts` 和 `state/sessions.ts`，不依赖 DOM，也不需要先 build。组件靠在浏览器里手动验证：`pnpm build` 后在 `runtime/` 下 `go run ./cmd/albiagent --web`，或用 Go 测试里的 `ScriptedProvider` 起一个服务看界面。
 
 ## 说明
 

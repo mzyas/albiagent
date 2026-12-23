@@ -1,7 +1,7 @@
 import { createSignal, onMount, Show } from "solid-js";
 import { typedFolders } from "../lib/workspace.ts";
 import type { WorkspaceMode } from "../protocol.ts";
-import { sessions, startSession } from "../state/sessions.ts";
+import { defaultFolders, sessions, startSession } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
 import { Button, Dialog } from "../ui/index.ts";
 import { FolderField } from "./FolderField.tsx";
@@ -21,12 +21,10 @@ export function NewSessionDialog(props: { open: boolean; onClose: () => void }) 
 function NewSessionForm(props: { onClose: () => void }) {
   let field: HTMLInputElement | undefined;
   const [mode, setMode] = createSignal<WorkspaceMode>(
-    chat.ready && chat.workspaceMode
-      ? chat.workspaceMode
-      : (sessions()?.defaultWorkspaceMode ?? (sessions()?.cwd ? "coding" : "none")),
+    chat.ready && chat.workspaceMode ? chat.workspaceMode : (sessions()?.defaultWorkspaceMode ?? "none"),
   );
   const [folders, setFolders] = createSignal<string[]>(
-    chat.roots.length > 0 ? chat.roots.map((r) => r.path) : [sessions()?.cwd || sessions()?.workspaces[0] || ""],
+    chat.roots.length > 0 ? chat.roots.map((r) => r.path) : defaultFolders(sessions()?.workspaces[0]),
   );
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);

@@ -244,11 +244,11 @@ func TestSecretsAndProvidersHTTPRoutes(t *testing.T) {
 	reg := provider.CreateVaultRegistry(vstore, factories, cfg)
 
 	mgr := NewSessionManager(ManagerOptions{
-		Registry: reg,
-		Tools:    tools.BuiltinTools(),
-		Provider: "anthropic",
-		Cwd:      wsDir,
-		Secrets:  nil,
+		Registry:       reg,
+		Tools:          tools.BuiltinTools(),
+		Provider:       "anthropic",
+		DefaultFolders: []string{wsDir},
+		Secrets:        nil,
 	})
 	defer func() { _ = mgr.Dispose(ctx) }()
 	if _, err := mgr.Create(ctx, CreateSessionOptions{}); err != nil {
@@ -420,12 +420,12 @@ func TestSessionsCommandsCheckpointsTasksAndBindFailure(t *testing.T) {
 	var packErrors []string
 	var packMu sync.Mutex
 	mgr := NewSessionManager(ManagerOptions{
-		Registry:  reg,
-		Tools:     tools.BuiltinTools(),
-		Store:     ss,
-		Provider:  "mock",
-		Cwd:       ws1,
-		Artifacts: store.NewFileArtifactStore(artDir),
+		Registry:       reg,
+		Tools:          tools.BuiltinTools(),
+		Store:          ss,
+		Provider:       "mock",
+		DefaultFolders: []string{ws1},
+		Artifacts:      store.NewFileArtifactStore(artDir),
 		McpServers: []tools.McpServerConfig{
 			{ID: "first", Transport: "http", URL: mcpSrv.URL},
 			{ID: "broken", Transport: "http", URL: "http://127.0.0.1:1/unreachable", TimeoutMs: 250},
@@ -613,11 +613,11 @@ func TestSessionsCommandsCheckpointsTasksAndBindFailure(t *testing.T) {
 	_ = mgr.Dispose(ctx)
 
 	mgr2 := NewSessionManager(ManagerOptions{
-		Registry: makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "resumed"}}, "mock")),
-		Tools:    tools.BuiltinTools(),
-		Store:    ss,
-		Provider: "mock",
-		Cwd:      ws2,
+		Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "resumed"}}, "mock")),
+		Tools:          tools.BuiltinTools(),
+		Store:          ss,
+		Provider:       "mock",
+		DefaultFolders: []string{ws2},
 	})
 	defer func() { _ = mgr2.Dispose(ctx) }()
 
@@ -704,10 +704,10 @@ func TestServerRenameSavedDiskSession(t *testing.T) {
 	rec.Stop()
 
 	mgr := NewSessionManager(ManagerOptions{
-		Registry: makeServerScriptedRegistry(provider.NewScriptedProvider(nil, "mock")),
-		Store:    ss,
-		Provider: "mock",
-		Cwd:      ws,
+		Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider(nil, "mock")),
+		Store:          ss,
+		Provider:       "mock",
+		DefaultFolders: []string{ws},
 	})
 	defer func() { _ = mgr.Dispose(ctx) }()
 	srv, err := StartPanelServer(mgr, PanelServerOptions{})

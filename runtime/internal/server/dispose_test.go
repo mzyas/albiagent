@@ -17,10 +17,10 @@ func TestDisposeSavesAReplyThatIsBeingCommitted(t *testing.T) {
 	root := t.TempDir()
 	ss := store.NewSessionStore(filepath.Join(root, "sessions"))
 	mgr := NewSessionManager(ManagerOptions{
-		Registry: makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "reply"}}, "mock")),
-		Store:    ss,
-		Provider: "mock",
-		Cwd:      root,
+		Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "reply"}}, "mock")),
+		Store:          ss,
+		Provider:       "mock",
+		DefaultFolders: []string{root},
 	})
 	managed, err := mgr.Create(context.Background(), CreateSessionOptions{})
 	if err != nil {
@@ -46,7 +46,7 @@ func TestDisposeSavesAReplyThatIsBeingCommitted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	list, err := ss.List(store.ListFilter{Cwd: root})
+	list, err := ss.List(store.ListFilter{Folder: root})
 	if err != nil || len(list) != 1 || list[0].MessageCount != 2 {
 		t.Fatalf("expected the user message and the reply to be saved, got %+v err=%v", list, err)
 	}

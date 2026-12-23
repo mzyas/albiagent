@@ -14,9 +14,9 @@ import (
 // MaxWorkspaceRoots bounds the folders of one session. Each is described to the model in every request.
 const MaxWorkspaceRoots = 8
 
-// CheckWorkspaces is CheckWorkspace for all the folders of a new session, and names them. No folder may be in the list
+// CheckWorkspaces is checkWorkspace for all the folders of a new session, and names them. No folder may be in the list
 // twice or lie inside another, wherever links lead: a file would have two paths, and two snapshots. Errors call a
-// folder by its name, not its path; about a single one they are those of CheckWorkspace.
+// folder by its name, not its path; about a single one they are those of checkWorkspace.
 func CheckWorkspaces(values []string) ([]types.WorkspaceRoot, error) {
 	invalid := func(format string, args ...any) ([]types.WorkspaceRoot, error) {
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf(format, args...)}
@@ -30,7 +30,7 @@ func CheckWorkspaces(values []string) ([]types.WorkspaceRoot, error) {
 	dirs := make([]string, len(values))
 	for i, value := range values {
 		var err error
-		if dirs[i], err = CheckWorkspace(value); err != nil {
+		if dirs[i], err = checkWorkspace(value); err != nil {
 			if len(values) == 1 || strings.TrimSpace(value) == "" {
 				return nil, err
 			}
@@ -72,10 +72,10 @@ func CheckWorkspaces(values []string) ([]types.WorkspaceRoot, error) {
 	return roots, nil
 }
 
-// checkRoots is CheckWorkspace for the folders of a session that exists already. They keep their names.
+// checkRoots is checkWorkspace for the folders of a session that exists already. They keep their names.
 func checkRoots(roots []types.WorkspaceRoot) error {
 	for _, r := range roots {
-		if _, err := CheckWorkspace(r.Path); err != nil {
+		if _, err := checkWorkspace(r.Path); err != nil {
 			if len(roots) == 1 {
 				return err
 			}

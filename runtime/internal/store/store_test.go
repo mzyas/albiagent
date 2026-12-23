@@ -412,12 +412,12 @@ func TestRecordingNonFatalWriteErrorAndListSortDelete(t *testing.T) {
 	})
 	r2.Stop()
 
-	list, err := ss.List(ListFilter{Cwd: root})
+	list, err := ss.List(ListFilter{Folder: root})
 	if err != nil || len(list) != 2 || list[0].ID != r2.ID {
 		t.Fatalf("unexpected list order: %+v err=%v", list, err)
 	}
 	if runtime.GOOS == "windows" {
-		upperList, err := ss.List(ListFilter{Cwd: strings.ToUpper(root)})
+		upperList, err := ss.List(ListFilter{Folder: strings.ToUpper(root)})
 		if err != nil || len(upperList) != 2 {
 			t.Fatalf("expected case-insensitive cwd filter on Windows")
 		}

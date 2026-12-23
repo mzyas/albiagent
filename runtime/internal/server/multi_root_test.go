@@ -304,3 +304,41 @@ func TestWorkspaceRoutesWithoutOneOfTheFolders(t *testing.T) {
 	}
 	s.ask(t, http.StatusInternalServerError, http.MethodGet, "/workspace/changes?session="+id, nil, nil)
 }
+
+// A server started in several folders starts new sessions in all of them, unless told otherwise.
+func TestSeveralDefaultFolders(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	mkdirs(t, dir, "api", "web", "docs")
+	both := []string{filepath.Join(dir, "api"), filepath.Join(dir, "web")}
+	mgr := NewSessionManager(ManagerOptions{
+		Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider(nil, "mock")),
+		Provider:       "mock",
+		DefaultFolders: both,
+	})
+	t.Cleanup(func() { _ = mgr.Dispose(ctx) })
+
+	list, err := mgr.List()
+	if err != nil || !slices.Equal(list.DefaultFolders, both) || !slices.Equal(list.Workspaces, both) || list.DefaultWorkspaceMode != types.WorkspaceModeCoding {
+		t.Errorf("the list says %q, used before %q (%s), %v; want %q", list.DefaultFolders, list.Workspaces, list.DefaultWorkspaceMode, err, both)
+	}
+	ms, err := mgr.Create(ctx, CreateSessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ms.Session.Roots(), types.NameRoots(both)) {
+		t.Errorf("a new session works in %+v, want %q", ms.Session.Roots(), both)
+	}
+	docs := filepath.Join(dir, "docs")
+	if ms, err = mgr.Create(ctx, CreateSessionOptions{Folders: []string{docs}}); err != nil || ms.Session.Cwd() != docs || len(ms.Session.Roots()) != 1 {
+		t.Errorf("one for docs: %v, %v", ms, err)
+	}
+
+	// Whatever the mode by default: without folders there is none.
+	bare := NewSessionManager(ManagerOptions{Registry: provider.NewRegistry(), DefaultWorkspaceMode: types.WorkspaceModeGeneral})
+	t.Cleanup(func() { _ = bare.Dispose(ctx) })
+	list, err = bare.List()
+	if err != nil || list.DefaultFolders == nil || len(list.DefaultFolders) != 0 || list.DefaultWorkspaceMode != types.WorkspaceModeNone {
+		t.Errorf("a server without folders says %#v (%s), %v; want none, not null", list.DefaultFolders, list.DefaultWorkspaceMode, err)
+	}
+}
