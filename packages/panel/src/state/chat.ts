@@ -9,6 +9,7 @@ import type {
   ServerEvent,
   SkillInfo,
   WorkspaceMode,
+  WorkspaceRoot,
 } from "../protocol.ts";
 
 export interface ToolCall {
@@ -36,8 +37,10 @@ export interface ChatState {
   provider: string;
   model: string;
   providers: string[];
-  /** The workspace root the agent works in. */
+  /** The first of `roots`, or empty without a workspace. */
   cwd: string;
+  /** The folders the agent works in. */
+  roots: WorkspaceRoot[];
   workspaceMode: WorkspaceMode;
   /** Instruction files (AGENTS.md) the kernel put in the system prompt. */
   instructions: InstructionInfo[];
@@ -66,6 +69,7 @@ export function createChatState(): ChatState {
     model: "",
     providers: [],
     cwd: "",
+    roots: [],
     workspaceMode: "none",
     instructions: [],
     skills: [],
@@ -211,6 +215,7 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
       s.model = ev.model;
       s.providers = ev.providers;
       s.cwd = ev.cwd ?? "";
+      s.roots = ev.roots ?? [];
       s.workspaceMode = ev.workspaceMode ?? (s.cwd ? "coding" : "none");
       s.instructions = ev.instructions ?? [];
       s.skills = ev.skills ?? [];
@@ -295,13 +300,15 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
     case "workspace_changed": {
       const prevMode = s.workspaceMode;
       s.cwd = ev.cwd ?? "";
+      s.roots = ev.roots ?? [];
       s.workspaceMode = ev.workspaceMode;
       s.instructions = ev.instructions ?? [];
       s.skills = ev.skills ?? [];
+      const where = s.roots.map((r) => r.path).join(", ");
       const text =
         prevMode === "general" && ev.workspaceMode === "coding"
-          ? `Enabled Coding mode in ${ev.cwd}`
-          : `Attached workspace: ${ev.cwd} (${ev.workspaceMode})`;
+          ? `Enabled Coding mode in ${where}`
+          : `Attached workspace: ${where} (${ev.workspaceMode})`;
       s.items.push({ kind: "notice", text });
       return;
     }

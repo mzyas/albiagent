@@ -1,6 +1,7 @@
 package types
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,31 @@ func TestCheckRootsRefusesNamesThatAreNotOneFolder(t *testing.T) {
 	} {
 		if err := CheckRoots([]WorkspaceRoot{ok, bad}); err == nil || strings.Contains(err.Error(), "/w/") {
 			t.Errorf("%s: got %v, want an error without the path", what, err)
+		}
+	}
+}
+
+func TestSameFolders(t *testing.T) {
+	dir := t.TempDir()
+	api, web, docs := filepath.Join(dir, "api"), filepath.Join(dir, "web"), filepath.Join(dir, "docs")
+	for _, tc := range []struct {
+		roots, paths []string
+		want         bool
+	}{
+		{nil, nil, true},
+		{nil, []string{api}, false},
+		{[]string{api}, nil, false},
+		{[]string{api}, []string{api}, true},
+		{[]string{api}, []string{filepath.Join(dir, "web", "..") + string(filepath.Separator) + "api"}, true},
+		{[]string{api}, []string{web}, false},
+		{[]string{api}, []string{api, web}, false},
+		{[]string{api, web}, []string{web, api}, true},
+		{[]string{api, web}, []string{api}, false},
+		{[]string{api, web}, []string{api, api}, false},
+		{[]string{api, web}, []string{api, docs}, false},
+	} {
+		if got := SameFolders(NameRoots(tc.roots), tc.paths); got != tc.want {
+			t.Errorf("roots %q, paths %q: %v, want %v", tc.roots, tc.paths, got, tc.want)
 		}
 	}
 }

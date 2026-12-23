@@ -96,6 +96,39 @@ func TestSeveralFoldersAreSavedWithTheSession(t *testing.T) {
 	}
 }
 
+// --continue goes on with the latest session in the same folders: not one that works in others as well, or in fewer.
+func TestLatestWorksInTheSameFolders(t *testing.T) {
+	ss := NewSessionStore(t.TempDir())
+	dir := t.TempDir()
+	api, web := filepath.Join(dir, "api"), filepath.Join(dir, "web")
+	save := func(at int64, paths ...string) string {
+		rec := ss.Record("p", "m", types.NameRoots(paths), RecordingOptions{})
+		ev := userSays("a", "hi")
+		ev.Node.At = at
+		rec.RecordEvent(ev)
+		rec.Stop()
+		return rec.ID
+	}
+	both := save(9, api, web)
+	if meta, err := ss.Latest([]string{api}); err != nil || meta != nil {
+		t.Errorf("got %+v, %v; want none", meta, err)
+	}
+	alone := save(5, api)
+	if meta, err := ss.Latest([]string{api}); err != nil || meta == nil || meta.ID != alone {
+		t.Errorf("got %+v, %v; want %s", meta, err, alone)
+	}
+	if meta, err := ss.Latest([]string{web, api}); err != nil || meta == nil || meta.ID != both {
+		t.Errorf("got %+v, %v; want %s", meta, err, both)
+	}
+	if meta, err := ss.Latest(nil); err != nil || meta != nil {
+		t.Errorf("got %+v, %v; want none", meta, err)
+	}
+	none := save(1)
+	if meta, err := ss.Latest(nil); err != nil || meta == nil || meta.ID != none {
+		t.Errorf("got %+v, %v; want %s", meta, err, none)
+	}
+}
+
 func TestOneFolderIsSavedAsBefore(t *testing.T) {
 	ss := NewSessionStore(t.TempDir())
 	dir := t.TempDir()

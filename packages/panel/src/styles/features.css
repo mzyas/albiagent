@@ -792,6 +792,19 @@
     margin: var(--al-space-5) 0;
     text-align: center;
   }
+  .folder-changes h3 {
+    margin: var(--al-space-3) 0 var(--al-space-1);
+    font: 600 var(--al-text-sm) var(--al-font-mono);
+    overflow-wrap: anywhere;
+  }
+  .folder-changes h3 .muted {
+    margin-left: var(--al-space-2);
+    font: var(--al-text-sm) var(--al-font-sans);
+  }
+  .folder-changes .pane-empty {
+    margin: 0;
+    text-align: left;
+  }
   .file-list {
     list-style: none;
     margin: 0 0 var(--al-space-2);
@@ -1242,6 +1255,12 @@
   .new-session .stack {
     grid-template-columns: minmax(0, 1fr);
   }
+  .path-add {
+    display: flex;
+    align-items: center;
+    gap: var(--al-space-3);
+    font-size: var(--al-text-sm);
+  }
   .path-row {
     display: flex;
     gap: var(--al-space-2);
@@ -1250,7 +1269,7 @@
     flex: 1;
     min-width: 0;
   }
-  .path-row button {
+  :is(.path-row, .path-add) button {
     flex: none;
   }
   .recent {

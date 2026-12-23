@@ -291,3 +291,17 @@ func TestFormatApprovalBanner(t *testing.T) {
 		t.Fatalf("unexpected edit_file banner: %v", editBanner)
 	}
 }
+
+// With several folders a command says which one it is for, and whoever answers has to see it.
+func TestApprovalOfACommandNamesItsFolder(t *testing.T) {
+	for input, want := range map[string]string{
+		`{"command":"make","cwd":"api/src"}`:        "Command in api/src",
+		`{"command":"make","cwd":"a\u001b[2J\npi"}`: "Command in " + SanitizeInlineText("a\x1b[2J\npi"),
+		`{"command":"make"}`:                        "Command",
+	} {
+		body := ApprovalBody("run_command", json.RawMessage(input))
+		if body.Label != want || strings.ContainsAny(body.Label, "\x1b\n") || len(body.Sections) != 1 || body.Sections[0].Lines[0] != "make" {
+			t.Errorf("%s: %+v, want the label %q", input, body, want)
+		}
+	}
+}

@@ -81,6 +81,13 @@ export interface SkillInfo {
   bytes: number;
 }
 
+/** One folder a session works in. */
+export interface WorkspaceRoot {
+  /** What paths in this folder start with when the session has several. */
+  name: string;
+  path: string;
+}
+
 export type WorkspaceMode = "none" | "general" | "coding";
 
 /** Why the session asked the model: a step of a turn, or the summary of a compaction. */
@@ -141,6 +148,7 @@ export type KernelEvent =
   | {
       type: "workspace_changed";
       cwd: string;
+      roots: WorkspaceRoot[];
       workspaceMode: WorkspaceMode;
       instructions: InstructionInfo[];
       skills?: SkillInfo[];
@@ -199,8 +207,9 @@ export interface Snapshot {
   model: string;
   providers: string[];
   pending: Extract<KernelEvent, { type: "approval_request" }>[];
-  /** The workspace root the tools work in, or empty when running domain-agnostically. */
+  /** The first of `roots`, or empty when running domain-agnostically. */
   cwd: string;
+  roots: WorkspaceRoot[];
   workspaceMode?: WorkspaceMode;
   /** Instruction files in the system prompt (names and sizes only). */
   instructions: InstructionInfo[];
@@ -429,8 +438,11 @@ export interface PresetProviderBody {
 
 export type ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
+/**
+ * Paths in the workspace routes have `/` separators. They are relative to the session's folder, or start with the
+ * name of a folder when the session has several.
+ */
 export interface ChangedFile {
-  /** Relative to the workspace root, with `/` separators. */
   path: string;
   /** For a rename: where the file was. */
   from?: string;
@@ -439,11 +451,17 @@ export interface ChangedFile {
   unstaged: boolean;
 }
 
-/** `GET /workspace/changes` */
+/** `GET /workspace/changes`: one entry for each of the session's `roots`, in their order. */
 export interface Changes {
-  /** False when the workspace is not inside a git repository (or git is not installed). */
+  folders: FolderChanges[];
+}
+
+export interface FolderChanges {
+  name: string;
+  /** False when `reason` says why there are no files. */
   git: boolean;
-  reason?: "no-git" | "no-repo" | "no-workspace";
+  /** `failed`: git could not answer for this folder, but did for another. */
+  reason?: "no-git" | "no-repo" | "failed";
   branch?: string;
   detached?: boolean;
   files: ChangedFile[];
@@ -497,8 +515,9 @@ export interface SessionSummary {
   id: string;
   /** The first thing the user said; empty before they have said anything. */
   title: string;
-  /** The workspace the session works in. */
+  /** The first of `roots`, or empty without a workspace. */
   cwd: string;
+  roots: WorkspaceRoot[];
   workspaceMode?: WorkspaceMode;
   forkedFrom?: ForkOrigin;
   provider: string;
@@ -548,7 +567,10 @@ export interface FolderList {
 
 /** `POST /sessions`: every field is optional. */
 export interface CreateSessionBody {
+  /** One folder: short for `folders` with only that. */
   cwd?: string;
+  /** Absolute paths. */
+  folders?: string[];
   workspaceMode?: WorkspaceMode;
   provider?: string;
   model?: string;
@@ -557,12 +579,14 @@ export interface CreateSessionBody {
 /** `POST /sessions/:id/workspace` */
 export interface UpdateWorkspaceBody {
   cwd?: string;
+  folders?: string[];
   workspaceMode: WorkspaceMode;
 }
 
 /** `POST /sessions/:id/fork` */
 export interface ForkSessionBody {
   targetNodeId?: string;
+  /** Another folder than the source's. A session with several folders can only be forked in all of them. */
   cwd?: string;
   workspaceMode?: WorkspaceMode;
   provider?: string;

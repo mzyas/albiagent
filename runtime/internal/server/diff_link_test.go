@@ -35,7 +35,7 @@ func TestDiffAndPreviewDoNotReadThroughADirectoryLinkThatLeadsOut(t *testing.T) 
 		t.Fatal(err)
 	}
 	linkDir(t, outside, filepath.Join(dir, "out"))
-	workspace := NewWorkspace(dir)
+	workspace := workspaceIn(dir)
 	ctx := context.Background()
 
 	refused := func(what, shown string, err error) {

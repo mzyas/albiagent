@@ -1,5 +1,5 @@
 import { Match, Show, Switch } from "solid-js";
-import { folderName } from "../lib/workspace.ts";
+import { changeCount, foldersLabel, foldersTitle } from "../lib/workspace.ts";
 import { vaultAttention } from "../state/secrets.ts";
 import { chat } from "../state/store.ts";
 import { isNarrow, paneOpen, setPaneOpen, setSidebarOpen, setWorkspaceDialogOpen, sidebarOpen } from "../state/ui.ts";
@@ -13,6 +13,8 @@ export function TopBar() {
   const vaultAlert = () => vaultAttention(chat.provider);
   /** Settings needs attention, and neither the sidebar nor the floating Settings button (see App) is there to say so. */
   const settingsAlert = () => !sidebarOpen() && isNarrow() && vaultAlert().needed;
+
+  const changed = () => changeCount(dataOf(changes()));
 
   return (
     <header class="topbar" data-offline={chat.connected ? undefined : "true"}>
@@ -56,15 +58,15 @@ export function TopBar() {
                 size="sm"
                 class="workspace-chip-btn"
                 disabled={chat.status === "running"}
-                title={`${chat.cwd} (General mode — click to enable Coding mode)`}
+                title={foldersTitle(chat.roots, "(General mode — click to enable Coding mode)")}
                 onClick={() => setWorkspaceDialogOpen(true)}
               >
-                {folderName(chat.cwd)} · General
+                {foldersLabel(chat.roots)} · General
               </Button>
             </Match>
             <Match when={chat.cwd}>
-              <span class="workspace-chip" title={`${chat.cwd} (Coding mode)`}>
-                {folderName(chat.cwd)} · Coding
+              <span class="workspace-chip" title={foldersTitle(chat.roots, "(Coding mode)")}>
+                {foldersLabel(chat.roots)} · Coding
               </span>
             </Match>
           </Switch>
@@ -79,9 +81,9 @@ export function TopBar() {
         onClick={() => setPaneOpen(!paneOpen())}
       >
         Workspace
-        <Show when={(dataOf(changes())?.files.length ?? 0) > 0}>
+        <Show when={changed() > 0}>
           <Badge variant="count" tone="working">
-            {dataOf(changes())?.files.length}
+            {changed()}
           </Badge>
         </Show>
       </Button>

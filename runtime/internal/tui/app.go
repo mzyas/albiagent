@@ -134,7 +134,7 @@ type TuiApp struct {
 	renderer    *ScreenRenderer
 	keyParser   *KeyParser
 	composer    *Composer
-	workspaces  map[string]*server.Workspace
+	workspaces  server.Workspaces
 
 	q              *uiQueue
 	appCtx         context.Context
@@ -169,7 +169,6 @@ func NewTuiApp(opts TuiOptions) *TuiApp {
 		style:       CreateStyle(termIO.ColorEnabled()),
 		renderer:    NewScreenRenderer(termIO),
 		composer:    NewComposer(),
-		workspaces:  make(map[string]*server.Workspace),
 		q:           q,
 		state:       NewChatState(),
 	}
@@ -491,7 +490,7 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, savePreviousDraft
 		if mode == "" {
 			mode = types.WorkspaceModeCoding
 		}
-		cwdLabel = fmt.Sprintf("%s · %s", mode, snap.Cwd)
+		cwdLabel = fmt.Sprintf("%s · %s", mode, strings.Join(types.RootPaths(snap.Roots), ", "))
 	}
 	width := max(10, a.terminal.Columns())
 	a.pendingScroll = append(a.pendingScroll,
@@ -500,18 +499,6 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, savePreviousDraft
 	if width > 20 {
 		a.pendingScroll = append(a.pendingScroll, a.style.Dim(strings.Repeat("─", min(width, 48))))
 	}
-}
-
-func (a *TuiApp) workspaceFor(cwd string) *server.Workspace {
-	if cwd == "" {
-		return nil
-	}
-	if ws, ok := a.workspaces[cwd]; ok {
-		return ws
-	}
-	ws := server.NewWorkspace(cwd)
-	a.workspaces[cwd] = ws
-	return ws
 }
 
 func (a *TuiApp) handleInput(ev KeyEvent) (needFlush bool) {
@@ -790,7 +777,7 @@ func (a *TuiApp) refreshCompletion() {
 		return
 	}
 
-	ws := a.workspaceFor(a.active.Session.Cwd())
+	ws := a.workspaces.Of(a.active.Session.Roots())
 	if ws == nil {
 		a.completion = nil
 		return
@@ -933,12 +920,12 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			AddLocalMessage(a.state, ItemNotice, "Creating new sessions is disabled in single-session mode.")
 			return
 		}
-		cwd := sess.Cwd()
+		folders := types.RootPaths(sess.Roots())
 		wsMode := sess.WorkspaceMode()
 		provID := sess.ProviderID()
 		go func() {
 			created, err := a.opts.Manager.Create(a.appCtx, server.CreateSessionOptions{
-				Cwd:           cwd,
+				Folders:       folders,
 				WorkspaceMode: wsMode,
 				Provider:      provID,
 			})
@@ -1061,18 +1048,18 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			AddLocalMessage(a.state, ItemError, fmt.Sprintf("Specify a directory path: /workspace %s <dir>", mode))
 			return
 		}
-		targetDir := ""
+		var folders []string
 		if restDir != "" {
 			abs, err := filepath.Abs(restDir)
 			if err != nil {
 				AddLocalMessage(a.state, ItemError, "Invalid workspace directory path.")
 				return
 			}
-			targetDir = abs
+			folders = []string{abs}
 		}
 		activeID := a.active.ID
 		go func() {
-			if _, err := a.opts.Manager.UpdateWorkspace(a.appCtx, activeID, targetDir, mode); err != nil {
+			if _, err := a.opts.Manager.UpdateWorkspace(a.appCtx, activeID, folders, mode); err != nil {
 				a.PushNotice(err.Error())
 			}
 		}()

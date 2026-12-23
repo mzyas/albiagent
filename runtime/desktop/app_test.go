@@ -72,9 +72,15 @@ func TestDesktopBindingsRequireReadyContext(t *testing.T) {
 	}
 }
 
-func recordTestSession(t *testing.T, ss *store.SessionStore, providerID, model, cwd string, mode types.WorkspaceMode, at int64) {
+// initialWorkspace is resolveInitialWorkspace with the folders as one text.
+func initialWorkspace(ss *store.SessionStore, vstore *vault.VaultStore, cfg *vault.ProviderConfigStore) (string, types.WorkspaceMode, string) {
+	roots, mode, providerID := resolveInitialWorkspace(ss, vstore, cfg)
+	return strings.Join(types.RootPaths(roots), " + "), mode, providerID
+}
+
+func recordTestSession(t *testing.T, ss *store.SessionStore, providerID, model string, folders []string, mode types.WorkspaceMode, at int64) {
 	t.Helper()
-	rec := ss.Record(providerID, model, types.SingleRoot(cwd), store.RecordingOptions{WorkspaceMode: mode})
+	rec := ss.Record(providerID, model, types.NameRoots(folders), store.RecordingOptions{WorkspaceMode: mode})
 	rec.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{
@@ -124,19 +130,19 @@ func TestResolveInitialWorkspace(t *testing.T) {
 	}
 
 	ss := store.NewSessionStore(filepath.Join(root, "sessions"))
-	recordTestSession(t, ss, "openai", "gpt-5", olderDir, types.WorkspaceModeGeneral, 1000)
-	recordTestSession(t, ss, "anthropic", "claude-sonnet-4", missingDir, types.WorkspaceModeCoding, 2000)
+	recordTestSession(t, ss, "openai", "gpt-5", []string{olderDir}, types.WorkspaceModeGeneral, 1000)
+	recordTestSession(t, ss, "anthropic", "claude-sonnet-4", []string{missingDir}, types.WorkspaceModeCoding, 2000)
 	if err := os.RemoveAll(missingDir); err != nil {
 		t.Fatal(err)
 	}
 
-	cwd, mode, prov := resolveInitialWorkspace(ss, vstore, cfg)
+	cwd, mode, prov := initialWorkspace(ss, vstore, cfg)
 	if cwd != olderDir || mode != types.WorkspaceModeGeneral || prov != "openai" {
 		t.Fatalf("skipping deleted newest workspace: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, olderDir, types.WorkspaceModeGeneral, "openai")
 	}
 
 	// With no configured provider in the vault, even a saved session's unconfigured provider yields "".
-	cwd, mode, prov = resolveInitialWorkspace(ss, emptyVault, cfg)
+	cwd, mode, prov = initialWorkspace(ss, emptyVault, cfg)
 	if cwd != olderDir || mode != types.WorkspaceModeGeneral || prov != "" {
 		t.Fatalf("unconfigured vault: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, olderDir, types.WorkspaceModeGeneral, "")
 	}
@@ -146,27 +152,33 @@ func TestResolveInitialWorkspace(t *testing.T) {
 	if err := os.MkdirAll(unknownProvDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	recordTestSession(t, ss, "no-such-provider", "m", unknownProvDir, types.WorkspaceModeCoding, 3000)
+	recordTestSession(t, ss, "no-such-provider", "m", []string{unknownProvDir}, types.WorkspaceModeCoding, 3000)
 
-	cwd, mode, prov = resolveInitialWorkspace(ss, vstore, cfg)
+	cwd, mode, prov = initialWorkspace(ss, vstore, cfg)
 	if cwd != unknownProvDir || mode != types.WorkspaceModeCoding || prov != "openai" {
 		t.Fatalf("unknown provider fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, unknownProvDir, types.WorkspaceModeCoding, "openai")
 	}
 
+	// A newer session with several folders passes on all of them.
+	recordTestSession(t, ss, "openai", "gpt-5", []string{unknownProvDir, olderDir}, types.WorkspaceModeGeneral, 3500)
+	if cwd, _, _ = initialWorkspace(ss, vstore, cfg); cwd != unknownProvDir+" + "+olderDir {
+		t.Fatalf("several folders: got %q", cwd)
+	}
+
 	// A newer session with WorkspaceModeNone resolves cleanly to ("", none).
-	recordTestSession(t, ss, "openai", "gpt-5", "", types.WorkspaceModeNone, 4000)
-	cwd, mode, prov = resolveInitialWorkspace(ss, vstore, cfg)
+	recordTestSession(t, ss, "openai", "gpt-5", nil, types.WorkspaceModeNone, 4000)
+	cwd, mode, prov = initialWorkspace(ss, vstore, cfg)
 	if cwd != "" || mode != types.WorkspaceModeNone || prov != "openai" {
 		t.Fatalf("none workspace session: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, "openai")
 	}
 
 	// Empty session store falls back cleanly to WorkspaceModeNone and "" when no provider is configured.
 	emptySS := store.NewSessionStore(filepath.Join(root, "empty-sessions"))
-	cwd, mode, prov = resolveInitialWorkspace(emptySS, emptyVault, cfg)
+	cwd, mode, prov = initialWorkspace(emptySS, emptyVault, cfg)
 	if cwd != "" || mode != types.WorkspaceModeNone || prov != "" {
 		t.Fatalf("empty store + empty vault fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, "")
 	}
-	cwd, mode, prov = resolveInitialWorkspace(emptySS, vstore, cfg)
+	cwd, mode, prov = initialWorkspace(emptySS, vstore, cfg)
 	if cwd != "" || mode != types.WorkspaceModeNone || prov != "openai" {
 		t.Fatalf("empty store + configured vault fallback: got (%q, %q, %q), want (%q, %q, %q)", cwd, mode, prov, "", types.WorkspaceModeNone, "openai")
 	}
@@ -192,7 +204,7 @@ func TestResolveInitialWorkspaceKeepsTheLastProviderWhileTheVaultIsLocked(t *tes
 	vstore.Lock()
 	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: root})
 	ss := store.NewSessionStore(filepath.Join(root, "sessions"))
-	recordTestSession(t, ss, "openai", "gpt-5", "", types.WorkspaceModeNone, 1000)
+	recordTestSession(t, ss, "openai", "gpt-5", nil, types.WorkspaceModeNone, 1000)
 
 	if _, _, prov := resolveInitialWorkspace(ss, vstore, cfg); prov != "openai" {
 		t.Fatalf("locked vault: got provider %q, want openai", prov)

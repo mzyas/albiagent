@@ -109,7 +109,12 @@ func ApprovalBody(name string, input json.RawMessage) ApprovalBannerBody {
 	switch name {
 	case "run_command":
 		if cmd, ok := obj["command"].(string); ok {
-			return text("Command", cmd)
+			label := "Command"
+			// Sent when the session has several folders: where the command would run.
+			if cwd, ok := obj["cwd"].(string); ok {
+				label += " in " + SanitizeInlineText(cwd)
+			}
+			return text(label, cmd)
 		}
 	case "write_file":
 		p, pOK := obj["path"].(string)

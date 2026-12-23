@@ -3,7 +3,21 @@ import test from "node:test";
 import { COMMANDS, matchCommands, parseCommand, resolveModelArgs } from "../src/lib/commands.ts";
 import { activeTrigger, applyCompletion, formatMention } from "../src/lib/composer.ts";
 import { parseDiff } from "../src/lib/diff.ts";
-import { folderName, formatBytes, noChangesReason, previewKind, splitFolder, splitPath } from "../src/lib/workspace.ts";
+import {
+  changeCount,
+  changesSummary,
+  folderName,
+  foldersLabel,
+  foldersTitle,
+  formatBytes,
+  noChangesReason,
+  pathInFolder,
+  previewKind,
+  splitFolder,
+  splitPath,
+  typedFolders,
+} from "../src/lib/workspace.ts";
+import type { ChangedFile, FolderChanges } from "../src/protocol.ts";
 
 // ---- diff ---------------------------------------------------------------------------------------
 
@@ -219,17 +233,59 @@ test("splitPath, folderName and formatBytes", () => {
   assert.equal(formatBytes(3 * 1024 * 1024), "3.0 MB");
 });
 
-test("noChangesReason explains why there is no list", () => {
-  assert.equal(noChangesReason({ git: true, files: [], truncated: false }), null);
-  assert.match(
-    noChangesReason({ git: false, reason: "no-repo", files: [], truncated: false }) ?? "",
-    /not a git repository/,
-  );
-  assert.match(noChangesReason({ git: false, reason: "no-git", files: [], truncated: false }) ?? "", /not installed/);
-  assert.match(
-    noChangesReason({ git: false, reason: "no-workspace", files: [], truncated: false }) ?? "",
-    /workspace/i,
-  );
+const changed = (path: string): ChangedFile => ({ path, status: "modified", staged: false, unstaged: true });
+const folderChanges = (over: Partial<FolderChanges>): FolderChanges => ({
+  name: "api",
+  git: true,
+  files: [],
+  truncated: false,
+  ...over,
+});
+
+test("noChangesReason explains why a folder has no list", () => {
+  assert.equal(noChangesReason(folderChanges({})), "No changes.");
+  const why = (reason: FolderChanges["reason"]) => noChangesReason(folderChanges({ git: false, reason }));
+  assert.match(why("no-repo"), /not a git repository/);
+  assert.match(why("no-git"), /not installed/);
+  assert.match(why("failed"), /failed/);
+});
+
+test("changesSummary says where a folder is and how much changed in it", () => {
+  assert.equal(changesSummary(folderChanges({ branch: "main", files: [changed("a")] })), "main · 1 file changed");
+  assert.equal(changesSummary(folderChanges({ detached: true })), "detached HEAD · 0 files changed");
+  assert.equal(changesSummary(folderChanges({ files: [changed("a"), changed("b")] })), "no branch · 2 files changed");
+  assert.equal(changesSummary(folderChanges({ git: false, reason: "no-repo" })), "");
+});
+
+test("changeCount adds up the files of every folder", () => {
+  assert.equal(changeCount(undefined), 0);
+  assert.equal(changeCount({ folders: [] }), 0);
+  const web = folderChanges({ name: "web", files: [changed("web/b"), changed("web/c")] });
+  assert.equal(changeCount({ folders: [folderChanges({ files: [changed("api/a")] }), web] }), 3);
+});
+
+test("pathInFolder drops the folder's name and nothing else", () => {
+  assert.equal(pathInFolder("api/src/a.ts", "api"), "src/a.ts");
+  assert.equal(pathInFolder("api/api/a.ts", "api"), "api/a.ts");
+  assert.equal(pathInFolder("api2/a.ts", "api"), "api2/a.ts");
+});
+
+test("several folders are named by the first and the number of others, and all paths are in the title", () => {
+  const roots = [
+    { name: "api", path: "/work/api" },
+    { name: "site", path: "/work/web" },
+    { name: "docs", path: "/srv/docs" },
+  ];
+  assert.equal(foldersLabel([]), "");
+  assert.equal(foldersLabel(roots.slice(0, 1)), "api");
+  assert.equal(foldersLabel(roots), "api +2");
+  assert.equal(foldersTitle(roots.slice(0, 1), "(Coding mode)"), "/work/api (Coding mode)");
+  assert.equal(foldersTitle(roots, "(Coding mode)"), "/work/api\n/work/web\n/srv/docs\n(Coding mode)");
+});
+
+test("typedFolders leaves out what was not filled in", () => {
+  assert.deepEqual(typedFolders([" /work/api ", "", "  ", "/work/web"]), ["/work/api", "/work/web"]);
+  assert.deepEqual(typedFolders([""]), []);
 });
 
 test("previewKind classifies Markdown, HTML, and text files", () => {

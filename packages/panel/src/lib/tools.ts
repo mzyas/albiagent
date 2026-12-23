@@ -20,7 +20,10 @@ export function toolSummary(input: unknown): string {
 export function approvalBody(name: string, input: unknown): { label: string; text: string } | null {
   if (typeof input !== "object" || input === null) return null;
   const o = input as Record<string, unknown>;
-  if (name === "run_command" && typeof o.command === "string") return { label: "Command", text: o.command };
+  if (name === "run_command" && typeof o.command === "string") {
+    // `cwd` is there when the session has several folders: where the command would run.
+    return { label: typeof o.cwd === "string" ? `Command in ${o.cwd}` : "Command", text: o.command };
+  }
   if (name === "write_file" && typeof o.path === "string" && typeof o.contents === "string") {
     const max = 4000;
     const more = o.contents.length > max ? `\n…[${o.contents.length - max} more characters]` : "";

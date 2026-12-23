@@ -16,6 +16,7 @@ import type {
   FileList,
   FilePreview,
   Folder,
+  FolderChanges,
   FolderList,
   ForkOrigin,
   ForkSessionBody,
@@ -57,6 +58,7 @@ import type {
   Usage,
   WorkspaceFailure,
   WorkspaceMode,
+  WorkspaceRoot,
 } from "./wire.ts";
 
 export type {
@@ -75,6 +77,7 @@ export type {
   FileList,
   FilePreview,
   Folder,
+  FolderChanges,
   FolderList,
   ForkOrigin,
   ForkSessionBody,
@@ -114,6 +117,7 @@ export type {
   Usage,
   WorkspaceFailure,
   WorkspaceMode,
+  WorkspaceRoot,
 };
 
 export type ApprovalRequest = Extract<KernelEvent, { type: "approval_request" }>;

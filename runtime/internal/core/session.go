@@ -740,6 +740,7 @@ func (s *Session) snapshotLocked() Snapshot {
 		Providers:     s.registry.IDs(),
 		Pending:       pending,
 		Cwd:           types.RootsCwd(s.roots),
+		Roots:         append([]types.WorkspaceRoot{}, s.roots...),
 		WorkspaceMode: s.workspaceMode,
 		Instructions:  append([]types.InstructionInfo(nil), s.instructions...),
 		Skills:        append([]types.SkillInfo(nil), s.skills...),

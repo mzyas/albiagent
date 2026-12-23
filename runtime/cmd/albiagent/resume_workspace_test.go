@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -124,7 +125,7 @@ func resumeArgs(t *testing.T, argv []string) rootCLIArgs {
 	return args
 }
 
-// liveSessionFolder asks the panel's server which folder its one running session, and a new one, work in.
+// liveSessionFolder asks the panel's server which folders its one running session works in, and where a new one would.
 func liveSessionFolder(panelURL string) string {
 	u, err := url.Parse(panelURL)
 	if err != nil {
@@ -144,14 +145,14 @@ func liveSessionFolder(panelURL string) string {
 			if s.Cwd != list.Cwd {
 				return fmt.Sprintf("session in %s, new ones in %s", s.Cwd, list.Cwd)
 			}
-			return s.Cwd
+			return strings.Join(types.RootPaths(s.Roots), ", ")
 		}
 	}
 	return "no live session"
 }
 
-// However it is started, a saved session with several folders does not go on in the first of them alone.
-func TestResumeRefusesASessionWithSeveralFolders(t *testing.T) {
+// However it is started, a saved session with several folders goes on in all of them, and in nothing else.
+func TestResumeKeepsAllFoldersOfASession(t *testing.T) {
 	for name, start := range starters {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -162,13 +163,34 @@ func TestResumeRefusesASessionWithSeveralFolders(t *testing.T) {
 				}
 			}
 			env := newResumeEnv(t)
-			id := env.saveIn(types.NameRoots([]string{api, web}), types.WorkspaceModeCoding)
-			for _, argv := range [][]string{{"--resume", id}, {"--resume", id, "--cwd", api}, {"--continue"}} {
-				where, code, stderr := start(t, env, api, argv...)
-				if code != 1 || where != "" || !strings.Contains(stderr, "several folders (api-folder, web-folder)") {
-					t.Errorf("%v: exit %d, works in %q, stderr %q; want it refused", argv, code, where, stderr)
+			roots := types.NameRoots([]string{api, web})
+			id := env.saveIn(roots, types.WorkspaceModeCoding)
+
+			where, code, stderr := start(t, env, root, "--resume", id)
+			if code != 0 || !strings.Contains(where, "api-folder") || !strings.Contains(where, "web-folder") {
+				t.Errorf("exit %d, works in %q, stderr %q; want both folders", code, where, stderr)
+			}
+			if loaded, err := env.store().Load(id); err != nil || !slices.Equal(loaded.Meta.Roots, roots) {
+				t.Errorf("saved with %+v, %v; want %+v", loaded.Meta.Roots, err, roots)
+			}
+			refuses := func(want string, argv ...string) {
+				t.Helper()
+				if where, code, stderr := start(t, env, api, argv...); code != 1 || where != "" || !strings.Contains(stderr, want) {
+					t.Errorf("%v: exit %d, works in %q, stderr %q; want it refused with %q", argv, code, where, stderr, want)
 				}
 			}
+			refuses("Start a new session", "--resume", id, "--cwd", api)
+
+			// It is not the latest session of its first folder, so there is none to continue.
+			if where, code, stderr := start(t, env, api, "--continue"); code != 0 || !strings.Contains(where, "api-folder") || strings.Contains(where, "web-folder") {
+				t.Errorf("--continue: exit %d, works in %q, stderr %q; want a new session in the one folder", code, where, stderr)
+			}
+
+			if err := os.Rename(web, web+"-away"); err != nil {
+				t.Fatal(err)
+			}
+			refuses("web-folder ("+web+") no longer exists", "--resume", id)
+			refuses("web-folder ("+web+") no longer exists", "--resume", id, "--cwd", web+"-away")
 		})
 	}
 }

@@ -71,6 +71,7 @@ function snapshot(requests: LoggedEvent[], over: Partial<Snapshot> = {}): Extrac
     providers: [],
     pending: [],
     cwd: "",
+    roots: [],
     instructions: [],
     canRetry: false,
     ...over,

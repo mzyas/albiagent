@@ -12,10 +12,22 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/tools"
 )
 
-// ResolveOpenableHTML verifies that file names an existing regular .html/.htm file inside w.Cwd,
-// resolving links safely via tools.ResolveInside while blocking .git and non-HTML files.
-func (w *Workspace) ResolveOpenableHTML(file string) (absPath, rel string, err error) {
-	rel, err = w.relative(file)
+// ResolveOpenableHTML verifies that file names an existing regular .html/.htm file inside the workspace,
+// resolving links safely via tools.ResolveInside while blocking .git and non-HTML files. shown is what the session calls it.
+func (w *Workspace) ResolveOpenableHTML(file string) (absPath, shown string, err error) {
+	i, rest, err := w.find(file)
+	if err != nil {
+		return "", "", err
+	}
+	absPath, rel, err := w.folders[i].resolveOpenableHTML(rest)
+	if err != nil {
+		return "", "", err
+	}
+	return absPath, w.shown(i, rel), nil
+}
+
+func (f *folderView) resolveOpenableHTML(file string) (absPath, rel string, err error) {
+	rel, err = f.relative(file)
 	if err != nil {
 		return "", "", err
 	}
@@ -26,7 +38,7 @@ func (w *Workspace) ResolveOpenableHTML(file string) (absPath, rel string, err e
 	if ext != ".html" && ext != ".htm" {
 		return "", "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "Only HTML files (.html or .htm) can be opened in the browser."}
 	}
-	resolved, err := tools.ResolveInside(w.Cwd, rel)
+	resolved, err := tools.ResolveInside(f.dir, rel)
 	if err != nil {
 		return "", "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "That path is outside the workspace."}
 	}
@@ -34,8 +46,8 @@ func (w *Workspace) ResolveOpenableHTML(file string) (absPath, rel string, err e
 	if resolvedExt != ".html" && resolvedExt != ".htm" {
 		return "", "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "Only HTML files (.html or .htm) can be opened in the browser."}
 	}
-	rootReal := w.Cwd
-	if evalRoot, err := filepath.EvalSymlinks(w.Cwd); err == nil {
+	rootReal := f.dir
+	if evalRoot, err := filepath.EvalSymlinks(f.dir); err == nil {
 		rootReal = evalRoot
 	}
 	if resolvedRel, err := filepath.Rel(rootReal, resolved); err == nil {
@@ -89,7 +101,7 @@ func (s *PanelServer) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request
 		noSuchSession(w)
 		return
 	}
-	ws := s.workspaceOf(ms)
+	ws := s.workspaces.Of(ms.Session.Roots())
 	if ws == nil {
 		replyJSON(w, http.StatusBadRequest, map[string]any{"error": "This session has no workspace.", "code": WorkspaceErrInvalid})
 		return
@@ -99,7 +111,7 @@ func (s *PanelServer) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request
 		replyJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": WorkspaceErrInvalid})
 		return
 	}
-	absPath, rel, err := ws.ResolveOpenableHTML(filePath)
+	absPath, shown, err := ws.ResolveOpenableHTML(filePath)
 	if err != nil {
 		if we, ok := errors.AsType[*WorkspaceError](err); ok {
 			status := http.StatusBadRequest
@@ -121,5 +133,5 @@ func (s *PanelServer) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request
 		replyJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not open file in browser."})
 		return
 	}
-	replyJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel})
+	replyJSON(w, http.StatusOK, map[string]any{"ok": true, "path": shown})
 }

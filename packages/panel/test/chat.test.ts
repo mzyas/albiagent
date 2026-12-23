@@ -487,6 +487,7 @@ test("snapshot and workspace_changed track workspaceMode, cwd, instructions, and
       {
         type: "workspace_changed",
         cwd: "/work/notes",
+        roots: [{ name: "notes", path: "/work/notes" }],
         workspaceMode: "general",
         instructions: [{ path: "/work/notes/AGENTS.md", scope: "directory", bytes: 128 }],
         skills: [{ name: "notes-helper", description: "Summarize notes", source: "workspace", bytes: 64 }],
@@ -506,6 +507,7 @@ test("snapshot and workspace_changed track workspaceMode, cwd, instructions, and
       {
         type: "workspace_changed",
         cwd: "/work/notes",
+        roots: [{ name: "notes", path: "/work/notes" }],
         workspaceMode: "coding",
         instructions: [{ path: "/work/notes/AGENTS.md", scope: "directory", bytes: 128 }],
         skills: [{ name: "notes-helper", description: "Summarize notes", source: "workspace", bytes: 64 }],
@@ -514,7 +516,10 @@ test("snapshot and workspace_changed track workspaceMode, cwd, instructions, and
     s,
   );
   assert.equal(s.workspaceMode, "coding");
-  assert.ok(s.items.some((item) => item.kind === "notice"));
+  assert.deepEqual(
+    s.items.map((item) => item.kind === "notice" && item.text),
+    ["Attached workspace: /work/notes (general)", "Enabled Coding mode in /work/notes"],
+  );
 
   const explicit = feed([
     {
@@ -531,6 +536,22 @@ test("snapshot and workspace_changed track workspaceMode, cwd, instructions, and
     },
   ] as never);
   assert.equal(explicit.workspaceMode, "general");
+});
+
+test("a session's folders come with the snapshot and when they are attached, and the notice names each", () => {
+  const roots = [
+    { name: "api", path: "/work/api" },
+    { name: "site", path: "/work/web" },
+  ];
+  const attached = { type: "workspace_changed", cwd: "/work/api", roots, workspaceMode: "general", instructions: [] };
+  const s = feed([attached, { ...attached, workspaceMode: "coding" }] as never);
+  assert.deepEqual(s.roots, roots);
+  assert.deepEqual(
+    s.items.map((item) => item.kind === "notice" && item.text),
+    ["Attached workspace: /work/api, /work/web (general)", "Enabled Coding mode in /work/api, /work/web"],
+  );
+  const snapshot = { type: "snapshot", log: [], live: null, pending: [], providers: [], cwd: "/work/api", roots };
+  assert.deepEqual(feed([snapshot] as never).roots, roots);
 });
 
 test("user/assistant nodeId, kind=insert, and queue_changed.insert preserve deep equality on legacy events", () => {
