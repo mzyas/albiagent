@@ -31,7 +31,7 @@ Conversations are saved there too (never inside a workspace).
 
   -p, --provider <id>         anthropic | openai | <custom> (default: first configured provider, or the resumed session's)
   -m, --model <id>            model id                      (default: provider default, or the resumed session's)
-      --cwd <dir>             workspace root                (default: current dir)
+      --cwd <dir>             workspace root                (default: current dir, or the resumed session's)
       --workspace-mode <mode> none | general | coding       (default: coding, or the resumed session's)
       --no-workspace          start without a workspace     (same as --workspace-mode=none)
       --tui                   start the interactive terminal UI (requires a TTY)
@@ -41,7 +41,8 @@ Conversations are saved there too (never inside a workspace).
       --yolo            auto-approve write + exec tools (use with care)
       --prompt <text>   run one prompt headlessly, print the result, exit
   -c, --continue        continue the latest saved session of this workspace
-      --resume <id>     continue a saved session (ids: albiagent sessions)
+      --resume <id>     continue a saved session in its own workspace (ids: albiagent sessions);
+                        --cwd gives one to a session without it, or says where its folder has moved
       --no-save         do not save this conversation (it can still continue a saved one without changing it)
       --no-auto-compact do not clear old tool results or summarize the conversation on your behalf when it nears the model's context window
   -h, --help

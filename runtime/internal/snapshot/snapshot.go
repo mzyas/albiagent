@@ -427,32 +427,40 @@ func (m *Manager) LookupForRollbackWith(branchNodeIDs []string, targetNodeID str
 	return SnapshotMeta{}, false
 }
 
-// PreviewRestore computes the exact file changes required to restore snap without modifying disk.
-func (m *Manager) PreviewRestore(ctx context.Context, cwd string, snap SnapshotMeta) ([]FileDiffEntry, []string, error) {
-	be, _, err := m.resolveBackend(ctx, cwd)
-	if err != nil {
-		return nil, nil, err
+// backendFor returns the backend that can put snap's files back into cwd. A snapshot only fits the folder it was taken
+// in: anywhere else, restoring it would overwrite and delete files it knows nothing about.
+func (m *Manager) backendFor(ctx context.Context, cwd string, snap SnapshotMeta) (backend, string, error) {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return nil, "", errors.New("Workspace is not attached.")
 	}
-	if be == nil {
-		return nil, nil, errors.New("Workspace is not attached.")
+	if !fsutil.SameDir(snap.Cwd, cwd) {
+		return nil, "", fmt.Errorf("This snapshot was taken in another folder (%s), so its files can't be restored here. The conversation can still be rolled back on its own.", snap.Cwd)
+	}
+	be, absCwd, err := m.resolveBackend(ctx, cwd)
+	if err != nil {
+		return nil, "", err
 	}
 	if be.Kind() != snap.Backend {
-		return nil, nil, fmt.Errorf("Snapshot backend mismatch (%s vs %s).", snap.Backend, be.Kind())
+		return nil, "", fmt.Errorf("Snapshot backend mismatch (%s vs %s).", snap.Backend, be.Kind())
+	}
+	return be, absCwd, nil
+}
+
+// PreviewRestore computes the exact file changes required to restore snap without modifying disk.
+func (m *Manager) PreviewRestore(ctx context.Context, cwd string, snap SnapshotMeta) ([]FileDiffEntry, []string, error) {
+	be, _, err := m.backendFor(ctx, cwd, snap)
+	if err != nil {
+		return nil, nil, err
 	}
 	return be.Diff(ctx, snap)
 }
 
 // Restore saves a safety pre_rollback undo snapshot and applies target snap onto cwd.
 func (m *Manager) Restore(ctx context.Context, cwd string, snap SnapshotMeta) (RestoreResult, error) {
-	be, absCwd, err := m.resolveBackend(ctx, cwd)
+	be, absCwd, err := m.backendFor(ctx, cwd, snap)
 	if err != nil {
 		return RestoreResult{}, err
-	}
-	if be == nil {
-		return RestoreResult{}, errors.New("Workspace is not attached.")
-	}
-	if be.Kind() != snap.Backend {
-		return RestoreResult{}, fmt.Errorf("Snapshot backend mismatch (%s vs %s).", snap.Backend, be.Kind())
 	}
 	undoTree, undoOp, files, warnings, err := be.Restore(ctx, snap)
 	if err != nil {

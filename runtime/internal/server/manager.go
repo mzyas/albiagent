@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
+	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/provider"
 	"github.com/mzyas/albiagent/runtime/internal/snapshot"
 	"github.com/mzyas/albiagent/runtime/internal/store"
@@ -62,6 +64,58 @@ func CheckWorkspace(value string) (string, error) {
 		return "", &ManagerError{Code: ManagerErrInvalid, Message: "That folder does not exist."}
 	}
 	return resolved, nil
+}
+
+// ResumeWorkspace decides the folder and mode a saved session goes on in: its own, wherever the program was started.
+// cwd and mode are what the user asked for, empty for nothing. They may attach a folder to a session without one, say
+// where a folder that no longer exists has moved to, or upgrade general to coding; a session that has worked in a
+// folder never goes on in another, because its history and its snapshots are about the files of that one.
+func ResumeWorkspace(meta store.SessionMeta, cwd string, mode types.WorkspaceMode) (string, types.WorkspaceMode, error) {
+	invalid := func(format string, args ...any) (string, types.WorkspaceMode, error) {
+		return "", "", &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf(format, args...)}
+	}
+	if mode != "" {
+		parsed, ok := types.ParseWorkspaceMode(string(mode))
+		if !ok {
+			return invalid("Invalid workspace mode.")
+		}
+		mode = parsed
+	}
+	asked := strings.TrimSpace(cwd) != ""
+	if asked && mode == types.WorkspaceModeNone {
+		return invalid("No workspace folder may be set when workspace mode is none.")
+	}
+
+	if meta.Cwd == "" {
+		if !asked && (mode == "" || mode == types.WorkspaceModeNone) {
+			return "", types.WorkspaceModeNone, nil
+		}
+		folder, err := CheckWorkspace(cwd)
+		if err != nil {
+			return "", "", err
+		}
+		return folder, cmp.Or(mode, types.WorkspaceModeCoding), nil
+	}
+
+	saved := meta.WorkspaceMode
+	mode = cmp.Or(mode, saved)
+	if mode != saved && (saved != types.WorkspaceModeGeneral || mode != types.WorkspaceModeCoding) {
+		return invalid("Cannot change workspace mode from %s to %s.", saved, mode)
+	}
+	if isDirExists(meta.Cwd) {
+		if asked && !fsutil.SameDir(cwd, meta.Cwd) {
+			return invalid("This session works in %s. Start a new session to work in another folder.", meta.Cwd)
+		}
+		return meta.Cwd, mode, nil
+	}
+	if !asked {
+		return invalid("This session's workspace (%s) no longer exists. If it moved, continue with: albiagent --resume %s --cwd <its new folder>", meta.Cwd, meta.ID)
+	}
+	folder, err := CheckWorkspace(cwd)
+	if err != nil {
+		return "", "", err
+	}
+	return folder, mode, nil
 }
 
 // ResumeChoice picks the provider and optional pinned model for a resumed session.
@@ -155,7 +209,8 @@ type RollbackSessionOptions struct {
 	Scope    types.RollbackScope
 }
 
-// OpenOverrides allows CLI callers to override workspace, provider, or model on resume.
+// OpenOverrides is what a caller asks for when it opens a saved session. ResumeWorkspace says what may become of the
+// workspace.
 type OpenOverrides struct {
 	Cwd           string
 	WorkspaceMode types.WorkspaceMode
@@ -511,7 +566,7 @@ func (m *SessionManager) UpdateWorkspace(ctx context.Context, id, rawCwd string,
 			if err != nil {
 				return nil, err
 			}
-			if !store.SameDir(cwd, curCwd) {
+			if !fsutil.SameDir(cwd, curCwd) {
 				return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Cannot change workspace directory on an active session; start a new session instead."}
 			}
 		}
@@ -531,7 +586,7 @@ func (m *SessionManager) UpdateWorkspace(ctx context.Context, id, rawCwd string,
 			if err != nil {
 				return nil, err
 			}
-			if !store.SameDir(cwd, curCwd) {
+			if !fsutil.SameDir(cwd, curCwd) {
 				return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Cannot change workspace directory on an active session; start a new session instead."}
 			}
 		}
@@ -863,7 +918,7 @@ func summaryFromMeta(meta store.SessionMeta) SessionSummary {
 
 func containsSameDir(list []string, target string) bool {
 	for _, item := range list {
-		if store.SameDir(item, target) {
+		if fsutil.SameDir(item, target) {
 			return true
 		}
 	}
@@ -1272,46 +1327,9 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 		return nil, toManagerError(err)
 	}
 
-	cwd := loaded.Meta.Cwd
-	wsMode := loaded.Meta.WorkspaceMode
-	if wsMode == "" {
-		if cwd == "" {
-			wsMode = types.WorkspaceModeNone
-		} else {
-			wsMode = types.WorkspaceModeCoding
-		}
-	}
-
-	if overrides.WorkspaceMode == types.WorkspaceModeNone {
-		if strings.TrimSpace(overrides.Cwd) != "" {
-			return nil, &ManagerError{Code: ManagerErrInvalid, Message: "No workspace folder may be set when workspace mode is none."}
-		}
-		cwd = ""
-		wsMode = types.WorkspaceModeNone
-	} else {
-		if overrides.WorkspaceMode != "" {
-			parsed, ok := types.ParseWorkspaceMode(string(overrides.WorkspaceMode))
-			if !ok {
-				return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode."}
-			}
-			wsMode = parsed
-		}
-		if overrides.Cwd != "" {
-			cwd, err = CheckWorkspace(overrides.Cwd)
-			if err != nil {
-				return nil, err
-			}
-			if wsMode == types.WorkspaceModeNone {
-				wsMode = types.WorkspaceModeCoding
-			}
-		} else if wsMode != types.WorkspaceModeNone {
-			if cwd == "" || !isDirExists(cwd) {
-				return nil, &ManagerError{
-					Code:    ManagerErrInvalid,
-					Message: fmt.Sprintf("This session's workspace (%s) no longer exists.", cwd),
-				}
-			}
-		}
+	cwd, wsMode, err := ResumeWorkspace(loaded.Meta, overrides.Cwd, overrides.WorkspaceMode)
+	if err != nil {
+		return nil, err
 	}
 
 	provID, modelID, _ := ResumeChoice(loaded.Meta, m.options.Registry, m.defaultProvider(), overrides.Provider, overrides.Model)
@@ -1335,8 +1353,9 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 
 	var rec *store.Recording
 	if m.shouldSave() {
-		rec, err = st.Resume(sess.ProviderID(), sess.Model(), loaded.Meta, len(sess.History()), store.RecordingOptions{
-			OnError: m.options.OnSaveError,
+		rec, err = st.Resume(sess.ProviderID(), sess.Model(), cwd, loaded.Meta, len(sess.History()), store.RecordingOptions{
+			WorkspaceMode: wsMode,
+			OnError:       m.options.OnSaveError,
 		})
 		if err != nil {
 			_ = sess.Dispose(context.Background())

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/provider"
 	"github.com/mzyas/albiagent/runtime/internal/store"
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -377,7 +378,7 @@ func TestWorkspaceLifecycleE2E(t *testing.T) {
 	if reopened.Session.WorkspaceMode() != types.WorkspaceModeCoding {
 		t.Fatalf("expected replayed WorkspaceMode=coding, got %q", reopened.Session.WorkspaceMode())
 	}
-	if !store.SameDir(reopened.Session.Cwd(), wsDir) {
+	if !fsutil.SameDir(reopened.Session.Cwd(), wsDir) {
 		t.Fatalf("expected replayed Cwd=%s, got %s", wsDir, reopened.Session.Cwd())
 	}
 }

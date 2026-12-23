@@ -5,9 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -323,22 +321,4 @@ func TitleFromMessage(msg types.Message) string {
 		}
 	}
 	return NormalizeTitle(firstLine)
-}
-
-// SameDir compares two workspace paths (case-insensitively on Windows). Empty paths match only empty paths.
-func SameDir(a, b string) bool {
-	if a == "" || b == "" {
-		return a == b
-	}
-	norm := func(p string) string {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			abs = filepath.Clean(p)
-		}
-		if runtime.GOOS == "windows" {
-			return strings.ToLower(abs)
-		}
-		return abs
-	}
-	return norm(a) == norm(b)
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/server"
 	"github.com/mzyas/albiagent/runtime/internal/store"
 	"github.com/mzyas/albiagent/runtime/internal/tui"
-	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
@@ -74,24 +72,18 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 		return fail(err.Error(), 2)
 	}
 
-	cwd := ""
-	if explicitMode != types.WorkspaceModeNone {
-		rawCwd := args.cwd
-		if rawCwd == "" {
-			rawCwd = tio.WorkingDir
-		}
-		cwd, err = interactiveWorkspace(rawCwd)
-		if err != nil {
-			return fail(err.Error(), 1)
-		}
-	}
-
 	configDir := args.configDir
 	if configDir == "" {
 		configDir = tio.ConfigDir
 	}
 	if configDir == "" {
 		configDir = fsutil.DefaultConfigDir()
+	}
+
+	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
+	resumed, cwd, wsMode, err := chooseStart(ss, args, explicitMode, tio.WorkingDir, note)
+	if err != nil {
+		return fail(err.Error(), 1)
 	}
 
 	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{
@@ -106,43 +98,6 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 
 	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: configDir})
 	reg := provider.CreateVaultRegistry(vstore, tio.Factories, cfg)
-
-	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
-	resumed, choiceNote, err := ChooseSession(ss, args.continueLast, args.resume, cwd)
-	if err != nil {
-		if se, ok := errors.AsType[*store.Error](err); ok {
-			return fail(se.Message, 1)
-		}
-		return fail("could not read the saved sessions", 1)
-	}
-	if choiceNote != "" {
-		note(choiceNote)
-	}
-	if resumed != nil {
-		if resumed.Skipped > 0 {
-			note(fmt.Sprintf("%d unreadable line(s) in the saved session were skipped", resumed.Skipped))
-		}
-		if explicitMode == "" && args.cwd == "" && resumed.Meta.WorkspaceMode == types.WorkspaceModeNone {
-			cwd = ""
-		} else if !store.SameDir(resumed.Meta.Cwd, cwd) {
-			if resumed.Meta.Cwd == "" {
-				note(fmt.Sprintf("that session had no workspace; tools now work in %s", cwd))
-			} else {
-				note(fmt.Sprintf("that session ran in %s; tools now work in %s (change it with --cwd)", resumed.Meta.Cwd, cwd))
-			}
-		}
-	}
-
-	wsMode := explicitMode
-	if wsMode == "" {
-		if resumed != nil && resumed.Meta.WorkspaceMode != "" {
-			wsMode = resumed.Meta.WorkspaceMode
-		} else if cwd == "" {
-			wsMode = types.WorkspaceModeNone
-		} else {
-			wsMode = types.WorkspaceModeCoding
-		}
-	}
 
 	providerID, modelID, provErr := resolveInteractiveProvider(args, resumed, reg, vstore, cfg, note)
 	if provErr != "" {

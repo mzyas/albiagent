@@ -85,3 +85,10 @@ func TestDefaultDirs(t *testing.T) {
 		t.Fatalf("unexpected hooks config file")
 	}
 }
+
+func TestSameDirMatchesAnEmptyPathOnlyWithAnother(t *testing.T) {
+	dir := t.TempDir()
+	if !SameDir("", "") || SameDir("", dir) || SameDir(dir, "") || !SameDir(dir, filepath.Join(dir, "x", "..")) {
+		t.Fatal("SameDir got an empty path or a path with .. wrong")
+	}
+}
