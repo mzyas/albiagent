@@ -57,7 +57,11 @@ func (e *resumeEnv) store() *store.SessionStore {
 }
 
 func (e *resumeEnv) save(cwd string, mode types.WorkspaceMode) (id string) {
-	rec := e.store().Record("mock", "m1", cwd, store.RecordingOptions{WorkspaceMode: mode})
+	return e.saveIn(types.SingleRoot(cwd), mode)
+}
+
+func (e *resumeEnv) saveIn(roots []types.WorkspaceRoot, mode types.WorkspaceMode) (id string) {
+	rec := e.store().Record("mock", "m1", roots, store.RecordingOptions{WorkspaceMode: mode})
 	rec.RecordEvent(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &types.HistoryNode{
 		ID: "u1", At: 1,
 		Message: types.Message{ID: "u1", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}},
@@ -144,6 +148,29 @@ func liveSessionFolder(panelURL string) string {
 		}
 	}
 	return "no live session"
+}
+
+// However it is started, a saved session with several folders does not go on in the first of them alone.
+func TestResumeRefusesASessionWithSeveralFolders(t *testing.T) {
+	for name, start := range starters {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			api, web := filepath.Join(root, "api-folder"), filepath.Join(root, "web-folder")
+			for _, dir := range []string{api, web} {
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := newResumeEnv(t)
+			id := env.saveIn(types.NameRoots([]string{api, web}), types.WorkspaceModeCoding)
+			for _, argv := range [][]string{{"--resume", id}, {"--resume", id, "--cwd", api}, {"--continue"}} {
+				where, code, stderr := start(t, env, api, argv...)
+				if code != 1 || where != "" || !strings.Contains(stderr, "several folders (api-folder, web-folder)") {
+					t.Errorf("%v: exit %d, works in %q, stderr %q; want it refused", argv, code, where, stderr)
+				}
+			}
+		})
+	}
 }
 
 // However it is started, a saved session goes on in its own folder and not in the one the command runs in.

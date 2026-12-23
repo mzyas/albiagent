@@ -159,7 +159,7 @@ func TestPanelSecurityAndHTMLEmbedFallback(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(pubDir, "index.html"), []byte("<!doctype html><title>built panel</title>"), 0o644)
 
 	reg := makeServerScriptedRegistry(provider.NewScriptedProvider(nil))
-	sess, err := core.NewSession(core.SessionOptions{Providers: reg, Provider: "scripted", Cwd: wsDir})
+	sess, err := core.NewSession(core.SessionOptions{Providers: reg, Provider: "scripted", Roots: types.SingleRoot(wsDir)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -665,7 +665,7 @@ func TestSessionsCommandsCheckpointsTasksAndBindFailure(t *testing.T) {
 	singleSess, err := core.NewSession(core.SessionOptions{
 		Providers: makeServerScriptedRegistry(provider.NewScriptedProvider(nil)),
 		Provider:  "scripted",
-		Cwd:       ws1,
+		Roots:     types.SingleRoot(ws1),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -692,7 +692,7 @@ func TestServerRenameSavedDiskSession(t *testing.T) {
 	_ = os.MkdirAll(ws, 0o700)
 
 	ss := store.NewSessionStore(sessDir)
-	rec := ss.Record("mock", "m1", ws, store.RecordingOptions{})
+	rec := ss.Record("mock", "m1", types.SingleRoot(ws), store.RecordingOptions{})
 	rec.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{

@@ -19,6 +19,7 @@ const (
 // ToolContext provides execution context, streaming callbacks, and scoped secrets to a tool.
 type ToolContext struct {
 	Cwd       string
+	Roots     []types.WorkspaceRoot
 	OnUpdate  func(types.ToolUpdate)
 	Resources map[string]any
 	Secrets   types.ScopedSecretResolver

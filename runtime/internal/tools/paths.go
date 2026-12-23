@@ -16,7 +16,12 @@ const maxLinkHops = 40
 // ResolveInside resolves path p relative to cwd and rejects a target outside cwd, whether p names one
 // outright or reaches it through a link. It returns the path as named, not the link-free one.
 func ResolveInside(cwd, p string) (string, error) {
-	target, err := ResolveInsideByName(cwd, p)
+	return resolveInside(cwd, p, p)
+}
+
+// resolveInside is ResolveInside with errors that call the path shown.
+func resolveInside(cwd, p, shown string) (string, error) {
+	target, err := resolveInsideByName(cwd, p, shown)
 	if err != nil {
 		return "", err
 	}
@@ -28,11 +33,11 @@ func ResolveInside(cwd, p string) (string, error) {
 	if err == nil {
 		var realTarget string
 		if realTarget, err = ResolveLinks(target); err == nil && !isInside(realRoot, realTarget) {
-			return "", fmt.Errorf("path escapes the workspace through a link: %s", p)
+			return "", fmt.Errorf("path escapes the workspace through a link: %s", shown)
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("cannot check that %s stays inside the workspace: %w", p, err)
+		return "", fmt.Errorf("cannot check that %s stays inside the workspace: %w", shown, err)
 	}
 	return target, nil
 }
@@ -40,22 +45,25 @@ func ResolveInside(cwd, p string) (string, error) {
 // ResolveInsideByName is ResolveInside judging by the path alone, without looking for links. It is
 // only for callers that never open what the path leads to, such as a git pathspec naming a link.
 func ResolveInsideByName(cwd, p string) (string, error) {
+	return resolveInsideByName(cwd, p, p)
+}
+
+func resolveInsideByName(cwd, p, shown string) (string, error) {
 	root, err := filepath.Abs(cwd)
 	if err != nil {
 		return "", err
 	}
 	var target string
-	switch {
-	case filepath.IsAbs(p) || hasWinDrivePrefix(p), strings.HasPrefix(p, `\`) || strings.HasPrefix(p, `/`):
+	if namesAbsolute(p) {
 		target, err = filepath.Abs(p)
 		if err != nil {
-			return "", fmt.Errorf("path escapes the workspace: %s", p)
+			return "", fmt.Errorf("path escapes the workspace: %s", shown)
 		}
-	default:
+	} else {
 		target = filepath.Clean(filepath.Join(root, p))
 	}
 	if !isInside(root, target) {
-		return "", fmt.Errorf("path escapes the workspace: %s", p)
+		return "", fmt.Errorf("path escapes the workspace: %s", shown)
 	}
 	return target, nil
 }
@@ -63,6 +71,11 @@ func ResolveInsideByName(cwd, p string) (string, error) {
 func isInside(root, target string) bool {
 	rel, err := filepath.Rel(root, target)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// namesAbsolute reports whether p is not relative to the workspace, by the rules of any platform.
+func namesAbsolute(p string) bool {
+	return filepath.IsAbs(p) || hasWinDrivePrefix(p) || strings.HasPrefix(p, `\`) || strings.HasPrefix(p, `/`)
 }
 
 func hasWinDrivePrefix(p string) bool {

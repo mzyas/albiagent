@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -31,10 +32,19 @@ var (
 	jsScriptPropRe = regexp.MustCompile(`\\([pP])\{Script=([A-Za-z_]+)\}`)
 )
 
+// SearchTarget is a file or folder to search.
+type SearchTarget struct {
+	Path string
+	// Name is what results call it, and the start of what they call the files below it; "." or empty for no start.
+	Name string
+	// Below is set to search several folders as if they were in one: it is where in that one this folder is, for
+	// Include and for results.
+	Below string
+}
+
 // SearchOptions configures a deterministic multi-core RE2 file search.
 type SearchOptions struct {
-	Target     string
-	Root       string
+	Targets    []SearchTarget
 	Pattern    string
 	IgnoreCase bool
 	Include    string
@@ -52,9 +62,9 @@ type SearchResult struct {
 }
 
 type searchCandidate struct {
-	seq int
-	abs string
-	rel string
+	seq   int
+	abs   string
+	shown string
 }
 
 type fileSearchOutcome struct {
@@ -115,40 +125,21 @@ func RunSearch(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 		}
 	}
 
-	rootAbs, err := filepath.Abs(opts.Root)
-	if err != nil {
-		rootAbs = filepath.Clean(opts.Root)
-	}
-	shown := func(abs string) string {
-		rel, rerr := filepath.Rel(rootAbs, abs)
-		if rerr != nil || rel == "" {
-			return "."
-		}
-		s := filepath.ToSlash(rel)
-		if s == "" {
-			return "."
-		}
-		return s
-	}
-
-	targetInfo, err := os.Stat(opts.Target)
-	if err != nil {
-		return SearchResult{}, fmt.Errorf("path not found: %s", shown(opts.Target))
-	}
-
 	var candidates []searchCandidate
-	if !targetInfo.IsDir() {
-		linfo, lerr := os.Lstat(opts.Target)
-		if lerr == nil && linfo.Mode().IsRegular() {
-			candidates = append(candidates, searchCandidate{
-				seq: 0,
-				abs: opts.Target,
-				rel: filepath.Base(opts.Target),
-			})
+	for _, target := range opts.Targets {
+		targetInfo, err := os.Stat(target.Path)
+		if err != nil {
+			return SearchResult{}, fmt.Errorf("path not found: %s", path.Join(target.Name, target.Below))
 		}
-	} else {
-		var walk func(dir, relPrefix string)
-		walk = func(dir, relPrefix string) {
+		if !targetInfo.IsDir() {
+			linfo, lerr := os.Lstat(target.Path)
+			if lerr == nil && linfo.Mode().IsRegular() {
+				candidates = append(candidates, searchCandidate{seq: len(candidates), abs: target.Path, shown: target.Name})
+			}
+			continue
+		}
+		var walk func(dir, below string)
+		walk = func(dir, below string) {
 			if ctx != nil && ctx.Err() != nil {
 				return
 			}
@@ -166,10 +157,7 @@ func RunSearch(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 				if lerr != nil {
 					continue
 				}
-				relPath := name
-				if relPrefix != "" {
-					relPath = relPrefix + "/" + name
-				}
+				relPath := path.Join(below, name)
 				modeType := linfo.Mode() & os.ModeType
 				if modeType == os.ModeDir {
 					if _, skip := skipSearchDirs[name]; !skip {
@@ -182,14 +170,14 @@ func RunSearch(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 						continue
 					}
 					candidates = append(candidates, searchCandidate{
-						seq: len(candidates),
-						abs: full,
-						rel: relPath,
+						seq:   len(candidates),
+						abs:   full,
+						shown: path.Join(target.Name, relPath),
 					})
 				}
 			}
 		}
-		walk(opts.Target, "")
+		walk(target.Path, target.Below)
 	}
 
 	if ctx != nil && ctx.Err() != nil {
@@ -226,7 +214,7 @@ func RunSearch(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 				if searchCtx.Err() != nil {
 					return
 				}
-				outcomes <- scanSearchFile(searchCtx, cand, shown(cand.abs), re, maxMatches)
+				outcomes <- scanSearchFile(searchCtx, cand, re, maxMatches)
 			}
 		}()
 	}
@@ -296,7 +284,7 @@ func RunSearch(ctx context.Context, opts SearchOptions) (SearchResult, error) {
 	return res, nil
 }
 
-func scanSearchFile(ctx context.Context, cand searchCandidate, shownPath string, re *regexp.Regexp, maxLines int) fileSearchOutcome {
+func scanSearchFile(ctx context.Context, cand searchCandidate, re *regexp.Regexp, maxLines int) fileSearchOutcome {
 	out := fileSearchOutcome{seq: cand.seq}
 	info, err := os.Stat(cand.abs)
 	if err != nil || info.Size() > MaxSearchFileBytes {
@@ -328,7 +316,7 @@ func scanSearchFile(ctx context.Context, cand searchCandidate, shownPath string,
 		if loc == nil {
 			continue
 		}
-		out.lines = append(out.lines, fmt.Sprintf("%s:%d: %s", shownPath, i+1, searchExcerpt(line, loc[0])))
+		out.lines = append(out.lines, fmt.Sprintf("%s:%d: %s", cand.shown, i+1, searchExcerpt(line, loc[0])))
 		if len(out.lines) > maxLines {
 			// Retain at most maxLines+1 so coordinator reliably detects Truncated at exact boundary.
 			break

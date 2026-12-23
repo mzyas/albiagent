@@ -63,6 +63,7 @@ type ContextTransformContext struct {
 	Model             string
 	Step              int
 	Cwd               string
+	Roots             []types.WorkspaceRoot
 	LastContextTokens int
 }
 

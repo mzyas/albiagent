@@ -53,7 +53,7 @@ func TestOpenKeepsTheSavedWorkspace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			ss := store.NewSessionStore(dir)
-			rec := ss.Record("mock", "m", tc.savedCwd, store.RecordingOptions{WorkspaceMode: tc.savedMode})
+			rec := ss.Record("mock", "m", types.SingleRoot(tc.savedCwd), store.RecordingOptions{WorkspaceMode: tc.savedMode})
 			rec.RecordEvent(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &types.HistoryNode{
 				ID: "u1", At: 1,
 				Message: types.Message{ID: "u1", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}},
@@ -104,6 +104,51 @@ func TestOpenKeepsTheSavedWorkspace(t *testing.T) {
 				t.Errorf("saved as %q (%s), want %q (%s)", loaded.Meta.Cwd, loaded.Meta.WorkspaceMode, tc.wantCwd, tc.wantMode)
 			}
 		})
+	}
+}
+
+// Snapshots know one folder, so until they know several no session may work in more: it could restore a file of one over
+// a file of another.
+func TestSavedSessionWithSeveralFoldersIsNotOpened(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range []string{"api", "web"} {
+		path := filepath.Join(dir, name)
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	ss := store.NewSessionStore(filepath.Join(dir, "sessions"))
+	rec := ss.Record("mock", "m", types.NameRoots(paths), store.RecordingOptions{WorkspaceMode: types.WorkspaceModeCoding})
+	rec.RecordEvent(types.HistoryEvent{Type: types.HistoryEventMessage, Node: &types.HistoryNode{
+		ID: "u1", At: 1,
+		Message: types.Message{ID: "u1", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "hi"}}},
+	}})
+	rec.Stop()
+	mgr := NewSessionManager(ManagerOptions{
+		Registry: makeServerScriptedRegistry(provider.NewScriptedProvider(nil, "mock")),
+		Store:    ss,
+		Provider: "mock",
+	})
+	t.Cleanup(func() { _ = mgr.Dispose(ctx) })
+
+	for what, try := range map[string]func() (*ManagedSession, error){
+		"open":        func() (*ManagedSession, error) { return mgr.Open(ctx, rec.ID, OpenOverrides{}) },
+		"open in one": func() (*ManagedSession, error) { return mgr.Open(ctx, rec.ID, OpenOverrides{Cwd: paths[0]}) },
+		"fork":        func() (*ManagedSession, error) { return mgr.Fork(ctx, rec.ID, ForkSessionOptions{}) },
+		"fork to one": func() (*ManagedSession, error) { return mgr.Fork(ctx, rec.ID, ForkSessionOptions{Cwd: paths[0]}) },
+		"fork to nothing": func() (*ManagedSession, error) {
+			return mgr.Fork(ctx, rec.ID, ForkSessionOptions{WorkspaceMode: types.WorkspaceModeNone})
+		},
+	} {
+		if ms, err := try(); err == nil || !strings.Contains(err.Error(), "several folders (api, web)") {
+			t.Errorf("%s: %v, %v; want a refusal that names the folders", what, ms, err)
+		}
+	}
+	if list, err := ss.List(store.ListFilter{}); err != nil || len(list) != 1 {
+		t.Errorf("%d saved sessions, %v", len(list), err)
 	}
 }
 

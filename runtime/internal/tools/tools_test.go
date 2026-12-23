@@ -79,7 +79,7 @@ func callCodingTool(t *testing.T, ctx context.Context, list []*core.Tool, name s
 	if err != nil {
 		return types.ToolOutput{}, err
 	}
-	return tl.Run(ctx, norm, core.ToolContext{Cwd: cwd})
+	return tl.Run(ctx, norm, core.ToolContext{Roots: types.SingleRoot(cwd)})
 }
 
 func TestGlobToRegExpAndMatchesGlob(t *testing.T) {
@@ -233,7 +233,7 @@ func TestApplyEditAndEditFile(t *testing.T) {
 		Providers: provider.NewRegistry().Register("scripted", func() types.Provider { return sp }),
 		Provider:  "scripted",
 		Tools:     BuiltinTools(),
-		Cwd:       cwdSess,
+		Roots:     types.SingleRoot(cwdSess),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ func TestApplyEditAndEditFile(t *testing.T) {
 func TestReadWriteListAndCommandEnv(t *testing.T) {
 	ctx := context.Background()
 	cwd := makeTempWorkspace(t, map[string]string{})
-	pack := CreateCodingPack(CodingOptions{Cwd: cwd})
+	pack := CreateCodingPack(CodingOptions{Roots: types.SingleRoot(cwd)})
 	if pack.ID != "coding" || len(pack.Tools) != 6 {
 		t.Fatalf("unexpected coding pack: id=%s tools=%d", pack.ID, len(pack.Tools))
 	}
@@ -379,8 +379,7 @@ func TestGrepMultiCoreDeterminismAndRE2Safety(t *testing.T) {
 	})
 	started := time.Now()
 	evilRes, err := RunSearch(ctx, SearchOptions{
-		Target:     cwdEvil,
-		Root:       cwdEvil,
+		Targets:    []SearchTarget{{Path: cwdEvil}},
 		Pattern:    "(a+)+$",
 		MaxMatches: 10,
 	})
@@ -391,7 +390,7 @@ func TestGrepMultiCoreDeterminismAndRE2Safety(t *testing.T) {
 	// Aborted context returns Search aborted.
 	abortCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := RunSearch(abortCtx, SearchOptions{Target: cwdEvil, Root: cwdEvil, Pattern: "a"}); err == nil || !strings.Contains(err.Error(), "aborted") {
+	if _, err := RunSearch(abortCtx, SearchOptions{Targets: []SearchTarget{{Path: cwdEvil}}, Pattern: "a"}); err == nil || !strings.Contains(err.Error(), "aborted") {
 		t.Fatalf("expected aborted search error, got %v", err)
 	}
 }
@@ -419,7 +418,7 @@ func TestUTF8StreamDecoderAndRunCommand(t *testing.T) {
 	res, err := runTool.Run(ctx, map[string]any{
 		"command": `echo "hello world"`,
 	}, core.ToolContext{
-		Cwd: cwd,
+		Roots: types.SingleRoot(cwd),
 		OnUpdate: func(u types.ToolUpdate) {
 			if u.Text != nil {
 				updMu.Lock()
@@ -509,7 +508,7 @@ func TestUTF8StreamDecoderAndRunCommand(t *testing.T) {
 
 func TestWorkspaceAndExecPacksSplit(t *testing.T) {
 	cwd := makeTempWorkspace(t, map[string]string{})
-	wsPack := CreateWorkspacePack(CodingOptions{Cwd: cwd})
+	wsPack := CreateWorkspacePack(CodingOptions{Roots: types.SingleRoot(cwd)})
 	if wsPack.ID != "workspace" {
 		t.Fatalf("unexpected workspace pack ID %q", wsPack.ID)
 	}
@@ -525,7 +524,7 @@ func TestWorkspaceAndExecPacksSplit(t *testing.T) {
 		t.Fatalf("expected non-exec prompt in workspace pack, got %q", wsPack.Prompt)
 	}
 
-	execPack := CreateExecPack(CodingOptions{Cwd: cwd})
+	execPack := CreateExecPack(CodingOptions{Roots: types.SingleRoot(cwd)})
 	if execPack.ID != "exec" || len(execPack.Tools) != 1 || execPack.Tools[0].Name != "run_command" {
 		t.Fatalf("unexpected exec pack: %+v", execPack)
 	}
@@ -533,7 +532,7 @@ func TestWorkspaceAndExecPacksSplit(t *testing.T) {
 		t.Fatalf("unexpected exec pack prompt: %q", execPack.Prompt)
 	}
 
-	all := CreateCodingTools(CodingOptions{Cwd: cwd})
+	all := CreateCodingTools(CodingOptions{Roots: types.SingleRoot(cwd)})
 	var allNames []string
 	for _, tool := range all {
 		allNames = append(allNames, tool.Name)

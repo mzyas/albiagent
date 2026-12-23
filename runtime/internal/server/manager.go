@@ -71,11 +71,26 @@ func CheckWorkspace(value string) (string, error) {
 	return resolved, nil
 }
 
+// refuseSeveralFolders keeps a saved session that works in several folders closed. The rest of the kernel can run one,
+// but snapshots know a single folder: they would back up a file of one folder as one of another, and restore it there.
+func refuseSeveralFolders(meta store.SessionMeta) error {
+	if len(meta.Roots) == 0 {
+		return nil
+	}
+	return &ManagerError{
+		Code:    ManagerErrUnsupported,
+		Message: fmt.Sprintf("This session works in several folders (%s), which this version of Albiagent can't open yet.", types.RootNames(meta.Roots)),
+	}
+}
+
 // ResumeWorkspace decides the folder and mode a saved session goes on in: its own, wherever the program was started.
 // cwd and mode are what the user asked for, empty for nothing. They may attach a folder to a session without one, say
 // where a folder that no longer exists has moved to, or upgrade general to coding; a session that has worked in a
 // folder never goes on in another, because its history and its snapshots are about the files of that one.
 func ResumeWorkspace(meta store.SessionMeta, cwd string, mode types.WorkspaceMode) (string, types.WorkspaceMode, error) {
+	if err := refuseSeveralFolders(meta); err != nil {
+		return "", "", err
+	}
 	invalid := func(format string, args ...any) (string, types.WorkspaceMode, error) {
 		return "", "", &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf(format, args...)}
 	}
@@ -513,7 +528,7 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	if err != nil {
 		return nil, err
 	}
-	return m.start(sessionID, sess, snapMgr, cwd, wsMode, pendingModel)
+	return m.start(sessionID, sess, snapMgr, pendingModel)
 }
 
 // splitPendingModel sets a model aside when there is no provider to run it.
@@ -545,22 +560,23 @@ func (m *SessionManager) UpdateWorkspace(ctx context.Context, id, rawCwd string,
 		if err != nil {
 			return nil, err
 		}
+		roots := types.SingleRoot(cwd)
 		var packs []*core.CapabilityPack
 		if m.options.Tools == nil {
-			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Cwd: cwd}))
+			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Roots: roots}))
 			if parsedMode == types.WorkspaceModeCoding {
-				packs = append(packs, tools.CreateExecPack(tools.CodingOptions{Cwd: cwd}))
+				packs = append(packs, tools.CreateExecPack(tools.CodingOptions{Roots: roots}))
 			}
 		}
 		var skills []core.SkillEntry
 		if !m.options.DisableSkills {
-			skills = discoverSessionSkills(cwd, m.options.SkillsDir)
+			skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(roots, m.options.SkillsDir))
 		}
 		upd = core.WorkspaceUpdate{
-			Cwd:           cwd,
+			Roots:         roots,
 			Mode:          parsedMode,
 			Packs:         packs,
-			Instructions:  core.LoadInstructions(cwd),
+			Instructions:  core.LoadInstructions(roots),
 			Skills:        skills,
 			ReplaceSkills: !m.options.DisableSkills,
 		}
@@ -577,10 +593,9 @@ func (m *SessionManager) UpdateWorkspace(ctx context.Context, id, rawCwd string,
 		}
 		var packs []*core.CapabilityPack
 		if m.options.Tools == nil {
-			packs = append(packs, tools.CreateExecPack(tools.CodingOptions{Cwd: curCwd}))
+			packs = append(packs, tools.CreateExecPack(tools.CodingOptions{Roots: ms.Session.Roots()}))
 		}
 		upd = core.WorkspaceUpdate{
-			Cwd:   curCwd,
 			Mode:  types.WorkspaceModeCoding,
 			Packs: packs,
 		}
@@ -1092,20 +1107,6 @@ type buildSessionParams struct {
 	forkedFrom    *types.ForkOrigin
 }
 
-func discoverSessionSkills(cwd, skillsDir string) []core.SkillEntry {
-	if cwd != "" {
-		return core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(cwd, skillsDir))
-	}
-	if strings.TrimSpace(skillsDir) == "" {
-		return nil
-	}
-	uDir, err := filepath.Abs(skillsDir)
-	if err != nil {
-		uDir = filepath.Clean(skillsDir)
-	}
-	return core.DiscoverSkills([]core.SkillRoot{{Dir: uDir, Source: "user"}})
-}
-
 func hasToolWithName(list []*core.Tool, name string) bool {
 	for _, t := range list {
 		if t != nil && t.Name == name {
@@ -1130,15 +1131,16 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 		return nil, nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
 	}
 
+	roots := types.SingleRoot(p.cwd)
 	var packs []*core.CapabilityPack
 	if m.options.Tools == nil {
 		switch wsMode {
 		case types.WorkspaceModeGeneral:
-			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Cwd: p.cwd}))
+			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Roots: roots}))
 		case types.WorkspaceModeCoding:
 			packs = append(packs,
-				tools.CreateWorkspacePack(tools.CodingOptions{Cwd: p.cwd}),
-				tools.CreateExecPack(tools.CodingOptions{Cwd: p.cwd}),
+				tools.CreateWorkspacePack(tools.CodingOptions{Roots: roots}),
+				tools.CreateExecPack(tools.CodingOptions{Roots: roots}),
 			)
 		}
 	}
@@ -1151,12 +1153,9 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 
 	var skills []core.SkillEntry
 	if !m.options.DisableSkills {
-		skills = discoverSessionSkills(p.cwd, m.options.SkillsDir)
+		skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(roots, m.options.SkillsDir))
 	}
-	var instructions []core.InstructionFile
-	if p.cwd != "" {
-		instructions = core.LoadInstructions(p.cwd)
-	}
+	instructions := core.LoadInstructions(roots)
 
 	var mcpConfigs []tools.McpServerConfig
 	if m.options.McpConfigFile != "" {
@@ -1262,7 +1261,7 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 		Packs:         packs,
 		Plugins:       sessionPlugins,
 		Orchestrator:  &managerOrchestratorBridge{m: m},
-		Cwd:           p.cwd,
+		Roots:         roots,
 		WorkspaceMode: wsMode,
 		AutoApprove:   m.options.AutoApprove,
 		Artifacts:     m.options.Artifacts,
@@ -1294,8 +1293,6 @@ func (m *SessionManager) start(
 	sessionID string,
 	sess *core.Session,
 	snapMgr *snapshot.Manager,
-	cwd string,
-	mode types.WorkspaceMode,
 	pendingModel string,
 ) (*ManagedSession, error) {
 	var rec *store.Recording
@@ -1304,10 +1301,10 @@ func (m *SessionManager) start(
 		id = store.NewSessionID()
 	}
 	if m.shouldSave() {
-		rec = m.options.Store.Record(sess.ProviderID(), sess.Model(), cwd, store.RecordingOptions{
+		rec = m.options.Store.Record(sess.ProviderID(), sess.Model(), sess.Roots(), store.RecordingOptions{
 			ID:            id,
 			OnError:       m.options.OnSaveError,
-			WorkspaceMode: mode,
+			WorkspaceMode: sess.WorkspaceMode(),
 		})
 		id = rec.ID
 	}
@@ -1358,7 +1355,7 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 
 	var rec *store.Recording
 	if m.shouldSave() {
-		rec, err = st.Resume(sess.ProviderID(), sess.Model(), cwd, loaded.Meta, len(sess.History()), store.RecordingOptions{
+		rec, err = st.Resume(sess.ProviderID(), sess.Model(), sess.Roots(), loaded.Meta, len(sess.History()), store.RecordingOptions{
 			WorkspaceMode: wsMode,
 			OnError:       m.options.OnSaveError,
 		})
@@ -1387,7 +1384,7 @@ func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 			ms.Recording.UpdateProvider(ev.Provider, ev.Model)
 		}
 		if ev.Type == core.EventWorkspaceChanged && ms.Recording != nil {
-			ms.Recording.UpdateWorkspace(ev.Cwd, ev.WorkspaceMode)
+			ms.Recording.UpdateWorkspace(ev.Roots, ev.WorkspaceMode)
 		}
 		switch ev.Type {
 		case core.EventStatus, core.EventApprovalRequest, core.EventApprovalResolved, core.EventProviderChanged, core.EventWorkspaceChanged:
@@ -1939,6 +1936,9 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 		if lerr != nil {
 			return nil, toManagerError(lerr)
 		}
+		if err := refuseSeveralFolders(loaded.Meta); err != nil {
+			return nil, err
+		}
 		nodeMap := nodeMapFromTree(loaded.Tree)
 		if opts.TargetNodeID != nil && *opts.TargetNodeID != "" {
 			if _, ok := nodeMap[*opts.TargetNodeID]; !ok {
@@ -2015,7 +2015,7 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 
 	var rec *store.Recording
 	if m.shouldSave() {
-		rec, err = m.options.Store.CreateFork(sess.ProviderID(), sess.Model(), cwd, treePrefix, origin, store.RecordingOptions{
+		rec, err = m.options.Store.CreateFork(sess.ProviderID(), sess.Model(), sess.Roots(), treePrefix, origin, store.RecordingOptions{
 			ID:            newID,
 			OnError:       m.options.OnSaveError,
 			WorkspaceMode: wsMode,

@@ -48,7 +48,7 @@ func TestParseAndDiscoverSkillsProgressiveDisclosure(t *testing.T) {
 	mustWrite(filepath.Join(userDir, "deploy", "SKILL.md"), []byte("---\ndescription: User deploy should be shadowed\n---\n# User Deploy\n"))
 	mustWrite(filepath.Join(userDir, "triage", "SKILL.md"), []byte("---\ndescription: Investigate production alerts\n---\n# Triage Steps\n"))
 
-	discovered := DiscoverSkills(DefaultWorkspaceSkillRoots(cwd, userDir))
+	discovered := DiscoverSkills(DefaultWorkspaceSkillRoots(types.SingleRoot(cwd), userDir))
 	if len(discovered) != 2 {
 		t.Fatalf("expected 2 skills, got %d: %+v", len(discovered), discovered)
 	}
@@ -107,7 +107,7 @@ func TestParseAndDiscoverSkillsProgressiveDisclosure(t *testing.T) {
 	sess, err := NewSession(SessionOptions{
 		Providers: makeTestRegistry(sp),
 		Provider:  "scripted",
-		Cwd:       cwd,
+		Roots:     types.SingleRoot(cwd),
 		Skills:    discovered,
 	})
 	if err != nil {
@@ -215,7 +215,7 @@ func TestWorkspaceSkillRootsAreNotReachedThroughLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		linkDir(t, outside, filepath.Join(cwd, parent))
-		found := DiscoverSkills(DefaultWorkspaceSkillRoots(cwd, filepath.Join(linkedHome, "skills")))
+		found := DiscoverSkills(DefaultWorkspaceSkillRoots(types.SingleRoot(cwd), filepath.Join(linkedHome, "skills")))
 		if len(found) != 1 || found[0].Name != "mine" {
 			t.Errorf("with %s linked out of the workspace, discovered %+v; want only the user's skill", parent, found)
 		}
@@ -231,7 +231,7 @@ func TestWorkspaceSkillRootsAreNotReachedThroughLinks(t *testing.T) {
 	}
 	linkedWs := filepath.Join(root, "linked-ws")
 	linkDir(t, cwd, linkedWs)
-	if found := DiscoverSkills(DefaultWorkspaceSkillRoots(linkedWs, "")); len(found) != 1 || found[0].Name != "own" {
+	if found := DiscoverSkills(DefaultWorkspaceSkillRoots(types.SingleRoot(linkedWs), "")); len(found) != 1 || found[0].Name != "own" {
 		t.Errorf("in a linked workspace, discovered %+v; want its own skill", found)
 	}
 }

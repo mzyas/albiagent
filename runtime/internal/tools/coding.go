@@ -84,26 +84,49 @@ func readFileHead(path, name string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, limit))
 }
 
-func requireToolCwd(boundCwd, ctxCwd string) (string, error) {
-	if strings.TrimSpace(boundCwd) != "" {
-		return boundCwd, nil
+var errNoWorkspace = errors.New("This tool requires a workspace directory (cwd).")
+
+// toolRoots is the folders a tool works in: those it was made for, else the session's.
+func toolRoots(bound, session []types.WorkspaceRoot) []types.WorkspaceRoot {
+	if len(bound) > 0 {
+		return bound
 	}
-	if strings.TrimSpace(ctxCwd) != "" {
-		return ctxCwd, nil
+	return session
+}
+
+// toolPath resolves a path given to a tool. shown is what the result calls it: the path as it was given or, in a
+// session with several folders, one that starts with the folder's name.
+func toolPath(roots []types.WorkspaceRoot, given string) (abs, shown string, err error) {
+	resolved, err := ResolveWorkspacePath(roots, given)
+	if err != nil {
+		return "", "", err
 	}
-	return "", errors.New("This tool requires a workspace directory (cwd).")
+	if len(roots) > 1 {
+		given = resolved.String()
+	}
+	return resolved.Abs, given, nil
 }
 
 // CodingOptions configures CreateCodingTools and CreateCodingPack.
 type CodingOptions struct {
-	Cwd             string
+	// Roots are the folders the tools work in. Tools made without any use those of the session that calls them.
+	Roots           []types.WorkspaceRoot
 	CommandTimeout  time.Duration
 	MaxCommandBytes int
 }
 
-// CreateWorkspaceTools builds the 5 ResolveInside-sandboxed workspace filesystem tools.
+// CreateWorkspaceTools builds the 5 workspace filesystem tools, sandboxed by ResolveWorkspacePath. With several folders
+// they are described differently: every path starts with the name of one.
 func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
-	boundCwd := opts.Cwd
+	pathNote := "Path relative to the workspace root"
+	listNote := "Directory relative to the workspace root"
+	searchNote := "File or directory to search, relative to the workspace root"
+	if len(opts.Roots) > 1 {
+		names := types.RootNames(opts.Roots)
+		pathNote = fmt.Sprintf("Path that starts with the name of a workspace folder (%s), such as `%s/README.md`", names, opts.Roots[0].Name)
+		listNote = fmt.Sprintf("Directory, starting with the name of a workspace folder (%s); `.` lists the folders", names)
+		searchNote = fmt.Sprintf("File or directory to search, starting with the name of a workspace folder (%s); `.` searches all of them", names)
+	}
 
 	readFileTool := &core.Tool{
 		Name:         "read_file",
@@ -116,29 +139,24 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 			"properties": map[string]any{
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Path relative to the workspace root",
+					"description": pathNote,
 				},
 			},
 			"required":             []string{"path"},
 			"additionalProperties": false,
 		},
 		Run: func(_ context.Context, input map[string]any, tctx core.ToolContext) (types.ToolOutput, error) {
-			root, err := requireToolCwd(boundCwd, tctx.Cwd)
+			target, shown, err := toolPath(toolRoots(opts.Roots, tctx.Roots), core.InputString(input, "path"))
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
-			rel := core.InputString(input, "path")
-			target, err := ResolveInside(root, rel)
-			if err != nil {
-				return types.ToolOutput{}, err
-			}
-			raw, err := readFileHead(target, rel, readFileBytes)
+			raw, err := readFileHead(target, shown, readFileBytes)
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
 			// What grep skips as binary.
 			if bytes.IndexByte(raw[:min(len(raw), BinaryProbeBytes)], 0) >= 0 {
-				return types.ToolOutput{}, fmt.Errorf("%s is not a text file (it contains NUL bytes).", rel)
+				return types.ToolOutput{}, fmt.Errorf("%s is not a text file (it contains NUL bytes).", shown)
 			}
 			return types.ToolOutput{Text: clipToolText(string(raw), MaxReadChars)}, nil
 		},
@@ -156,21 +174,21 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 				"path": map[string]any{
 					"type":        "string",
 					"default":     ".",
-					"description": "Directory relative to the workspace root",
+					"description": listNote,
 				},
 			},
 			"additionalProperties": false,
 		},
 		Run: func(_ context.Context, input map[string]any, tctx core.ToolContext) (types.ToolOutput, error) {
-			root, err := requireToolCwd(boundCwd, tctx.Cwd)
-			if err != nil {
-				return types.ToolOutput{}, err
+			roots, given := toolRoots(opts.Roots, tctx.Roots), core.InputString(input, "path")
+			if len(roots) > 1 && isWorkspaceTop(given) {
+				lines := make([]string, len(roots))
+				for i, r := range roots {
+					lines[i] = r.Name + "/"
+				}
+				return types.ToolOutput{Text: strings.Join(lines, "\n")}, nil
 			}
-			rel := core.InputString(input, "path")
-			if rel == "" {
-				rel = "."
-			}
-			target, err := ResolveInside(root, rel)
+			target, _, err := toolPath(roots, given)
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
@@ -212,7 +230,7 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 				"path": map[string]any{
 					"type":        "string",
 					"default":     ".",
-					"description": "File or directory to search, relative to the workspace root",
+					"description": searchNote,
 				},
 				"include": map[string]any{
 					"type":        "string",
@@ -227,21 +245,25 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 			"additionalProperties": false,
 		},
 		Run: func(ctx context.Context, input map[string]any, tctx core.ToolContext) (types.ToolOutput, error) {
-			root, err := requireToolCwd(boundCwd, tctx.Cwd)
-			if err != nil {
-				return types.ToolOutput{}, err
-			}
-			rel := core.InputString(input, "path")
-			if rel == "" {
-				rel = "."
-			}
-			target, err := ResolveInside(root, rel)
-			if err != nil {
-				return types.ToolOutput{}, err
+			roots, given := toolRoots(opts.Roots, tctx.Roots), core.InputString(input, "path")
+			var targets []SearchTarget
+			if len(roots) > 1 && isWorkspaceTop(given) {
+				for _, r := range roots {
+					targets = append(targets, SearchTarget{Path: r.Path, Below: r.Name})
+				}
+			} else {
+				resolved, err := ResolveWorkspacePath(roots, given)
+				if err != nil {
+					return types.ToolOutput{}, err
+				}
+				name := resolved.Rel
+				if len(roots) > 1 {
+					name = resolved.String()
+				}
+				targets = []SearchTarget{{Path: resolved.Abs, Name: name}}
 			}
 			res, err := RunSearch(ctx, SearchOptions{
-				Target:     target,
-				Root:       root,
+				Targets:    targets,
 				Pattern:    core.InputString(input, "pattern"),
 				IgnoreCase: core.InputBool(input, "ignore_case", false),
 				Include:    core.InputString(input, "include"),
@@ -265,7 +287,7 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 			"properties": map[string]any{
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Path relative to the workspace root",
+					"description": pathNote,
 				},
 				"contents": map[string]any{
 					"type": "string",
@@ -275,13 +297,8 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 			"additionalProperties": false,
 		},
 		Run: func(_ context.Context, input map[string]any, tctx core.ToolContext) (types.ToolOutput, error) {
-			root, err := requireToolCwd(boundCwd, tctx.Cwd)
-			if err != nil {
-				return types.ToolOutput{}, err
-			}
-			rel := core.InputString(input, "path")
 			contents := core.InputString(input, "contents")
-			target, err := ResolveInside(root, rel)
+			target, shown, err := toolPath(toolRoots(opts.Roots, tctx.Roots), core.InputString(input, "path"))
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
@@ -291,7 +308,7 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 			if err := os.WriteFile(target, []byte(contents), 0o644); err != nil {
 				return types.ToolOutput{}, err
 			}
-			return types.ToolOutput{Text: fmt.Sprintf("wrote %d chars to %s", len([]rune(contents)), rel)}, nil
+			return types.ToolOutput{Text: fmt.Sprintf("wrote %d chars to %s", len([]rune(contents)), shown)}, nil
 		},
 	}
 
@@ -306,7 +323,7 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 			"properties": map[string]any{
 				"path": map[string]any{
 					"type":        "string",
-					"description": "Path relative to the workspace root",
+					"description": pathNote,
 				},
 				"old_string": map[string]any{
 					"type":        "string",
@@ -326,24 +343,19 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 			"additionalProperties": false,
 		},
 		Run: func(_ context.Context, input map[string]any, tctx core.ToolContext) (types.ToolOutput, error) {
-			root, err := requireToolCwd(boundCwd, tctx.Cwd)
+			target, shown, err := toolPath(toolRoots(opts.Roots, tctx.Roots), core.InputString(input, "path"))
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
-			rel := core.InputString(input, "path")
-			target, err := ResolveInside(root, rel)
-			if err != nil {
-				return types.ToolOutput{}, err
-			}
-			buf, err := readFileHead(target, rel, MaxEditBytes+1)
+			buf, err := readFileHead(target, shown, MaxEditBytes+1)
 			if err != nil {
 				return types.ToolOutput{}, err
 			}
 			if len(buf) > MaxEditBytes {
-				return types.ToolOutput{}, fmt.Errorf("%s is too large to edit (limit %d bytes).", rel, MaxEditBytes)
+				return types.ToolOutput{}, fmt.Errorf("%s is too large to edit (limit %d bytes).", shown, MaxEditBytes)
 			}
 			if bytes.IndexByte(buf, 0) >= 0 || !utf8.Valid(buf) {
-				return types.ToolOutput{}, fmt.Errorf("%s is not a UTF-8 text file, so it cannot be edited safely.", rel)
+				return types.ToolOutput{}, fmt.Errorf("%s is not a UTF-8 text file, so it cannot be edited safely.", shown)
 			}
 			edit, err := ApplyEdit(
 				string(buf),
@@ -358,9 +370,9 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 				return types.ToolOutput{}, err
 			}
 			if edit.Count == 1 {
-				return types.ToolOutput{Text: fmt.Sprintf("Edited %s: replaced 1 occurrence at line %d.", rel, edit.Line)}, nil
+				return types.ToolOutput{Text: fmt.Sprintf("Edited %s: replaced 1 occurrence at line %d.", shown, edit.Line)}, nil
 			}
-			return types.ToolOutput{Text: fmt.Sprintf("Edited %s: replaced %d occurrences (the first at line %d).", rel, edit.Count, edit.Line)}, nil
+			return types.ToolOutput{Text: fmt.Sprintf("Edited %s: replaced %d occurrences (the first at line %d).", shown, edit.Count, edit.Line)}, nil
 		},
 	}
 
@@ -369,7 +381,6 @@ func CreateWorkspaceTools(opts CodingOptions) []*core.Tool {
 
 // CreateExecTools builds the workspace shell execution tool (`run_command`).
 func CreateExecTools(opts CodingOptions) []*core.Tool {
-	boundCwd := opts.Cwd
 	cmdTimeout := opts.CommandTimeout
 	if cmdTimeout <= 0 {
 		cmdTimeout = DefaultCommandTimeout
@@ -379,33 +390,57 @@ func CreateExecTools(opts CodingOptions) []*core.Tool {
 		maxCmdBytes = DefaultMaxCommandBytes
 	}
 
+	description := "Run a shell command in the workspace root (60s timeout). Returns stdout, stderr and the exit code."
+	properties := map[string]any{
+		"command": map[string]any{"type": "string"},
+	}
+	required := []string{"command"}
+	if len(opts.Roots) > 1 {
+		description = "Run a shell command in a workspace folder (60s timeout). Returns stdout, stderr and the exit code."
+		properties["cwd"] = map[string]any{
+			"type": "string",
+			"description": fmt.Sprintf("Where to run it: the name of a workspace folder (%s) or a directory below one, such as `%s/src`",
+				types.RootNames(opts.Roots), opts.Roots[0].Name),
+		}
+		required = append(required, "cwd")
+	}
+
 	runCommandTool := &core.Tool{
 		Name:         "run_command",
-		Description:  "Run a shell command in the workspace root (60s timeout). Returns stdout, stderr and the exit code.",
+		Description:  description,
 		Risk:         core.RiskExec,
 		Capabilities: []core.ToolCapability{core.CapExec},
 		Concurrency:  core.ConcurrencySequential,
 		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"command": map[string]any{"type": "string"},
-			},
-			"required":             []string{"command"},
+			"type":                 "object",
+			"properties":           properties,
+			"required":             required,
 			"additionalProperties": false,
 		},
 		Run: func(ctx context.Context, input map[string]any, tctx core.ToolContext) (types.ToolOutput, error) {
-			root, err := requireToolCwd(boundCwd, tctx.Cwd)
-			if err != nil {
-				return types.ToolOutput{}, err
+			roots := toolRoots(opts.Roots, tctx.Roots)
+			dir := types.RootsCwd(roots)
+			switch {
+			case dir == "":
+				return types.ToolOutput{}, errNoWorkspace
+			case len(roots) > 1:
+				var shown string
+				var err error
+				if dir, shown, err = toolPath(roots, core.InputString(input, "cwd")); err != nil {
+					return types.ToolOutput{}, err
+				}
+				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+					return types.ToolOutput{}, fmt.Errorf("%s is not a folder.", shown)
+				}
 			}
-			return executeShellCommand(ctx, root, core.InputString(input, "command"), cmdTimeout, maxCmdBytes, tctx.OnUpdate)
+			return executeShellCommand(ctx, dir, core.InputString(input, "command"), cmdTimeout, maxCmdBytes, tctx.OnUpdate)
 		},
 	}
 
 	return []*core.Tool{runCommandTool}
 }
 
-// CreateCodingTools builds the 6 workspace coding tools optionally bound to opts.Cwd.
+// CreateCodingTools builds the 6 workspace coding tools optionally bound to opts.Roots.
 func CreateCodingTools(opts CodingOptions) []*core.Tool {
 	out := CreateWorkspaceTools(opts)
 	out = append(out, CreateExecTools(opts)...)
@@ -622,46 +657,58 @@ func executeShellCommand(
 	return types.ToolOutput{Text: clipToolText(fmt.Sprintf("exit %s\n%s\n[stderr]\n%s", exitCodeStr, stdoutText, errDetail), MaxToolOutputChars)}, nil
 }
 
-// CreateWorkspacePack packages CreateWorkspaceTools (5 ResolveInside-sandboxed FS tools, no exec)
-// as a mountable CapabilityPack bound to opts.Cwd.
+// CreateWorkspacePack packages CreateWorkspaceTools (5 sandboxed FS tools, no exec) as a mountable CapabilityPack bound
+// to opts.Roots.
 func CreateWorkspacePack(opts CodingOptions) *core.CapabilityPack {
+	const use = "Use the workspace tools to read, organize, and save intermediate drafts or final outputs (such as Markdown, HTML, JSON, CSV, or text files) inside %s. Shell command execution is not enabled in this workspace."
 	return &core.CapabilityPack{
 		ID:          "workspace",
 		Description: "Read, search, organize, and write files inside a workspace directory.",
 		Tools:       CreateWorkspaceTools(opts),
-		Prompt: fmt.Sprintf(
-			"Workspace: %s (platform: %s). Use the workspace tools to read, organize, and save intermediate drafts or final outputs (such as Markdown, HTML, JSON, CSV, or text files) inside this directory. Shell command execution is not enabled in this workspace.",
-			opts.Cwd, runtime.GOOS,
-		),
-		Resources: map[string]any{"cwd": opts.Cwd},
+		Prompt:      describeWorkspace("Workspace", opts.Roots, use),
+		Resources:   map[string]any{"cwd": types.RootsCwd(opts.Roots)},
 	}
+}
+
+// describeWorkspace is a pack's prompt: the folders, then what to do in them, with %s standing for them.
+func describeWorkspace(label string, roots []types.WorkspaceRoot, use string) string {
+	if len(roots) > 1 {
+		return core.DescribeFolders(roots) + " " + fmt.Sprintf(use, "these folders")
+	}
+	return fmt.Sprintf("%s: %s (platform: %s). ", label, types.RootsCwd(roots), runtime.GOOS) + fmt.Sprintf(use, "this directory")
 }
 
 // CreateExecPack packages CreateExecTools (`run_command`) as a mountable CapabilityPack for coding mode.
 func CreateExecPack(opts CodingOptions) *core.CapabilityPack {
+	where, verify := types.RootsCwd(opts.Roots), "use run_command to verify builds and tests"
+	if len(opts.Roots) > 1 {
+		where = "the workspace folders (" + types.RootNames(opts.Roots) + ")"
+		verify += " in the folder they belong to"
+	}
 	return &core.CapabilityPack{
 		ID:          "exec",
 		Description: "Run shell commands inside the coding workspace.",
 		Tools:       CreateExecTools(opts),
 		Prompt: fmt.Sprintf(
-			"Coding mode is enabled in %s: prefer targeted edits with edit_file after reading files, use run_command to verify builds and tests, and keep the workspace clean of stray scratch files.",
-			opts.Cwd,
+			"Coding mode is enabled in %s: prefer targeted edits with edit_file after reading files, %s, and keep the workspace clean of stray scratch files.",
+			where, verify,
 		),
 	}
 }
 
-// CreateCodingPack packages CreateCodingTools as a mountable CapabilityPack bound to opts.Cwd.
+// CreateCodingPack packages CreateCodingTools as a mountable CapabilityPack bound to opts.Roots.
 func CreateCodingPack(opts CodingOptions) *core.CapabilityPack {
 	return &core.CapabilityPack{
 		ID:          "coding",
 		Description: "Inspect, search, edit files and run commands inside a workspace directory.",
 		Tools:       CreateCodingTools(opts),
-		Prompt:      fmt.Sprintf("Coding workspace: %s (platform: %s). Use the workspace tools to inspect and change files inside this directory.", opts.Cwd, runtime.GOOS),
-		Resources:   map[string]any{"cwd": opts.Cwd},
+		Prompt:      describeWorkspace("Coding workspace", opts.Roots, "Use the workspace tools to inspect and change files inside %s."),
+		Resources:   map[string]any{"cwd": types.RootsCwd(opts.Roots)},
 	}
 }
 
-// BuiltinTools returns default unbound coding tools resolving relative to each call's ToolContext.Cwd.
+// BuiltinTools returns default unbound coding tools, which work in each call's ToolContext.Roots. Their descriptions are
+// for a session with one folder.
 func BuiltinTools() []*core.Tool {
 	return CreateCodingTools(CodingOptions{})
 }

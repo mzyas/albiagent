@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -45,9 +46,10 @@ func (s *SessionStore) file(id, ext string) (string, error) {
 }
 
 // Record creates a lazy Recording for a new session (writes nothing until the first message).
-func (s *SessionStore) Record(providerID, model, cwd string, opts RecordingOptions) *Recording {
+func (s *SessionStore) Record(providerID, model string, roots []types.WorkspaceRoot, opts RecordingOptions) *Recording {
 	now := time.Now().UnixMilli()
-	absCwd, wsMode := resolveAbsCwdAndMode(cwd, opts.WorkspaceMode)
+	cwd, several := savedRoots(roots)
+	wsMode := storedWorkspaceMode(opts.WorkspaceMode, cwd)
 	sessID := NewSessionID()
 	if strings.TrimSpace(opts.ID) != "" && IsValidID(opts.ID) {
 		sessID = opts.ID
@@ -56,8 +58,9 @@ func (s *SessionStore) Record(providerID, model, cwd string, opts RecordingOptio
 		ID:            sessID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
-		Cwd:           absCwd,
+		Cwd:           cwd,
 		WorkspaceMode: wsMode,
+		Roots:         several,
 		ForkedFrom:    cloneForkOrigin(opts.ForkedFrom),
 		Provider:      providerID,
 		Model:         model,
@@ -65,24 +68,21 @@ func (s *SessionStore) Record(providerID, model, cwd string, opts RecordingOptio
 	return newRecording(s.Dir, meta, false, 0, opts)
 }
 
-func resolveAbsCwdAndMode(cwd string, requested types.WorkspaceMode) (string, types.WorkspaceMode) {
-	absCwd := ""
-	if strings.TrimSpace(cwd) != "" {
-		var err error
-		absCwd, err = filepath.Abs(cwd)
+// savedRoots is how the folders of a session are saved: the first one as cwd, and all of them only if there are
+// several, which leaves the files of other sessions as they were before a session could have more than one.
+func savedRoots(roots []types.WorkspaceRoot) (cwd string, several []types.WorkspaceRoot) {
+	roots = slices.Clone(roots)
+	for i, r := range roots {
+		abs, err := filepath.Abs(r.Path)
 		if err != nil {
-			absCwd = filepath.Clean(cwd)
+			abs = filepath.Clean(r.Path)
 		}
+		roots[i].Path = abs
 	}
-	wsMode, err := types.ResolveWorkspaceMode(requested, absCwd)
-	if err != nil {
-		if absCwd == "" {
-			wsMode = types.WorkspaceModeNone
-		} else {
-			wsMode = types.WorkspaceModeCoding
-		}
+	if len(roots) > 1 {
+		several = roots
 	}
-	return absCwd, wsMode
+	return types.RootsCwd(roots), several
 }
 
 func cloneForkOrigin(in *types.ForkOrigin) *types.ForkOrigin {
@@ -98,12 +98,13 @@ func cloneForkOrigin(in *types.ForkOrigin) *types.ForkOrigin {
 func (s *SessionStore) CreateFork(
 	providerID string,
 	model string,
-	cwd string,
+	roots []types.WorkspaceRoot,
 	tree types.SessionTreeState,
 	forkedFrom types.ForkOrigin,
 	opts RecordingOptions,
 ) (*Recording, error) {
-	absCwd, wsMode := resolveAbsCwdAndMode(cwd, opts.WorkspaceMode)
+	cwd, several := savedRoots(roots)
+	wsMode := storedWorkspaceMode(opts.WorkspaceMode, cwd)
 	if strings.TrimSpace(forkedFrom.SessionID) == "" {
 		return nil, NewError(ErrInvalidID, "Fork origin session id is required.")
 	}
@@ -127,8 +128,9 @@ func (s *SessionStore) CreateFork(
 		V:             FormatVersion,
 		ID:            newID,
 		CreatedAt:     now,
-		Cwd:           absCwd,
+		Cwd:           cwd,
 		WorkspaceMode: wsMode,
+		Roots:         several,
 		ForkedFrom:    origin,
 	})
 	if err != nil {
@@ -200,8 +202,9 @@ func (s *SessionStore) CreateFork(
 		ID:            newID,
 		CreatedAt:     now,
 		UpdatedAt:     now,
-		Cwd:           absCwd,
+		Cwd:           cwd,
 		WorkspaceMode: wsMode,
+		Roots:         several,
 		ForkedFrom:    origin,
 		Title:         title,
 		Provider:      providerID,
@@ -219,9 +222,9 @@ func (s *SessionStore) CreateFork(
 	return rec, nil
 }
 
-// Resume creates a Recording that appends new events to an already-saved session file. cwd and opts.WorkspaceMode are
+// Resume creates a Recording that appends new events to an already-saved session file. roots and opts.WorkspaceMode are
 // the workspace the session goes on in; one that differs from meta's is saved right away.
-func (s *SessionStore) Resume(providerID, model, cwd string, meta SessionMeta, activeCount int, opts RecordingOptions) (*Recording, error) {
+func (s *SessionStore) Resume(providerID, model string, roots []types.WorkspaceRoot, meta SessionMeta, activeCount int, opts RecordingOptions) (*Recording, error) {
 	if err := AssertValidID(meta.ID); err != nil {
 		return nil, err
 	}
@@ -232,7 +235,7 @@ func (s *SessionStore) Resume(providerID, model, cwd string, meta SessionMeta, a
 		meta.Model = model
 	}
 	rec := newRecording(s.Dir, meta, true, activeCount, opts)
-	rec.UpdateWorkspace(cwd, opts.WorkspaceMode)
+	rec.UpdateWorkspace(roots, opts.WorkspaceMode)
 	return rec, nil
 }
 
@@ -264,6 +267,7 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 	lastAt := header.CreatedAt
 	cwd := header.Cwd
 	wsMode := header.WorkspaceMode
+	roots := header.Roots
 	explicitTitle := ""
 	hasExplicitTitle := false
 
@@ -347,6 +351,10 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 			lastAt = rec.At
 			cwd = rec.Cwd
 			wsMode = rec.WorkspaceMode
+			roots = rec.Roots
+
+		case DamagedWorkspace:
+			return LoadedSession{}, errDamagedRoots
 
 		case TitleRecord:
 			explicitTitle = rec.Title
@@ -441,6 +449,7 @@ func (s *SessionStore) Load(id string) (LoadedSession, error) {
 		UpdatedAt:     lastAt,
 		Cwd:           cwd,
 		WorkspaceMode: wsMode,
+		Roots:         roots,
 		ForkedFrom:    header.ForkedFrom,
 		Title:         title,
 		Provider:      provider,

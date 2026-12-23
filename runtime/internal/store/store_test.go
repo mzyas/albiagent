@@ -273,7 +273,7 @@ func TestRecordingLazyCrashRecoveryAndBranchResume(t *testing.T) {
 	_ = os.MkdirAll(work, 0o700)
 
 	ss := NewSessionStore(sessDir)
-	rec := ss.Record("anthropic", "claude-opus-5-5", work, RecordingOptions{})
+	rec := ss.Record("anthropic", "claude-opus-5-5", types.SingleRoot(work), RecordingOptions{})
 	rec.Flush()
 	if _, err := os.Stat(sessDir); !os.IsNotExist(err) {
 		t.Fatalf("expected no directory created before first message")
@@ -338,7 +338,7 @@ func TestRecordingLazyCrashRecoveryAndBranchResume(t *testing.T) {
 	}
 
 	// Resume must insert newline before appending next record
-	resumed, err := ss.Resume("openai", "gpt-5", loaded.Meta.Cwd, loaded.Meta, len(loaded.Messages), RecordingOptions{WorkspaceMode: loaded.Meta.WorkspaceMode})
+	resumed, err := ss.Resume("openai", "gpt-5", types.SingleRoot(loaded.Meta.Cwd), loaded.Meta, len(loaded.Messages), RecordingOptions{WorkspaceMode: loaded.Meta.WorkspaceMode})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ func TestRecordingNonFatalWriteErrorAndListSortDelete(t *testing.T) {
 	var errMu sync.Mutex
 	var gotErrs []error
 	ssBad := NewSessionStore(badDir)
-	rec := ssBad.Record("anthropic", "claude-opus-5-5", root, RecordingOptions{
+	rec := ssBad.Record("anthropic", "claude-opus-5-5", types.SingleRoot(root), RecordingOptions{
 		OnError: func(err error) {
 			errMu.Lock()
 			gotErrs = append(gotErrs, err)
@@ -398,14 +398,14 @@ func TestRecordingNonFatalWriteErrorAndListSortDelete(t *testing.T) {
 	// List & Delete test
 	sessDir := filepath.Join(root, "sessions")
 	ss := NewSessionStore(sessDir)
-	r1 := ss.Record("anthropic", "m", root, RecordingOptions{})
+	r1 := ss.Record("anthropic", "m", types.SingleRoot(root), RecordingOptions{})
 	r1.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{ID: "a", At: 1000, Message: types.Message{ID: "a", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "older"}}}},
 	})
 	r1.Stop()
 
-	r2 := ss.Record("anthropic", "m", root, RecordingOptions{})
+	r2 := ss.Record("anthropic", "m", types.SingleRoot(root), RecordingOptions{})
 	r2.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{ID: "b", At: 2000, Message: types.Message{ID: "b", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "newer"}}}},
@@ -480,8 +480,8 @@ func TestWorkspaceModePersistenceAndEmptyCwd(t *testing.T) {
 	ss := NewSessionStore(sessDir)
 
 	// 1. Lazy empty-cwd session upgraded before first write stays clean until first message
-	rLazy := ss.Record("anthropic", "claude-opus-5-5", "", RecordingOptions{WorkspaceMode: types.WorkspaceModeNone})
-	rLazy.UpdateWorkspace(ws, types.WorkspaceModeGeneral)
+	rLazy := ss.Record("anthropic", "claude-opus-5-5", nil, RecordingOptions{WorkspaceMode: types.WorkspaceModeNone})
+	rLazy.UpdateWorkspace(types.SingleRoot(ws), types.WorkspaceModeGeneral)
 	rLazy.Flush()
 	if _, err := os.Stat(filepath.Join(sessDir, rLazy.ID+".jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("expected no file before first message")
@@ -504,7 +504,7 @@ func TestWorkspaceModePersistenceAndEmptyCwd(t *testing.T) {
 	}
 
 	// 2. Empty-cwd session written first, then attached (general) and upgraded (coding)
-	r := ss.Record("anthropic", "claude-opus-5-5", "", RecordingOptions{WorkspaceMode: types.WorkspaceModeNone})
+	r := ss.Record("anthropic", "claude-opus-5-5", nil, RecordingOptions{WorkspaceMode: types.WorkspaceModeNone})
 	r.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{
@@ -522,9 +522,9 @@ func TestWorkspaceModePersistenceAndEmptyCwd(t *testing.T) {
 		t.Fatalf("expected empty none meta, got %+v", loadedEmpty.Meta)
 	}
 
-	r.UpdateWorkspace(ws, types.WorkspaceModeGeneral)
+	r.UpdateWorkspace(types.SingleRoot(ws), types.WorkspaceModeGeneral)
 	r.Flush()
-	r.UpdateWorkspace(ws, types.WorkspaceModeCoding)
+	r.UpdateWorkspace(types.SingleRoot(ws), types.WorkspaceModeCoding)
 	r.Stop()
 
 	// Delete <id>.json cache to force full JSONL replay.
@@ -568,7 +568,7 @@ func TestCreateForkAndInsertMessageColdReplay(t *testing.T) {
 		},
 	}
 	origin := types.ForkOrigin{SessionID: "parent-sess-1", NodeID: "n2", At: 300}
-	rec, err := ss.CreateFork("openai", "gpt-5", ws, tree, origin, RecordingOptions{WorkspaceMode: types.WorkspaceModeGeneral})
+	rec, err := ss.CreateFork("openai", "gpt-5", types.SingleRoot(ws), tree, origin, RecordingOptions{WorkspaceMode: types.WorkspaceModeGeneral})
 	if err != nil {
 		t.Fatalf("CreateFork failed: %v", err)
 	}
@@ -610,7 +610,7 @@ func TestRenameTitlePersistenceAcrossLiveAndDiskSessions(t *testing.T) {
 	ss := NewSessionStore(sessDir)
 
 	// 1. Live session with messages: UpdateTitle preserves UpdatedAt and survives later messages + cache loss.
-	rec := ss.Record("anthropic", "claude-opus-5-5", root, RecordingOptions{})
+	rec := ss.Record("anthropic", "claude-opus-5-5", types.SingleRoot(root), RecordingOptions{})
 	rec.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{
@@ -652,7 +652,7 @@ func TestRenameTitlePersistenceAcrossLiveAndDiskSessions(t *testing.T) {
 	}
 
 	// 2. Brand-new lazy empty session renamed before any message still materializes header + title.
-	emptyRec := ss.Record("openai", "gpt-5", root, RecordingOptions{})
+	emptyRec := ss.Record("openai", "gpt-5", types.SingleRoot(root), RecordingOptions{})
 	emptyRec.UpdateTitle("Empty scratchpad")
 	emptyRec.Stop()
 	loadedEmpty, err := ss.Load(emptyRec.ID)
@@ -704,7 +704,7 @@ func TestCompactionRecordKeepsOriginIDs(t *testing.T) {
 	work := filepath.Join(root, "work")
 	_ = os.MkdirAll(work, 0o700)
 	ss := NewSessionStore(filepath.Join(root, "sessions"))
-	rec := ss.Record("anthropic", "claude-opus-5-5", work, RecordingOptions{})
+	rec := ss.Record("anthropic", "claude-opus-5-5", types.SingleRoot(work), RecordingOptions{})
 
 	msg := func(id, role, text string) types.Message {
 		return types.Message{ID: id, Role: role, Content: []types.ContentPart{{Type: "text", Text: text}}}

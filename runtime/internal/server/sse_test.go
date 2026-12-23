@@ -36,7 +36,7 @@ func (p deltaBurst) RunTurn(_ context.Context, _ types.TurnRequest, onEvent func
 
 func startBurstServer(t *testing.T, p deltaBurst) (*core.Session, *PanelServer) {
 	t.Helper()
-	sess, err := core.NewSession(core.SessionOptions{Providers: makeServerScriptedRegistry(p), Provider: "burst", Cwd: t.TempDir()})
+	sess, err := core.NewSession(core.SessionOptions{Providers: makeServerScriptedRegistry(p), Provider: "burst", Roots: types.SingleRoot(t.TempDir())})
 	if err != nil {
 		t.Fatal(err)
 	}
