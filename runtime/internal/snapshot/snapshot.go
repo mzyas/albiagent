@@ -13,11 +13,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/fsutil"
+	"github.com/mzyas/albiagent/runtime/internal/tools"
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
@@ -39,18 +41,68 @@ type FileDiffEntry struct {
 	Action FileChangeAction `json:"action"`
 }
 
+// Changes are what restoring a snapshot changes, or would change.
+type Changes struct {
+	Files []FileDiffEntry
+	// Partial reports that some files can't be restored, or were changed without having been saved. Only the backend
+	// knows: a warning alone doesn't mean it.
+	Partial  bool
+	Warnings []string
+}
+
 // SnapshotMeta records one captured workspace state tied to a conversation node or pre-rollback point.
 type SnapshotMeta struct {
-	ID       string                    `json:"id"`
-	NodeID   string                    `json:"nodeId"`
-	Phase    string                    `json:"phase"` // "before_turn" | "after_turn" | "pre_rollback"
-	At       int64                     `json:"at"`
-	Cwd      string                    `json:"cwd"`
+	ID     string `json:"id"`
+	NodeID string `json:"nodeId"`
+	Phase  string `json:"phase"` // "before_turn" | "after_turn" | "pre_rollback"
+	At     int64  `json:"at"`
+	// Folders are all the folders of the session, in its order. A snapshot of only some of them is never kept.
+	Folders []FolderState `json:"folders"`
+}
+
+// FolderState is what a snapshot knows about one folder.
+type FolderState struct {
+	types.WorkspaceRoot
 	Backend  types.SnapshotBackendKind `json:"backend"`
 	TreeHash string                    `json:"treeHash,omitempty"`
 	OpIndex  int                       `json:"opIndex,omitempty"`
 	Partial  bool                      `json:"partial,omitempty"`
 	Warnings []string                  `json:"warnings,omitempty"`
+}
+
+// Backend is how the files were saved. If that differs between the folders it is the file backup, which covers less.
+func (s SnapshotMeta) Backend() types.SnapshotBackendKind {
+	var kind types.SnapshotBackendKind
+	for _, f := range s.Folders {
+		if kind != types.SnapshotBackendFile {
+			kind = f.Backend
+		}
+	}
+	return kind
+}
+
+// Partial reports whether some changes to the files can't be rolled back.
+func (s SnapshotMeta) Partial() bool {
+	return slices.ContainsFunc(s.Folders, func(f FolderState) bool { return f.Partial })
+}
+
+// Warnings are those of all folders.
+func (s SnapshotMeta) Warnings() []string {
+	var out []string
+	for _, f := range s.Folders {
+		for _, text := range f.Warnings {
+			out = append(out, about(len(s.Folders), f.WorkspaceRoot)+text)
+		}
+	}
+	return out
+}
+
+// about is what a message about root starts with. The only folder of a session is never named.
+func about(folders int, root types.WorkspaceRoot) string {
+	if folders < 2 {
+		return ""
+	}
+	return root.Name + ": "
 }
 
 // RestoreResult summarizes a workspace restore operation and its safety undo snapshot.
@@ -67,6 +119,10 @@ type ManagerOptions struct {
 	MaxFileBytes int64
 }
 
+// manifestVersion is of the manifest and of the folders beside it, each named by the position of the workspace folder
+// whose files it holds. Snapshots of another version are not used.
+const manifestVersion = 2
+
 type manifestDisk struct {
 	V         int            `json:"v"`
 	Snapshots []SnapshotMeta `json:"snapshots"`
@@ -74,10 +130,13 @@ type manifestDisk struct {
 
 type backend interface {
 	Kind() types.SnapshotBackendKind
-	CaptureBeforeTurn(ctx context.Context) (treeHash string, opIndex int, partial bool, warnings []string, err error)
-	CaptureAfterTurn(ctx context.Context, sinceOp int) (treeHash string, opIndex int, partial bool, warnings []string, err error)
-	Diff(ctx context.Context, snap SnapshotMeta) ([]FileDiffEntry, []string, error)
-	Restore(ctx context.Context, snap SnapshotMeta) (undoTree string, undoOp int, files []FileDiffEntry, warnings []string, err error)
+	// Capture saves the folder as it is now. Given an earlier state, it also says which changes since then it missed.
+	Capture(ctx context.Context, since *FolderState) (FolderState, error)
+	// Diff lists what Restore would change.
+	Diff(ctx context.Context, target FolderState) (Changes, error)
+	// Restore makes the folder, which has just been captured as now, what it was in target. If it fails, restoring now
+	// undoes what it did.
+	Restore(ctx context.Context, now, target FolderState) (Changes, error)
 }
 
 // Manager coordinates workspace snapshot capture and restoration for a single Session.
@@ -90,7 +149,9 @@ type Manager struct {
 	loaded    bool
 	snapshots []SnapshotMeta
 	byNode    map[string][]SnapshotMeta
-	backends  map[string]backend // keyed by cleaned cwd
+	// backends are by the position of the folder, which also says where its files are saved: a session never changes the
+	// order of its folders, and every other name for one could clash with that of another.
+	backends map[int]backend
 }
 
 // NewManager creates a snapshot Manager storing session snapshots under opts.Dir/<sessionID>.
@@ -104,7 +165,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		sessionID:    opts.SessionID,
 		maxFileBytes: maxBytes,
 		byNode:       make(map[string][]SnapshotMeta),
-		backends:     make(map[string]backend),
+		backends:     make(map[int]backend),
 	}
 }
 
@@ -140,7 +201,7 @@ func (m *Manager) ensureLoadedLocked() {
 		return
 	}
 	var disk manifestDisk
-	if err := json.Unmarshal(data, &disk); err != nil {
+	if err := json.Unmarshal(data, &disk); err != nil || disk.V != manifestVersion {
 		return
 	}
 	m.snapshots = disk.Snapshots
@@ -160,161 +221,150 @@ func (m *Manager) persistLocked() error {
 	if strings.TrimSpace(m.dir) == "" || strings.TrimSpace(m.sessionID) == "" {
 		return nil
 	}
-	encoded, err := fsutil.MarshalJSONIndentNoEscape(manifestDisk{V: 1, Snapshots: m.snapshots}, "", "  ")
+	encoded, err := fsutil.MarshalJSONIndentNoEscape(manifestDisk{V: manifestVersion, Snapshots: m.snapshots}, "", "  ")
 	if err != nil {
 		return err
 	}
 	return fsutil.WriteFileAtomic(m.manifestPath(), encoded)
 }
 
-func (m *Manager) resolveBackend(ctx context.Context, cwd string) (backend, string, error) {
-	trimmed := strings.TrimSpace(cwd)
-	if trimmed == "" {
-		return nil, "", nil
-	}
-	absCwd, err := filepath.Abs(trimmed)
-	if err != nil {
-		absCwd = filepath.Clean(trimmed)
-	}
+// resolveBackend returns the backend of the folder at pos in the session's folders. Which kind it is gets decided once.
+func (m *Manager) resolveBackend(ctx context.Context, pos int, path string) backend {
 	m.mu.Lock()
-	if b, ok := m.backends[absCwd]; ok {
-		m.mu.Unlock()
-		return b, absCwd, nil
-	}
+	be, ok := m.backends[pos]
 	m.mu.Unlock()
+	if ok {
+		return be
+	}
 
-	var chosen backend
-	if gitBe, ok := newGitShadowBackend(ctx, absCwd, m.sessionDir(), m.maxFileBytes); ok {
-		chosen = gitBe
+	store := filepath.Join(m.sessionDir(), strconv.Itoa(pos))
+	if gitBe, ok := newGitShadowBackend(ctx, path, store, m.maxFileBytes); ok {
+		be = gitBe
 	} else {
-		chosen = newFileBackupBackend(absCwd, m.sessionDir(), m.maxFileBytes)
+		be = newFileBackupBackend(path, store, m.maxFileBytes)
 	}
 
 	m.mu.Lock()
-	if existing, ok := m.backends[absCwd]; ok {
-		m.mu.Unlock()
-		return existing, absCwd, nil
+	defer m.mu.Unlock()
+	if existing, ok := m.backends[pos]; ok {
+		return existing
 	}
-	m.backends[absCwd] = chosen
-	m.mu.Unlock()
-	return chosen, absCwd, nil
+	m.backends[pos] = be
+	return be
+}
+
+// eachFolder runs do for all folders at once and returns the first error in their order.
+func eachFolder(roots []types.WorkspaceRoot, do func(i int, root types.WorkspaceRoot) error) error {
+	errs := make([]error, len(roots))
+	var wg sync.WaitGroup
+	for i, root := range roots {
+		wg.Go(func() { errs[i] = do(i, root) })
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return fmt.Errorf("%s%w", about(len(roots), roots[i]), err)
+		}
+	}
+	return nil
 }
 
 // CaptureBeforeTurn records a workspace baseline snapshot associated with userNodeID.
-func (m *Manager) CaptureBeforeTurn(ctx context.Context, cwd, userNodeID string) (SnapshotMeta, error) {
-	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(userNodeID) == "" {
+func (m *Manager) CaptureBeforeTurn(ctx context.Context, roots []types.WorkspaceRoot, userNodeID string) (SnapshotMeta, error) {
+	if len(roots) == 0 || strings.TrimSpace(userNodeID) == "" {
 		return SnapshotMeta{}, nil
 	}
-	be, absCwd, err := m.resolveBackend(ctx, cwd)
-	if err != nil || be == nil {
-		return SnapshotMeta{}, err
-	}
-	treeHash, opIdx, partial, warnings, err := be.CaptureBeforeTurn(ctx)
-	if err != nil {
-		return SnapshotMeta{}, err
-	}
-	meta := SnapshotMeta{
-		ID:       newSnapshotID(),
-		NodeID:   userNodeID,
-		Phase:    "before_turn",
-		At:       time.Now().UnixMilli(),
-		Cwd:      absCwd,
-		Backend:  be.Kind(),
-		TreeHash: treeHash,
-		OpIndex:  opIdx,
-		Partial:  partial,
-		Warnings: slices.Clone(warnings),
-	}
-	return m.appendSnapshot(meta)
+	return m.capture(ctx, roots, userNodeID, "before_turn", nil)
 }
 
 // CaptureAfterTurn records a post-turn workspace snapshot after side-effecting tools run.
-func (m *Manager) CaptureAfterTurn(ctx context.Context, cwd, headNodeID string) (SnapshotMeta, error) {
-	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(headNodeID) == "" {
+func (m *Manager) CaptureAfterTurn(ctx context.Context, roots []types.WorkspaceRoot, headNodeID string) (SnapshotMeta, error) {
+	if len(roots) == 0 || strings.TrimSpace(headNodeID) == "" {
 		return SnapshotMeta{}, nil
 	}
-	be, absCwd, err := m.resolveBackend(ctx, cwd)
-	if err != nil || be == nil {
-		return SnapshotMeta{}, err
-	}
-
 	m.mu.Lock()
 	m.ensureLoadedLocked()
-	sinceOp := 0
+	before := make([]FolderState, len(roots)) // without a snapshot, from the start
 	for _, s := range slices.Backward(m.snapshots) {
-		if s.Phase == "before_turn" {
-			sinceOp = s.OpIndex
+		if s.Phase == "before_turn" && len(s.Folders) == len(roots) {
+			before = s.Folders
 			break
 		}
 	}
 	m.mu.Unlock()
+	return m.capture(ctx, roots, headNodeID, "after_turn", before)
+}
 
-	treeHash, opIdx, partial, warnings, err := be.CaptureAfterTurn(ctx, sinceOp)
+// capture saves a snapshot of all folders, or of none. It warns about the changes since before, if given, that were
+// missed.
+func (m *Manager) capture(ctx context.Context, roots []types.WorkspaceRoot, nodeID, phase string, before []FolderState) (SnapshotMeta, error) {
+	folders := make([]FolderState, len(roots))
+	err := eachFolder(roots, func(i int, root types.WorkspaceRoot) error {
+		var since *FolderState
+		if before != nil {
+			since = &before[i]
+		}
+		be := m.resolveBackend(ctx, i, root.Path)
+		state, err := be.Capture(ctx, since)
+		state.WorkspaceRoot, state.Backend = root, be.Kind()
+		folders[i] = state
+		return err
+	})
 	if err != nil {
 		return SnapshotMeta{}, err
 	}
 	meta := SnapshotMeta{
-		ID:       newSnapshotID(),
-		NodeID:   headNodeID,
-		Phase:    "after_turn",
-		At:       time.Now().UnixMilli(),
-		Cwd:      absCwd,
-		Backend:  be.Kind(),
-		TreeHash: treeHash,
-		OpIndex:  opIdx,
-		Partial:  partial,
-		Warnings: slices.Clone(warnings),
+		ID:      newSnapshotID(),
+		NodeID:  nodeID,
+		Phase:   phase,
+		At:      time.Now().UnixMilli(),
+		Folders: folders,
 	}
-	return m.appendSnapshot(meta)
-}
-
-func (m *Manager) appendSnapshot(meta SnapshotMeta) (SnapshotMeta, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureLoadedLocked()
 	m.snapshots = append(m.snapshots, meta)
 	m.rebuildIndexLocked()
-	if err := m.persistLocked(); err != nil {
-		return meta, err
-	}
-	return meta, nil
+	return meta, m.persistLocked()
 }
 
-// RecordWriteBefore records the pre-image of relPath before write_file or edit_file mutates it
-// when running under FileBackupBackend.
-func (m *Manager) RecordWriteBefore(ctx context.Context, cwd, relPath string) error {
-	be, _, err := m.resolveBackend(ctx, cwd)
-	if err != nil || be == nil {
-		return err
-	}
-	if fb, ok := be.(*fileBackupBackend); ok {
-		return fb.RecordWriteBefore(relPath)
+// RecordWriteBefore saves the file that write_file or edit_file is about to change, if its folder has a file backup.
+// path is as the tool was given it.
+func (m *Manager) RecordWriteBefore(ctx context.Context, roots []types.WorkspaceRoot, path string) error {
+	if fb, file := m.fileBackupOf(ctx, roots, path); fb != nil {
+		return fb.RecordWriteBefore(file.Abs, file.Rel)
 	}
 	return nil
 }
 
-// RecordWriteAfter records post-write file state when running under FileBackupBackend.
-func (m *Manager) RecordWriteAfter(ctx context.Context, cwd, relPath string) error {
-	be, _, err := m.resolveBackend(ctx, cwd)
-	if err != nil || be == nil {
-		return err
-	}
-	if fb, ok := be.(*fileBackupBackend); ok {
-		return fb.RecordWriteAfter(relPath)
+// RecordWriteAfter records that the tool has changed the file.
+func (m *Manager) RecordWriteAfter(ctx context.Context, roots []types.WorkspaceRoot, path string) error {
+	if fb, file := m.fileBackupOf(ctx, roots, path); fb != nil {
+		return fb.RecordWriteAfter(file.Abs, file.Rel)
 	}
 	return nil
 }
 
-// MarkExecUntracked flags partial coverage when run_command executes in a non-Git workspace.
-func (m *Manager) MarkExecUntracked(ctx context.Context, cwd, command string) error {
-	be, _, err := m.resolveBackend(ctx, cwd)
-	if err != nil || be == nil {
-		return err
+// fileBackupOf finds the file a tool means by path, and the backup of its folder. It is nil if git takes care of that
+// folder, or if there is nothing to save: the tool refuses the path as well, or the file is git's own.
+func (m *Manager) fileBackupOf(ctx context.Context, roots []types.WorkspaceRoot, path string) (*fileBackupBackend, tools.WorkspacePath) {
+	file, err := tools.ResolveWorkspacePath(roots, path)
+	if err != nil || isGitData(file.Rel) {
+		return nil, file
 	}
-	if fb, ok := be.(*fileBackupBackend); ok {
-		return fb.MarkExecUntracked(command)
-	}
-	return nil
+	fb, _ := m.resolveBackend(ctx, slices.Index(roots, file.Root), file.Root.Path).(*fileBackupBackend)
+	return fb, file
+}
+
+// MarkExecUntracked flags partial coverage when run_command executes. Whichever folder it ran in, it may have changed
+// files in any of them, and only git finds out which.
+func (m *Manager) MarkExecUntracked(ctx context.Context, roots []types.WorkspaceRoot, command string) error {
+	return eachFolder(roots, func(i int, root types.WorkspaceRoot) error {
+		if fb, ok := m.resolveBackend(ctx, i, root.Path).(*fileBackupBackend); ok {
+			return fb.MarkExecUntracked(command)
+		}
+		return nil
+	})
 }
 
 // SnapshotsByNode returns the primary snapshot metadata indexed by NodeID.
@@ -427,64 +477,118 @@ func (m *Manager) LookupForRollbackWith(branchNodeIDs []string, targetNodeID str
 	return SnapshotMeta{}, false
 }
 
-// backendFor returns the backend that can put snap's files back into cwd. A snapshot only fits the folder it was taken
-// in: anywhere else, restoring it would overwrite and delete files it knows nothing about.
-func (m *Manager) backendFor(ctx context.Context, cwd string, snap SnapshotMeta) (backend, string, error) {
-	cwd = strings.TrimSpace(cwd)
-	if cwd == "" {
-		return nil, "", errors.New("Workspace is not attached.")
+// backendsFor returns the backends that can put snap's files back into roots. A snapshot only fits the folders it was
+// taken in: anywhere else, restoring it would overwrite and delete files it knows nothing about.
+func (m *Manager) backendsFor(ctx context.Context, roots []types.WorkspaceRoot, snap SnapshotMeta) ([]backend, error) {
+	if len(roots) == 0 {
+		return nil, errors.New("Workspace is not attached.")
 	}
-	if !fsutil.SameDir(snap.Cwd, cwd) {
-		return nil, "", fmt.Errorf("This snapshot was taken in another folder (%s), so its files can't be restored here. The conversation can still be rolled back on its own.", snap.Cwd)
+	if !slices.EqualFunc(snap.Folders, roots, func(was FolderState, is types.WorkspaceRoot) bool { return fsutil.SameDir(was.Path, is.Path) }) {
+		return nil, otherFolders(snap.Folders)
 	}
-	be, absCwd, err := m.resolveBackend(ctx, cwd)
-	if err != nil {
-		return nil, "", err
+	backends := make([]backend, len(roots))
+	err := eachFolder(roots, func(i int, root types.WorkspaceRoot) error {
+		backends[i] = m.resolveBackend(ctx, i, root.Path)
+		if was, is := snap.Folders[i].Backend, backends[i].Kind(); was != is {
+			return fmt.Errorf("Snapshot backend mismatch (%s vs %s).", was, is)
+		}
+		return nil
+	})
+	return backends, err
+}
+
+func otherFolders(taken []FolderState) error {
+	where := "another folder"
+	paths := make([]string, len(taken))
+	for i, f := range taken {
+		paths[i] = f.Path
 	}
-	if be.Kind() != snap.Backend {
-		return nil, "", fmt.Errorf("Snapshot backend mismatch (%s vs %s).", snap.Backend, be.Kind())
+	if len(paths) > 1 {
+		where = "other folders"
 	}
-	return be, absCwd, nil
+	return fmt.Errorf("This snapshot was taken in %s (%s), so its files can't be restored here. The conversation can still be rolled back on its own.", where, strings.Join(paths, ", "))
+}
+
+// together combines the changes to all folders, with the paths the tools give the files.
+func together(roots []types.WorkspaceRoot, folders []Changes) Changes {
+	var all Changes
+	for i, c := range folders {
+		for _, f := range c.Files {
+			f.Path = tools.WorkspacePath{Root: roots[i], Rel: f.Path}.ShownIn(roots)
+			all.Files = append(all.Files, f)
+		}
+		for _, text := range c.Warnings {
+			all.Warnings = append(all.Warnings, about(len(roots), roots[i])+text)
+		}
+		all.Partial = all.Partial || c.Partial
+	}
+	return all
 }
 
 // PreviewRestore computes the exact file changes required to restore snap without modifying disk.
-func (m *Manager) PreviewRestore(ctx context.Context, cwd string, snap SnapshotMeta) ([]FileDiffEntry, []string, error) {
-	be, _, err := m.backendFor(ctx, cwd, snap)
+func (m *Manager) PreviewRestore(ctx context.Context, roots []types.WorkspaceRoot, snap SnapshotMeta) (Changes, error) {
+	backends, err := m.backendsFor(ctx, roots, snap)
 	if err != nil {
-		return nil, nil, err
+		return Changes{}, err
 	}
-	return be.Diff(ctx, snap)
+	changes := make([]Changes, len(roots))
+	err = eachFolder(roots, func(i int, _ types.WorkspaceRoot) (err error) {
+		changes[i], err = backends[i].Diff(ctx, snap.Folders[i])
+		return err
+	})
+	if err != nil {
+		return Changes{}, err
+	}
+	return together(roots, changes), nil
 }
 
-// Restore saves a safety pre_rollback undo snapshot and applies target snap onto cwd.
-func (m *Manager) Restore(ctx context.Context, cwd string, snap SnapshotMeta) (RestoreResult, error) {
-	be, absCwd, err := m.backendFor(ctx, cwd, snap)
+// Restore makes all folders what they were in snap, or none: if one fails, those already changed are put back. The
+// state from before, saved as a pre_rollback snapshot, serves for that and for undoing the restore later.
+func (m *Manager) Restore(ctx context.Context, roots []types.WorkspaceRoot, snap SnapshotMeta) (RestoreResult, error) {
+	backends, err := m.backendsFor(ctx, roots, snap)
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	undoTree, undoOp, files, warnings, err := be.Restore(ctx, snap)
+	undo, err := m.capture(ctx, roots, snap.NodeID, "pre_rollback", nil)
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	undoMeta := SnapshotMeta{
-		ID:       newSnapshotID(),
-		NodeID:   snap.NodeID,
-		Phase:    "pre_rollback",
-		At:       time.Now().UnixMilli(),
-		Cwd:      absCwd,
-		Backend:  be.Kind(),
-		TreeHash: undoTree,
-		OpIndex:  undoOp,
-		Warnings: slices.Clone(warnings),
+	changes := make([]Changes, len(roots))
+	for i, be := range backends {
+		if changes[i], err = be.Restore(ctx, undo.Folders[i], snap.Folders[i]); err != nil {
+			return RestoreResult{}, putBack(ctx, backends[:i+1], undo, err)
+		}
 	}
-	if _, err := m.appendSnapshot(undoMeta); err != nil {
-		return RestoreResult{}, err
-	}
+	all := together(roots, changes)
 	return RestoreResult{
-		UndoSnapshotID: undoMeta.ID,
-		RestoredFiles:  files,
-		Warnings:       warnings,
+		UndoSnapshotID: undo.ID,
+		RestoredFiles:  all.Files,
+		Warnings:       append(undo.Warnings(), all.Warnings...),
 	}, nil
+}
+
+// putBack undoes a restore that failed because of cause in the last of backends, and returns the error to report.
+func putBack(ctx context.Context, backends []backend, undo SnapshotMeta, cause error) error {
+	ctx = context.WithoutCancel(ctx) // that may be what made it fail
+	var stuck []types.WorkspaceRoot
+	for i, be := range backends {
+		var back Changes
+		now, err := be.Capture(ctx, nil)
+		if err == nil {
+			back, err = be.Restore(ctx, now, undo.Folders[i])
+		}
+		if err != nil || back.Partial {
+			stuck = append(stuck, undo.Folders[i].WorkspaceRoot)
+		}
+	}
+	switch {
+	case len(stuck) == 0:
+		return fmt.Errorf("Restoring the files failed, and they were put back as they were: %w", cause)
+	case len(undo.Folders) == 1:
+		return fmt.Errorf("Restoring the files failed halfway, and they could not be put back: %w", cause)
+	default:
+		return fmt.Errorf("Restoring the files failed halfway, and those in %s could not be put back: %w", types.RootNames(stuck), cause)
+	}
 }
 
 func newSnapshotID() string {

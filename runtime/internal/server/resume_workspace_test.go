@@ -103,8 +103,8 @@ func TestOpenKeepsTheSavedWorkspace(t *testing.T) {
 	}
 }
 
-// Snapshots know one folder, so until they know several no session may work in more: it could restore a file of one over
-// a file of another.
+// The /workspace/* routes know one folder, so until they know several no session may work in more: the panel would show a
+// file of one for a file of another.
 func TestSavedSessionWithSeveralFoldersIsNotOpened(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

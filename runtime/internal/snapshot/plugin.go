@@ -2,7 +2,6 @@ package snapshot
 
 import (
 	"context"
-	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
 )
@@ -28,43 +27,33 @@ func (p *snapshotPlugin) Install(_ context.Context, host core.PluginHost) error 
 	}
 	host.AddHooks(core.SessionHooks{
 		BeforeTurn: func(ctx context.Context, hctx core.BeforeTurnContext) (*core.BeforeTurnResult, error) {
-			if strings.TrimSpace(hctx.Cwd) == "" || strings.TrimSpace(hctx.UserNodeID) == "" {
-				return nil, nil
-			}
-			_, _ = p.mgr.CaptureBeforeTurn(ctx, hctx.Cwd, hctx.UserNodeID)
+			_, _ = p.mgr.CaptureBeforeTurn(ctx, hctx.Roots, hctx.UserNodeID)
 			return nil, nil
 		},
 		BeforeToolCall: func(ctx context.Context, hctx core.BeforeToolCallContext) (*core.BeforeToolCallResult, error) {
-			if strings.TrimSpace(hctx.Cwd) == "" {
-				return nil, nil
-			}
 			if hctx.Name == "write_file" || hctx.Name == "edit_file" {
-				if rel, _ := hctx.Input["path"].(string); rel != "" {
-					_ = p.mgr.RecordWriteBefore(ctx, hctx.Cwd, rel)
+				if path, _ := hctx.Input["path"].(string); path != "" {
+					_ = p.mgr.RecordWriteBefore(ctx, hctx.Roots, path)
 				}
 			}
 			return nil, nil
 		},
 		AfterToolCall: func(ctx context.Context, hctx core.AfterToolCallContext) (*core.AfterToolCallResult, error) {
-			if strings.TrimSpace(hctx.Cwd) == "" {
-				return nil, nil
-			}
 			switch hctx.Name {
 			case "write_file", "edit_file":
-				if rel, _ := hctx.Input["path"].(string); rel != "" {
-					_ = p.mgr.RecordWriteAfter(ctx, hctx.Cwd, rel)
+				if path, _ := hctx.Input["path"].(string); path != "" {
+					_ = p.mgr.RecordWriteAfter(ctx, hctx.Roots, path)
 				}
 			case "run_command":
 				cmd, _ := hctx.Input["command"].(string)
-				_ = p.mgr.MarkExecUntracked(ctx, hctx.Cwd, cmd)
+				_ = p.mgr.MarkExecUntracked(ctx, hctx.Roots, cmd)
 			}
 			return nil, nil
 		},
 		AfterTurn: func(ctx context.Context, hctx core.AfterTurnContext) error {
-			if !hctx.HadSideEffectTools || strings.TrimSpace(hctx.Cwd) == "" || strings.TrimSpace(hctx.HeadNodeID) == "" {
-				return nil
+			if hctx.HadSideEffectTools {
+				_, _ = p.mgr.CaptureAfterTurn(ctx, hctx.Roots, hctx.HeadNodeID)
 			}
-			_, _ = p.mgr.CaptureAfterTurn(ctx, hctx.Cwd, hctx.HeadNodeID)
 			return nil
 		},
 	})

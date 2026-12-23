@@ -45,11 +45,19 @@
   - 目录列表是唯一的来源，`Cwd()` 只是其中第一个；挂载之后不再变。名字由 `types.NameRoots` 取一次，随会话保存，不重算。
   - 只有一个目录时，提示词、工具 schema、工具结果和会话文件都不提它的名字，和没有多目录功能时一样；`roots` 有两个以上目录才写。改这几处时别让单目录会话跟着变。
   - 有几个目录时，路径的第一段是目录名（`api/src/main.go`）。先切出第一段，剩下的原样交给 `ResolveInside`：先 `Clean` 的话，`api/../web/x` 就从一个目录走进了另一个。名字不认识就报错并列出可用的，不猜，也不回退到第一个目录。
-  - 快照还只认一个目录，所以 `server` 的 `refuseSeveralFolders` 拒绝打开、恢复和 Fork 已保存的多目录会话。快照和 `/workspace/*` 路由改用 `ResolveWorkspacePath` 之前，不要去掉它，也不要让任何入口建出多目录会话。
+  - `/workspace/*` 路由（面板的 Files 和 Changes）还只认第一个目录，所以 `server` 的 `refuseSeveralFolders` 拒绝打开、恢复和 Fork 已保存的多目录会话。这些路由改用 `ResolveWorkspacePath` 之前，不要去掉它，也不要让任何入口建出多目录会话。
 - **文件工具不整个读大文件**：`read_file` / `edit_file` 用 `tools.readFileHead` 限量读，打开前先拒绝非普通文件（打开 FIFO 会一直等）。
 - **工作区模式与单向升级**：`WorkspaceMode`（`none` / `general` / `coding`）定义在 `internal/types`：`none` 仅保留非工作区内置工具，`general` 挂载 `CreateWorkspacePack`（5 个沙盒路径工具）并加载目录 `AGENTS.md` 与 `Skills`，`coding` 再叠加 `CreateExecPack`（`run_command`）。空闲时 `Session.ConfigureWorkspace` 与 `POST /sessions/:id/workspace`（及 TUI `/workspace`）只允许单向挂载或升级（`none -> general|coding`、`general -> coding`）并发 `EventWorkspaceChanged`；`store` 在 `cwd` 为空时不调 `filepath.Abs("")` 避免回落到进程目录。CLI 支持 `--workspace-mode` / `--no-workspace`；`POST /workspace/open` 仅对工作区内通过 `tools.ResolveInside` 与符号链接目标双检的普通 HTML 文件放行，其余 `POST /workspace/*` 路由维持 404。
 - **工作区跟着会话走**：恢复会话时用它保存的目录和模式，与程序在哪里启动无关。能改什么只由 `server.ResumeWorkspace` 决定：给 `none` 会话挂目录、在原目录已不存在时指向新位置、`general -> coding`；其余一律报错，不悄悄换目录。面板、TUI 和 `--web` 经 `SessionManager.Open` 用它，`--prompt` 直接调用；三种启动方式先经 `cmd/albiagent` 的 `chooseStart` 选会话和目录，别在各个入口里另写。改动由 `SessionStore.Resume` 追加进会话文件，没有变化就不写。
-- **快照只能还原到拍它的目录**：`snapshot.Manager` 的预览和还原都先经 `backendFor` 比较 `SnapshotMeta.Cwd`，不一致就拒绝，否则会覆盖和删除另一个目录里不相干的文件。目录搬家后，旧检查点因此只能回滚对话。
+- **快照只能还原到拍它的目录**：`snapshot.Manager` 的预览和还原都先经 `backendsFor` 逐个比较 `SnapshotMeta.Folders` 的路径和后端，有一个对不上就整体拒绝，否则会覆盖和删除另一个目录里不相干的文件。目录搬家后，旧检查点因此只能回滚对话。
+- **文件回滚要么所有目录都成功，要么都不变**：
+  - 一次快照包含全部目录，有一个拍不成就不留记录。
+  - `Restore` 先把 `pre_rollback` 快照存盘，再逐个目录还原。中途失败时 `putBack` 用它撤回；撤回不受原来的 `ctx` 取消影响，因为发起回滚的人可能已经断开。撤不回的目录要在错误里点名。
+  - 文件后端先把要改的文件全部存好并写进 `ops.json`，再改第一个。改一个记一个的话，中途失败就不知道该撤回什么。
+  - 存不下来的文件（太大、不是普通文件）标记 `Partial`，记成“原来就在，但没有内容”，回滚时不动它。记成“原来没有”的话，回滚会把它删掉。
+  - 各目录的数据分开放在 `<会话>/<目录的位置>/` 下。用位置不用名字，因为名字可能和 `manifest.json` 或别的目录撞上；会话的目录顺序不会变。
+  - `run_command` 能写到任何目录，所以它执行之后，用文件备份的目录全部标记 `Partial`，不只是命令所在的那个。
+  - 能不能完整还原由后端说（`Changes.Partial`），别从后端种类或有没有警告去猜：git 也会警告跳过的大文件，但那不算 `Partial`。
 - **流里的下标不可信**：按服务端给的下标存放内容时用 map，别拿它扩切片（负数会 panic，整个进程退出；过大的会撑爆内存）。`pkg/llm/openai` 另外用 `adapterutil.CheckStreamIndex` 拒绝离谱的值。
 - **面板不能落在浏览器拒绝的端口上**：端口 0 经 `internal/server` 的 `listenLoopback` 监听，它跳过这些端口；按号指定的端口照用。端口列表是 Fetch 标准的 bad ports；`isBlockedPort` 二分查找它，所以要保持升序（测试检查）。
 - **工作区的 Skills 根不经过链接**：`.albiagent`、`.agents` 和它们下面的 `skills` 有一级是链接，整个根就忽略（`core` 的 `isRootDir`）。
@@ -77,7 +85,7 @@
 - **工具结束后不再发它的进度**：`executeToolCall` 里“工具结束了没有”的判断和发布 `tool_update` 在同一次持有 `updateMu` 期间完成，结束时拿写锁。只在发布前查一下标志，迟到的更新会排到 `tool_result` 后面，内容还可能没经过收尾时的脱敏。
 - **检查和占用不能分两次加锁**：`Send` / `Retry` 在同一次持锁里检查并开始回合；中途要解锁的（`SwitchProvider` / `RefreshProvider` 查 registry）回锁后重新检查。`Clear` / `Branch` / `RollbackTimeline` 通知历史监听者时是解锁的，期间 `s.rewrite` 挡住新回合，`Steer` / `Insert` / `FollowUp` 进来的输入之后再跑。历史监听者因此不能同步调用 `Send` / `Retry` / `Compact` / `Clear` / `Branch` / `RollbackTimeline`（会死锁）。宿主想知道是不是被回合挡住，直接调用后看 `errors.Is(err, core.ErrTurnRunning)`，别先查 `Status()`。
 - **队列判空与释放会话在同一把锁里**：否则回合收尾时 `Steer` / `Insert` / `FollowUp` 排进来的输入会滞留在空闲会话里。`Insert` 不同于 `Steer`，在回合内只于所有已规划工具批次执行完成后的步边界消费，不跳过剩余工具批次。手动 `Compact` 期间排队的输入同理：压缩成功且没被中止时接着跑一轮。
-- **独立 Fork 与工作区回滚隔离**：`SessionManager.Fork` 克隆目标检查点前缀到独立新 `SessionID` 并持久化 `ForkedFrom` 血缘，`store.CreateFork` 保持 JSONL v2 头兼容；`internal/snapshot` 只写 `<configDir>/snapshots/<sessionID>/`（`GitShadowBackend` 使用独立 `--git-dir` + 临时 index，绝不改动用户 `.git/index` / `.git/HEAD` / `.git/objects`，非 Git 目录自动回退到 `FileBackupBackend` 并在存在 `run_command` 或超过 20 MB 未跟踪大文件时标记 `Partial` 与警告）。`SessionManager.Rollback` 经 `BeforeRollback`/`AfterRollback` 钩子并在 `s.rewrite` 守卫下先写入 `pre_rollback` 安全快照再原子回退文件与分支指针；`Delete` 时清理对应快照目录。
+- **独立 Fork 与工作区回滚隔离**：`SessionManager.Fork` 克隆目标检查点前缀到独立新 `SessionID` 并持久化 `ForkedFrom` 血缘，`store.CreateFork` 保持 JSONL v2 头兼容；`internal/snapshot` 只写 `<configDir>/snapshots/<sessionID>/`（git 后端使用独立 `--git-dir` + 临时 index，绝不改动用户 `.git/index` / `.git/HEAD` / `.git/objects`；非 Git 目录用文件备份，它存不下什么、文件怎么还原见上面“文件回滚要么所有目录都成功，要么都不变”）。`SessionManager.Rollback` 经 `BeforeRollback`/`AfterRollback` 钩子，在 `s.rewrite` 守卫下回退文件与分支指针；`Delete` 时清理对应快照目录。
 - **增删会话先过 `SessionManager.admit`**：`Dispose` 一开始就拒绝新的 `Create` / `Open` / `Delete` 并等在途的做完；同一 id 的删除和打开排队，否则在途的打开会让删掉的会话复活。
 - **每次调模型都经 `trackedRunTurn`**（`internal/core/request.go`）：Agent 循环的每一步和压缩摘要都由它发 `request_start` / `request_first_token` / `request_end`（用途、步号、耗时、首字时间、用量、结果，以及会话打开以来的合计）；新加的模型调用点也要走它，否则面板的 Activity 页看不到。`request_end` 先于该步的 `assistant_end`，所以消费事件的 reducer（`internal/tui/state.go`、面板的 `state/chat.ts`）遇到请求事件要直接返回，别当成“其他事件”去结束流式回答，否则回答会出现两遍。`request_end` 不带错误文本（可能含未脱敏的内容），错误照旧由原来的路径报告。请求事件存在自己的有上限的记录里（`Session.requestLog`，快照里是 `Requests`），不进对话日志：日志会在压缩、`Clear`、`Branch` 时按历史重建，也有条数上限。合计和当前步号（快照里是 `Step`）都在记这些事件时更新（`noteRequestLocked`），别在发事件的地方另算；步号在提交用户消息和回合结束时清空，因为排队的消息开始下一轮时没有 `status` 事件。判断是不是请求事件用 `IsRequestEvent`，不要再列一遍名字。
 - **工具调用一开始就要报**：参数不流式显示，所以适配器在模型开始写一个工具调用时发 `EventToolCallStart`（`pkg/llm`）或 `StreamToolCallStart`（`internal/types`），`trackedRunTurn` 用它记首字时间，Agent 循环只取文本和推理两种增量。漏了它，只调工具的步骤会整段显示成“等待模型”。新加适配器也要发。
