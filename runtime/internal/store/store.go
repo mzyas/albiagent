@@ -219,8 +219,9 @@ func (s *SessionStore) CreateFork(
 	return rec, nil
 }
 
-// Resume creates a Recording that appends new events to an already-saved session file.
-func (s *SessionStore) Resume(providerID, model string, meta SessionMeta, activeCount int, opts RecordingOptions) (*Recording, error) {
+// Resume creates a Recording that appends new events to an already-saved session file. cwd and opts.WorkspaceMode are
+// the workspace the session goes on in; one that differs from meta's is saved right away.
+func (s *SessionStore) Resume(providerID, model, cwd string, meta SessionMeta, activeCount int, opts RecordingOptions) (*Recording, error) {
 	if err := AssertValidID(meta.ID); err != nil {
 		return nil, err
 	}
@@ -230,7 +231,9 @@ func (s *SessionStore) Resume(providerID, model string, meta SessionMeta, active
 	if model != "" {
 		meta.Model = model
 	}
-	return newRecording(s.Dir, meta, true, activeCount, opts), nil
+	rec := newRecording(s.Dir, meta, true, activeCount, opts)
+	rec.UpdateWorkspace(cwd, opts.WorkspaceMode)
+	return rec, nil
 }
 
 // Load reads and reconstructs a saved session by id.
@@ -503,7 +506,7 @@ func (s *SessionStore) List(filter ListFilter) ([]SessionMeta, error) {
 					}
 					meta = loaded.Meta
 				}
-				if filter.Cwd != "" && !SameDir(meta.Cwd, filter.Cwd) {
+				if filter.Cwd != "" && !fsutil.SameDir(meta.Cwd, filter.Cwd) {
 					continue
 				}
 				mu.Lock()

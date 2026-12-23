@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -2767,7 +2766,7 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 	}
 
 	if curMode == targetMode {
-		if curMode == types.WorkspaceModeNone || sameWorkspaceDir(curCwd, targetCwd) {
+		if curMode == types.WorkspaceModeNone || fsutil.SameDir(curCwd, targetCwd) {
 			s.mu.Unlock()
 			return nil
 		}
@@ -2778,7 +2777,7 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 	switch {
 	case curMode == types.WorkspaceModeNone && (targetMode == types.WorkspaceModeGeneral || targetMode == types.WorkspaceModeCoding):
 	case curMode == types.WorkspaceModeGeneral && targetMode == types.WorkspaceModeCoding:
-		if !sameWorkspaceDir(curCwd, targetCwd) {
+		if !fsutil.SameDir(curCwd, targetCwd) {
 			s.mu.Unlock()
 			return errors.New("Cannot change workspace directory on an active session; start a new session instead.")
 		}
@@ -2855,23 +2854,6 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 	s.mu.Unlock()
 	s.deliver()
 	return nil
-}
-
-func sameWorkspaceDir(a, b string) bool {
-	if a == "" || b == "" {
-		return a == b
-	}
-	norm := func(p string) string {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			abs = filepath.Clean(p)
-		}
-		if runtime.GOOS == "windows" {
-			return strings.ToLower(abs)
-		}
-		return abs
-	}
-	return norm(a) == norm(b)
 }
 
 func (s *Session) failTool(id, name, message string) types.ContentPart {

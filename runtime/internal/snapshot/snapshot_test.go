@@ -350,3 +350,48 @@ func TestFileBackupMarkExecUntrackedRuneSafe(t *testing.T) {
 		}
 	}
 }
+
+// A session's folder can change between runs (it moved, say). A snapshot holds the files of the folder it was taken
+// in, so restoring it anywhere else would overwrite and delete files that have nothing to do with it.
+func TestSnapshotIsNotRestoredIntoAnotherFolder(t *testing.T) {
+	requireGitBinary(t)
+	ctx := context.Background()
+	for _, kind := range []types.SnapshotBackendKind{types.SnapshotBackendGit, types.SnapshotBackendFile} {
+		t.Run(string(kind), func(t *testing.T) {
+			api, web := t.TempDir(), t.TempDir()
+			for dir, text := range map[string]string{api: "api", web: "web"} {
+				if kind == types.SnapshotBackendGit {
+					runTestGit(t, dir, "init")
+				}
+				if err := os.WriteFile(filepath.Join(dir, "main.txt"), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(web, "only-web.txt"), []byte("keep"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			mgr := NewManager(ManagerOptions{Dir: t.TempDir(), SessionID: "s1"})
+			snap, err := mgr.CaptureBeforeTurn(ctx, api, "n1")
+			if err != nil || snap.Backend != kind {
+				t.Fatalf("capture: backend %q, %v", snap.Backend, err)
+			}
+
+			if files, _, err := mgr.PreviewRestore(ctx, web, snap); err == nil || !strings.Contains(err.Error(), "another folder") {
+				t.Errorf("PreviewRestore: %+v, %v; want it refused", files, err)
+			}
+			if res, err := mgr.Restore(ctx, web, snap); err == nil || !strings.Contains(err.Error(), "another folder") {
+				t.Errorf("Restore: %+v, %v; want it refused", res, err)
+			}
+			for name, want := range map[string]string{"main.txt": "web", "only-web.txt": "keep"} {
+				if got, err := os.ReadFile(filepath.Join(web, name)); err != nil || string(got) != want {
+					t.Errorf("%s is %q (%v), want %q", name, got, err, want)
+				}
+			}
+
+			if _, err := mgr.Restore(ctx, api, snap); err != nil {
+				t.Errorf("Restore in its own folder: %v", err)
+			}
+		})
+	}
+}

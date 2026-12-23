@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -47,16 +46,6 @@ func defaultWebIO(stdout, stderr io.Writer) WebIO {
 	}
 }
 
-// interactiveWorkspace checks the folder of `--web` and `--tui` by the rules for a session's
-// workspace. Those take only an absolute path; on the command line a relative one is fine.
-func interactiveWorkspace(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", errors.New("invalid workspace directory")
-	}
-	return server.CheckWorkspace(abs)
-}
-
 // RunWebCommand starts the loopback HTTP/SSE panel server and waits for ctx cancellation or SIGINT/SIGTERM.
 func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 	fail := func(msg string, code int) int {
@@ -77,24 +66,18 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		return fail(err.Error(), 2)
 	}
 
-	cwd := ""
-	if explicitMode != types.WorkspaceModeNone {
-		rawCwd := args.cwd
-		if rawCwd == "" {
-			rawCwd = wio.WorkingDir
-		}
-		cwd, err = interactiveWorkspace(rawCwd)
-		if err != nil {
-			return fail(err.Error(), 1)
-		}
-	}
-
 	configDir := args.configDir
 	if configDir == "" {
 		configDir = wio.ConfigDir
 	}
 	if configDir == "" {
 		configDir = fsutil.DefaultConfigDir()
+	}
+
+	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
+	resumed, cwd, wsMode, err := chooseStart(ss, args, explicitMode, wio.WorkingDir, note)
+	if err != nil {
+		return fail(err.Error(), 1)
 	}
 
 	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{
@@ -109,43 +92,6 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 
 	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: configDir})
 	reg := provider.CreateVaultRegistry(vstore, wio.Factories, cfg)
-
-	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
-	resumed, choiceNote, err := ChooseSession(ss, args.continueLast, args.resume, cwd)
-	if err != nil {
-		if se, ok := errors.AsType[*store.Error](err); ok {
-			return fail(se.Message, 1)
-		}
-		return fail("could not read the saved sessions", 1)
-	}
-	if choiceNote != "" {
-		note(choiceNote)
-	}
-	if resumed != nil {
-		if resumed.Skipped > 0 {
-			note(fmt.Sprintf("%d unreadable line(s) in the saved session were skipped", resumed.Skipped))
-		}
-		if explicitMode == "" && args.cwd == "" && resumed.Meta.WorkspaceMode == types.WorkspaceModeNone {
-			cwd = ""
-		} else if !store.SameDir(resumed.Meta.Cwd, cwd) {
-			if resumed.Meta.Cwd == "" {
-				note(fmt.Sprintf("that session had no workspace; tools now work in %s", cwd))
-			} else {
-				note(fmt.Sprintf("that session ran in %s; tools now work in %s (change it with --cwd)", resumed.Meta.Cwd, cwd))
-			}
-		}
-	}
-
-	wsMode := explicitMode
-	if wsMode == "" {
-		if resumed != nil && resumed.Meta.WorkspaceMode != "" {
-			wsMode = resumed.Meta.WorkspaceMode
-		} else if cwd == "" {
-			wsMode = types.WorkspaceModeNone
-		} else {
-			wsMode = types.WorkspaceModeCoding
-		}
-	}
 
 	providerID, modelID, provErr := resolveInteractiveProvider(args, resumed, reg, vstore, cfg, note)
 	if provErr != "" {

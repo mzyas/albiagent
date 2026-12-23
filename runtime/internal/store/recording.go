@@ -128,7 +128,8 @@ func (r *Recording) UpdateTitle(rawTitle string) string {
 	return title
 }
 
-// UpdateWorkspace records a workspace attachment or upgrade in memory and (once written) in JSONL + metadata.
+// UpdateWorkspace records a workspace attachment, move or upgrade in memory and (once written) in JSONL + metadata.
+// It does nothing when the session is already saved with that workspace.
 func (r *Recording) UpdateWorkspace(cwd string, mode types.WorkspaceMode) {
 	normCwd := ""
 	if cwd != "" {
@@ -145,7 +146,7 @@ func (r *Recording) UpdateWorkspace(cwd string, mode types.WorkspaceMode) {
 	at := time.Now().UnixMilli()
 
 	r.mu.Lock()
-	if r.stopped {
+	if r.stopped || (fsutil.SameDir(r.meta.Cwd, normCwd) && r.meta.WorkspaceMode == resolvedMode) {
 		r.mu.Unlock()
 		return
 	}

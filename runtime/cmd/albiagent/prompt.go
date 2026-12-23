@@ -204,24 +204,6 @@ func defaultPromptIO(stdout, stderr io.Writer) PromptIO {
 	}
 }
 
-func checkWorkspace(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", errors.New("invalid workspace directory")
-	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return "", errors.New("workspace directory does not exist")
-	}
-	if !info.IsDir() {
-		return "", errors.New("workspace path is not a directory")
-	}
-	if filepath.Dir(abs) == abs {
-		return "", errors.New("workspace cannot be a filesystem root")
-	}
-	return abs, nil
-}
-
 func resolveCLIWorkspaceMode(args rootCLIArgs) (types.WorkspaceMode, error) {
 	var parsed types.WorkspaceMode
 	if strings.TrimSpace(args.workspaceMode) != "" {
@@ -258,24 +240,18 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		return fail(err.Error(), 2)
 	}
 
-	cwd := ""
-	if explicitMode != types.WorkspaceModeNone {
-		rawCwd := args.cwd
-		if rawCwd == "" {
-			rawCwd = pio.WorkingDir
-		}
-		cwd, err = checkWorkspace(rawCwd)
-		if err != nil {
-			return fail(err.Error(), 1)
-		}
-	}
-
 	configDir := args.configDir
 	if configDir == "" {
 		configDir = pio.ConfigDir
 	}
 	if configDir == "" {
 		configDir = fsutil.DefaultConfigDir()
+	}
+
+	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
+	resumed, cwd, wsMode, err := chooseStart(ss, args, explicitMode, pio.WorkingDir, note)
+	if err != nil {
+		return fail(err.Error(), 1)
 	}
 
 	vstore, err := vault.Open(ctx, vault.VaultStoreOptions{
@@ -290,43 +266,6 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 
 	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: configDir})
 	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
-
-	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
-	resumed, choiceNote, err := ChooseSession(ss, args.continueLast, args.resume, cwd)
-	if err != nil {
-		if se, ok := errors.AsType[*store.Error](err); ok {
-			return fail(se.Message, 1)
-		}
-		return fail("could not read the saved sessions", 1)
-	}
-	if choiceNote != "" {
-		note(choiceNote)
-	}
-	if resumed != nil {
-		if resumed.Skipped > 0 {
-			note(fmt.Sprintf("%d unreadable line(s) in the saved session were skipped", resumed.Skipped))
-		}
-		if explicitMode == "" && args.cwd == "" && resumed.Meta.WorkspaceMode == types.WorkspaceModeNone {
-			cwd = ""
-		} else if !store.SameDir(resumed.Meta.Cwd, cwd) {
-			if resumed.Meta.Cwd == "" {
-				note(fmt.Sprintf("that session had no workspace; tools now work in %s", cwd))
-			} else {
-				note(fmt.Sprintf("that session ran in %s; tools now work in %s (change it with --cwd)", resumed.Meta.Cwd, cwd))
-			}
-		}
-	}
-
-	wsMode := explicitMode
-	if wsMode == "" {
-		if resumed != nil && resumed.Meta.WorkspaceMode != "" {
-			wsMode = resumed.Meta.WorkspaceMode
-		} else if cwd == "" {
-			wsMode = types.WorkspaceModeNone
-		} else {
-			wsMode = types.WorkspaceModeCoding
-		}
-	}
 
 	unlockVault := func() (int, bool) {
 		if !pio.Interactive {
@@ -520,7 +459,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 			},
 		}
 		if resumed != nil {
-			rec, err = ss.Resume(sess.ProviderID(), sess.Model(), resumed.Meta, len(sess.History()), recOpts)
+			rec, err = ss.Resume(sess.ProviderID(), sess.Model(), cwd, resumed.Meta, len(sess.History()), recOpts)
 			if err != nil {
 				return fail(err.Error(), 1)
 			}

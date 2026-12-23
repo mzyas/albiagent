@@ -1,14 +1,74 @@
 package main
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
+	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/server"
 	"github.com/mzyas/albiagent/runtime/internal/store"
 	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
+
+// chooseStart works out what a run begins with, the same for --prompt, --web and --tui: the saved session it continues
+// (nil for a new one) and its workspace (no cwd without one). The folder the command runs in is where a new session
+// works and where --continue looks; a saved session brings its own (server.ResumeWorkspace). asked is what
+// resolveCLIWorkspaceMode made of args. The error is meant to be shown as it is.
+func chooseStart(st *store.SessionStore, args rootCLIArgs, asked types.WorkspaceMode, workingDir string, note func(string)) (resumed *store.LoadedSession, cwd string, mode types.WorkspaceMode, err error) {
+	dir := cmp.Or(args.cwd, workingDir)
+	if args.resume == nil && asked != types.WorkspaceModeNone {
+		if cwd, err = workspaceFolder(dir); err != nil {
+			return nil, "", "", err
+		}
+	}
+	resumed, choiceNote, err := ChooseSession(st, args.continueLast, args.resume, cwd)
+	if err != nil {
+		return nil, "", "", errors.New(storeErrMessage(err))
+	}
+	if choiceNote != "" {
+		note(choiceNote)
+	}
+	if resumed == nil {
+		return nil, cwd, cmp.Or(asked, types.WorkspaceModeCoding), nil
+	}
+	if resumed.Skipped > 0 {
+		note(fmt.Sprintf("%d unreadable line(s) in the saved session were skipped", resumed.Skipped))
+	}
+
+	saved, folder := resumed.Meta.Cwd, ""
+	if args.cwd != "" || (saved == "" && asked != "" && asked != types.WorkspaceModeNone) {
+		if folder, err = workspaceFolder(dir); err != nil {
+			return nil, "", "", err
+		}
+	}
+	cwd, mode, err = server.ResumeWorkspace(resumed.Meta, folder, asked)
+	if err != nil {
+		return nil, "", "", err
+	}
+	switch {
+	case saved == "" && cwd != "":
+		note(fmt.Sprintf("that session had no workspace; it now works in %s", cwd))
+	case !fsutil.SameDir(saved, cwd):
+		note(fmt.Sprintf("that session's folder %s is gone; it now works in %s", saved, cwd))
+	case cwd != "" && args.cwd == "" && !fsutil.SameDir(cwd, workingDir):
+		note(fmt.Sprintf("that session works in %s, not in the current folder", cwd))
+	}
+	return resumed, cwd, mode, nil
+}
+
+// workspaceFolder checks a folder named on the command line by the rules for a session's workspace. Those take only an
+// absolute path; on the command line a relative one is fine.
+func workspaceFolder(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", errors.New("invalid workspace directory")
+	}
+	return server.CheckWorkspace(abs)
+}
 
 // ChooseSession resolves --resume <id> or --continue against SessionStore.
 func ChooseSession(st *store.SessionStore, continueLast bool, resumeID *string, cwd string) (*store.LoadedSession, string, error) {

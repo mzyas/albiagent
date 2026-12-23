@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mzyas/albiagent/runtime/internal/fsutil"
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
@@ -337,7 +338,7 @@ func TestRecordingLazyCrashRecoveryAndBranchResume(t *testing.T) {
 	}
 
 	// Resume must insert newline before appending next record
-	resumed, err := ss.Resume("openai", "gpt-5", loaded.Meta, len(loaded.Messages), RecordingOptions{})
+	resumed, err := ss.Resume("openai", "gpt-5", loaded.Meta.Cwd, loaded.Meta, len(loaded.Messages), RecordingOptions{WorkspaceMode: loaded.Meta.WorkspaceMode})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,10 +471,6 @@ func TestFileArtifactStorePaginationAndPutReader(t *testing.T) {
 }
 
 func TestWorkspaceModePersistenceAndEmptyCwd(t *testing.T) {
-	if !SameDir("", "") || SameDir("", t.TempDir()) || SameDir(t.TempDir(), "") {
-		t.Fatalf("SameDir empty path invariant violated")
-	}
-
 	root := t.TempDir()
 	sessDir := filepath.Join(root, "sessions")
 	ws := filepath.Join(root, "ws")
@@ -599,7 +596,7 @@ func TestCreateForkAndInsertMessageColdReplay(t *testing.T) {
 	if loaded.Meta.ForkedFrom == nil || loaded.Meta.ForkedFrom.SessionID != "parent-sess-1" || loaded.Meta.ForkedFrom.NodeID != "n2" {
 		t.Fatalf("unexpected cold replayed ForkedFrom: %+v", loaded.Meta.ForkedFrom)
 	}
-	if loaded.Meta.WorkspaceMode != types.WorkspaceModeGeneral || !SameDir(loaded.Meta.Cwd, ws) {
+	if loaded.Meta.WorkspaceMode != types.WorkspaceModeGeneral || !fsutil.SameDir(loaded.Meta.Cwd, ws) {
 		t.Fatalf("unexpected workspace after fork replay: %+v", loaded.Meta)
 	}
 	if len(loaded.Messages) != 2 || loaded.Messages[1].Kind != "insert" {

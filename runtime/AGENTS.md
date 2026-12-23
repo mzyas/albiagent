@@ -43,6 +43,8 @@
 - **工具不能越出工作区**：涉及路径的工具用 `tools.ResolveInside`，它跟着沿途的链接查到最终位置（`tools.ResolveLinks`）。别换成 `filepath.EvalSymlinks`：它不认 Windows 目录联接，目标不存在时直接报错。只按写法判断的 `ResolveInsideByName` 仅限不打开链接目标的场合。
 - **文件工具不整个读大文件**：`read_file` / `edit_file` 用 `tools.readFileHead` 限量读，打开前先拒绝非普通文件（打开 FIFO 会一直等）。
 - **工作区模式与单向升级**：`WorkspaceMode`（`none` / `general` / `coding`）定义在 `internal/types`：`none` 仅保留非工作区内置工具，`general` 挂载 `CreateWorkspacePack`（5 个沙盒路径工具）并加载目录 `AGENTS.md` 与 `Skills`，`coding` 再叠加 `CreateExecPack`（`run_command`）。空闲时 `Session.ConfigureWorkspace` 与 `POST /sessions/:id/workspace`（及 TUI `/workspace`）只允许单向挂载或升级（`none -> general|coding`、`general -> coding`）并发 `EventWorkspaceChanged`；`store` 在 `cwd` 为空时不调 `filepath.Abs("")` 避免回落到进程目录。CLI 支持 `--workspace-mode` / `--no-workspace`；`POST /workspace/open` 仅对工作区内通过 `tools.ResolveInside` 与符号链接目标双检的普通 HTML 文件放行，其余 `POST /workspace/*` 路由维持 404。
+- **工作区跟着会话走**：恢复会话时用它保存的目录和模式，与程序在哪里启动无关。能改什么只由 `server.ResumeWorkspace` 决定：给 `none` 会话挂目录、在原目录已不存在时指向新位置、`general -> coding`；其余一律报错，不悄悄换目录。面板、TUI 和 `--web` 经 `SessionManager.Open` 用它，`--prompt` 直接调用；三种启动方式先经 `cmd/albiagent` 的 `chooseStart` 选会话和目录，别在各个入口里另写。改动由 `SessionStore.Resume` 追加进会话文件，没有变化就不写。
+- **快照只能还原到拍它的目录**：`snapshot.Manager` 的预览和还原都先经 `backendFor` 比较 `SnapshotMeta.Cwd`，不一致就拒绝，否则会覆盖和删除另一个目录里不相干的文件。目录搬家后，旧检查点因此只能回滚对话。
 - **流里的下标不可信**：按服务端给的下标存放内容时用 map，别拿它扩切片（负数会 panic，整个进程退出；过大的会撑爆内存）。`pkg/llm/openai` 另外用 `adapterutil.CheckStreamIndex` 拒绝离谱的值。
 - **面板不能落在浏览器拒绝的端口上**：端口 0 经 `internal/server` 的 `listenLoopback` 监听，它跳过这些端口；按号指定的端口照用。端口列表是 Fetch 标准的 bad ports；`isBlockedPort` 二分查找它，所以要保持升序（测试检查）。
 - **工作区的 Skills 根不经过链接**：`.albiagent`、`.agents` 和它们下面的 `skills` 有一级是链接，整个根就忽略（`core` 的 `isRootDir`）。
