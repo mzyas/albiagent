@@ -10,7 +10,8 @@ import (
 // SessionBuildInfo describes a session being constructed so ManagerPlugins can attach per-session plugins.
 type SessionBuildInfo struct {
 	SessionID     string
-	Cwd           string
+	Cwd           string // the first of Roots
+	Roots         []types.WorkspaceRoot
 	WorkspaceMode types.WorkspaceMode
 	Provider      string
 	Model         string

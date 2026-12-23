@@ -162,13 +162,26 @@ func TestParseStatusAndRankPaths(t *testing.T) {
 	}
 }
 
+// workspaceIn is the Workspace of a session that works in dir alone.
+func workspaceIn(dir string) *Workspace {
+	return new(Workspaces).Of(types.SingleRoot(dir))
+}
+
+// onlyFolder is the changes of a workspace that has a single folder.
+func onlyFolder(changes Changes, err error) (FolderChanges, error) {
+	if len(changes.Folders) != 1 {
+		return FolderChanges{}, errors.Join(err, fmt.Errorf("changes of %d folders, want 1", len(changes.Folders)))
+	}
+	return changes.Folders[0], err
+}
+
 func TestWorkspaceGitAndSecurity(t *testing.T) {
 	requireGit(t)
 	ctx := context.Background()
 
 	// 1. Changes + subdir workspace + no-repo
 	dir := initTestRepo(t)
-	clean, err := NewWorkspace(dir).Changes(ctx)
+	clean, err := onlyFolder(workspaceIn(dir).Changes(ctx))
 	if err != nil || len(clean.Files) != 0 {
 		t.Fatalf("expected clean changes, got %+v err=%v", clean, err)
 	}
@@ -179,8 +192,8 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "sub", "inner.txt"), []byte("inner\n"), 0o644)
 
-	ws := NewWorkspace(dir)
-	ch, err := ws.Changes(ctx)
+	ws := workspaceIn(dir)
+	ch, err := onlyFolder(ws.Changes(ctx))
 	if err != nil || !ch.Git || ch.Branch == "" {
 		t.Fatalf("unexpected changes header: %+v err=%v", ch, err)
 	}
@@ -202,8 +215,8 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 	runTestGit(t, dir, "commit", "-q", "-m", "pkg")
 	_ = os.WriteFile(filepath.Join(subDir, "in.txt"), []byte("y\n"), 0o644)
 
-	subWs := NewWorkspace(subDir)
-	subCh, err := subWs.Changes(ctx)
+	subWs := workspaceIn(subDir)
+	subCh, err := onlyFolder(subWs.Changes(ctx))
 	if err != nil || len(subCh.Files) != 1 || subCh.Files[0].Path != "in.txt" {
 		t.Fatalf("subdir workspace leaked parent paths: %+v err=%v", subCh, err)
 	}
@@ -214,7 +227,7 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 
 	// Outside repo -> no-repo
 	nonRepo := isolatedGitTempDir(t)
-	noRepoCh, err := NewWorkspace(nonRepo).Changes(ctx)
+	noRepoCh, err := onlyFolder(workspaceIn(nonRepo).Changes(ctx))
 	if err != nil || noRepoCh.Git || noRepoCh.Reason != "no-repo" {
 		t.Fatalf("expected no-repo, got %+v err=%v", noRepoCh, err)
 	}
@@ -225,7 +238,7 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(diffDir, "fresh.txt"), []byte("brand new\n"), 0o644)
 	_ = os.Remove(filepath.Join(diffDir, "gone.txt"))
 	runTestGit(t, diffDir, "mv", "old-name.txt", "new-name.txt")
-	diffWs := NewWorkspace(diffDir)
+	diffWs := workspaceIn(diffDir)
 
 	dMod, err := diffWs.Diff(ctx, "a.txt", "")
 	if err != nil || !strings.Contains(dMod.Diff, "-two") || !strings.Contains(dMod.Diff, "+TWO") {
@@ -278,7 +291,7 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(unbornDir, "first.txt"), []byte("hello\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(unbornDir, "second.txt"), []byte("world\n"), 0o644)
 	runTestGit(t, unbornDir, "add", "first.txt")
-	uWs := NewWorkspace(unbornDir)
+	uWs := workspaceIn(unbornDir)
 	if df1, err := uWs.Diff(ctx, "first.txt", ""); err != nil || !strings.Contains(df1.Diff, "+hello") {
 		t.Fatalf("unborn staged diff failed: %+v err=%v", df1, err)
 	}
@@ -305,7 +318,7 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 	if _, serr := os.Stat(marker); serr == nil {
 		_ = os.Remove(marker)
 		_ = os.WriteFile(filepath.Join(hookDir, "a.txt"), []byte("changed\n"), 0o644)
-		hookWs := NewWorkspace(hookDir)
+		hookWs := workspaceIn(hookDir)
 		if _, err := hookWs.Changes(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -326,7 +339,7 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(filesDir, "src", "app.ts"), []byte("x"), 0o644)
 	_ = os.Remove(filepath.Join(filesDir, "gone.txt"))
 
-	fl, err := NewWorkspace(filesDir).Files(ctx, "", 100)
+	fl, err := workspaceIn(filesDir).Files(ctx, "", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +355,7 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(nonRepo, "src"), 0o755)
 	_ = os.WriteFile(filepath.Join(nonRepo, "src", "main.ts"), []byte("x"), 0o644)
 	_ = os.WriteFile(filepath.Join(nonRepo, "top.txt"), []byte("x"), 0o644)
-	nonGitFiles, err := NewWorkspace(nonRepo).Files(ctx, "", 100)
+	nonGitFiles, err := workspaceIn(nonRepo).Files(ctx, "", 100)
 	if err != nil || !slices.Equal(nonGitFiles.Files, []string{"top.txt", "src/main.ts"}) {
 		t.Fatalf("fallback walk failed: %+v err=%v", nonGitFiles, err)
 	}
@@ -357,7 +370,7 @@ func TestWorkspaceGitAndSecurity(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(prevDir, ".git", "config"), []byte("[remote]\n"), 0o644)
 	_ = os.MkdirAll(filepath.Join(prevDir, "folder"), 0o755)
 
-	pWs := NewWorkspace(prevDir)
+	pWs := workspaceIn(prevDir)
 	p1, err := pWs.Preview(ctx, "note.txt")
 	if err != nil || p1.Content != "héllo\n" || p1.Binary || p1.Size != 7 || p1.Truncated {
 		t.Fatalf("unexpected note preview: %+v err=%v", p1, err)

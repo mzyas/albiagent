@@ -1,5 +1,11 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { formatAgo, groupByWorkspace, orderWorkspaceSessions, sessionTitle, workspaceKey } from "../lib/sessions.ts";
+import {
+  formatAgo,
+  groupByWorkspace,
+  orderWorkspaceSessions,
+  sessionTitle,
+  type WorkspaceGroup,
+} from "../lib/sessions.ts";
 import type { SessionSummary } from "../protocol.ts";
 import { forkSessionById } from "../state/actions.ts";
 import { vault, vaultAttention } from "../state/secrets.ts";
@@ -193,12 +199,9 @@ export function Sidebar() {
   const groups = createMemo(() => groupByWorkspace(sessions()?.sessions ?? []));
   // The groups are rebuilt at every change, so they are followed by their key (a string, which `For`
   // compares by value) and not as objects: a group, and the rows in it, stay what they were.
-  const keys = createMemo(() => groups().map((g) => workspaceKey(g.cwd)));
+  const keys = createMemo(() => groups().map((g) => g.key));
   const orderedGroups = createMemo(() => {
-    const out = new Map<
-      string,
-      { cwd: string; name: string; sessions: SessionSummary[]; depths: Map<string, 0 | 1> }
-    >();
+    const out = new Map<string, WorkspaceGroup & { depths: Map<string, 0 | 1> }>();
     for (const g of groups()) {
       const nodes = orderWorkspaceSessions(g.sessions);
       const depths = new Map<string, 0 | 1>();
@@ -207,7 +210,7 @@ export function Sidebar() {
         depths.set(n.session.id, n.depth);
         list.push(n.session);
       }
-      out.set(workspaceKey(g.cwd), { cwd: g.cwd, name: g.name, sessions: list, depths });
+      out.set(g.key, { ...g, sessions: list, depths });
     }
     return out;
   });
@@ -245,7 +248,7 @@ export function Sidebar() {
                 const group = () => orderedGroups().get(key);
                 return (
                   <section class="ws-group">
-                    <h3 title={group()?.cwd}>{group()?.name}</h3>
+                    <h3 title={group()?.paths.join("\n")}>{group()?.name}</h3>
                     <ul class="plain">
                       <For each={group()?.sessions ?? []}>
                         {(s) => <SessionRow session={s} depth={group()?.depths.get(s.id) ?? 0} />}

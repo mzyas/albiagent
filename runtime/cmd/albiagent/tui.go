@@ -17,6 +17,7 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/server"
 	"github.com/mzyas/albiagent/runtime/internal/store"
 	"github.com/mzyas/albiagent/runtime/internal/tui"
+	"github.com/mzyas/albiagent/runtime/internal/types"
 	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
@@ -81,7 +82,7 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 	}
 
 	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
-	resumed, cwd, wsMode, err := chooseStart(ss, args, explicitMode, tio.WorkingDir, note)
+	resumed, roots, wsMode, err := chooseStart(ss, args, explicitMode, tio.WorkingDir, note)
 	if err != nil {
 		return fail(err.Error(), 1)
 	}
@@ -124,7 +125,7 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 		AutoCompact:          autoCompactFor(args),
 		Provider:             args.provider,
 		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
-		Cwd:                  cwd,
+		Cwd:                  types.RootsCwd(roots),
 		DefaultWorkspaceMode: wsMode,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
 		SnapshotsDir:         fsutil.DefaultSnapshotsDir(configDir),
@@ -145,14 +146,14 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 	var managed *server.ManagedSession
 	if resumed != nil {
 		managed, err = manager.Open(ctx, resumed.Meta.ID, server.OpenOverrides{
-			Cwd:           cwd,
+			Folders:       types.RootPaths(roots),
 			WorkspaceMode: wsMode,
 			Provider:      providerID,
 			Model:         modelID,
 		})
 	} else {
 		managed, err = manager.Create(ctx, server.CreateSessionOptions{
-			Cwd:           cwd,
+			Folders:       types.RootPaths(roots),
 			WorkspaceMode: wsMode,
 			Provider:      providerID,
 			Model:         modelID,

@@ -15,41 +15,48 @@ import (
 )
 
 // chooseStart works out what a run begins with, the same for --prompt, --web and --tui: the saved session it continues
-// (nil for a new one) and its workspace (no cwd without one). The folder the command runs in is where a new session
+// (nil for a new one) and its workspace (no roots without one). The folder the command runs in is where a new session
 // works and where --continue looks; a saved session brings its own (server.ResumeWorkspace). asked is what
 // resolveCLIWorkspaceMode made of args. The error is meant to be shown as it is.
-func chooseStart(st *store.SessionStore, args rootCLIArgs, asked types.WorkspaceMode, workingDir string, note func(string)) (resumed *store.LoadedSession, cwd string, mode types.WorkspaceMode, err error) {
+func chooseStart(st *store.SessionStore, args rootCLIArgs, asked types.WorkspaceMode, workingDir string, note func(string)) (resumed *store.LoadedSession, roots []types.WorkspaceRoot, mode types.WorkspaceMode, err error) {
 	dir := cmp.Or(args.cwd, workingDir)
+	var cwd string
 	if args.resume == nil && asked != types.WorkspaceModeNone {
 		if cwd, err = workspaceFolder(dir); err != nil {
-			return nil, "", "", err
+			return nil, nil, "", err
 		}
 	}
 	resumed, choiceNote, err := ChooseSession(st, args.continueLast, args.resume, cwd)
 	if err != nil {
-		return nil, "", "", errors.New(storeErrMessage(err))
+		return nil, nil, "", errors.New(storeErrMessage(err))
 	}
 	if choiceNote != "" {
 		note(choiceNote)
 	}
 	if resumed == nil {
-		return nil, cwd, cmp.Or(asked, types.WorkspaceModeCoding), nil
+		return nil, types.SingleRoot(cwd), cmp.Or(asked, types.WorkspaceModeCoding), nil
 	}
 	if resumed.Skipped > 0 {
 		note(fmt.Sprintf("%d unreadable line(s) in the saved session were skipped", resumed.Skipped))
 	}
 
-	saved, folder := resumed.Meta.Cwd, ""
+	saved := resumed.Meta.Cwd
+	var folders []string
 	if args.cwd != "" || (saved == "" && asked != "" && asked != types.WorkspaceModeNone) {
-		if folder, err = workspaceFolder(dir); err != nil {
-			return nil, "", "", err
+		folder, err := workspaceFolder(dir)
+		if err != nil {
+			return nil, nil, "", err
 		}
+		folders = []string{folder}
 	}
-	cwd, mode, err = server.ResumeWorkspace(resumed.Meta, folder, asked)
+	roots, mode, err = server.ResumeWorkspace(resumed.Meta, folders, asked)
 	if err != nil {
-		return nil, "", "", err
+		return nil, nil, "", err
 	}
+	cwd = types.RootsCwd(roots)
 	switch {
+	case len(roots) > 1:
+		note(fmt.Sprintf("that session works in several folders: %s", strings.Join(types.RootPaths(roots), ", ")))
 	case saved == "" && cwd != "":
 		note(fmt.Sprintf("that session had no workspace; it now works in %s", cwd))
 	case !fsutil.SameDir(saved, cwd):
@@ -57,7 +64,7 @@ func chooseStart(st *store.SessionStore, args rootCLIArgs, asked types.Workspace
 	case cwd != "" && args.cwd == "" && !fsutil.SameDir(cwd, workingDir):
 		note(fmt.Sprintf("that session works in %s, not in the current folder", cwd))
 	}
-	return resumed, cwd, mode, nil
+	return resumed, roots, mode, nil
 }
 
 // workspaceFolder checks a folder named on the command line by the rules for a session's workspace. Those take only an
@@ -82,24 +89,9 @@ func ChooseSession(st *store.SessionStore, continueLast bool, resumeID *string, 
 	if !continueLast {
 		return nil, "", nil
 	}
-	var latest *store.SessionMeta
-	var err error
-	if cwd == "" {
-		list, lerr := st.List(store.ListFilter{})
-		if lerr != nil {
-			return nil, "", lerr
-		}
-		for i := range list {
-			if list[i].Cwd == "" {
-				latest = &list[i]
-				break
-			}
-		}
-	} else {
-		latest, err = st.Latest(cwd)
-		if err != nil {
-			return nil, "", err
-		}
+	latest, err := st.Latest(types.RootPaths(types.SingleRoot(cwd)))
+	if err != nil {
+		return nil, "", err
 	}
 	if latest == nil {
 		if cwd == "" {

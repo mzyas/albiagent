@@ -141,7 +141,7 @@ func (a *App) startKernel(ctx context.Context) error {
 	reg := provider.CreateVaultRegistry(vstore, nil, cfg)
 	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
 
-	cwd, wsMode, providerID := resolveInitialWorkspace(ss, vstore, cfg)
+	roots, wsMode, providerID := resolveInitialWorkspace(ss, vstore, cfg)
 
 	vaultSecrets, err := vault.NewSecretResolver(vstore)
 	if err != nil {
@@ -158,7 +158,7 @@ func (a *App) startKernel(ctx context.Context) error {
 		Save:                 &saveEnabled,
 		AutoCompact:          core.DefaultAutoCompact(),
 		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
-		Cwd:                  cwd,
+		Cwd:                  types.RootsCwd(roots),
 		DefaultWorkspaceMode: types.WorkspaceModeNone,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
 		SnapshotsDir:         fsutil.DefaultSnapshotsDir(configDir),
@@ -177,7 +177,7 @@ func (a *App) startKernel(ctx context.Context) error {
 	})
 
 	if _, err := manager.Create(ctx, server.CreateSessionOptions{
-		Cwd:           cwd,
+		Folders:       types.RootPaths(roots),
 		WorkspaceMode: wsMode,
 		Provider:      providerID,
 	}); err != nil {
@@ -338,7 +338,7 @@ func (a *App) OpenExternal(rawURL string) error {
 	return nil
 }
 
-func resolveInitialWorkspace(ss *store.SessionStore, vstore *vault.VaultStore, cfg *vault.ProviderConfigStore) (string, types.WorkspaceMode, string) {
+func resolveInitialWorkspace(ss *store.SessionStore, vstore *vault.VaultStore, cfg *vault.ProviderConfigStore) ([]types.WorkspaceRoot, types.WorkspaceMode, string) {
 	providerID := vault.FirstConfiguredProvider(vstore, cfg)
 	isUsable := func(id string) bool {
 		if id == "" || cfg == nil {
@@ -358,9 +358,9 @@ func resolveInitialWorkspace(ss *store.SessionStore, vstore *vault.VaultStore, c
 				if isUsable(meta.Provider) {
 					providerID = meta.Provider
 				}
-				return "", types.WorkspaceModeNone, providerID
+				return nil, types.WorkspaceModeNone, providerID
 			}
-			if valid, err := server.CheckWorkspace(meta.Cwd); err == nil {
+			if roots, err := server.CheckWorkspaces(types.RootPaths(meta.Workspace())); err == nil {
 				if isUsable(meta.Provider) {
 					providerID = meta.Provider
 				}
@@ -368,12 +368,12 @@ func resolveInitialWorkspace(ss *store.SessionStore, vstore *vault.VaultStore, c
 				if mode == "" {
 					mode = types.WorkspaceModeCoding
 				}
-				return valid, mode, providerID
+				return roots, mode, providerID
 			}
 		}
 	}
 
-	return "", types.WorkspaceModeNone, providerID
+	return nil, types.WorkspaceModeNone, providerID
 }
 
 // wailsAllowedOrigins are the origins Wails gives the page: http://wails.localhost on Windows and

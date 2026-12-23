@@ -158,8 +158,7 @@ type KernelEvent struct {
 	CanRetry *bool
 
 	// workspace_changed
-	Cwd string
-	// Roots is for listeners in this process; the panel is not told of several folders yet.
+	Cwd           string // the first of Roots
 	Roots         []types.WorkspaceRoot
 	WorkspaceMode types.WorkspaceMode
 	Instructions  []types.InstructionInfo
@@ -307,6 +306,7 @@ func (e KernelEvent) toWireMap() map[string]any {
 			sk = []types.SkillInfo{}
 		}
 		m["cwd"] = e.Cwd
+		m["roots"] = append([]types.WorkspaceRoot{}, e.Roots...)
 		m["workspaceMode"] = e.WorkspaceMode
 		m["instructions"] = inst
 		m["skills"] = sk
@@ -406,7 +406,8 @@ type Snapshot struct {
 	Model         string                      `json:"model"`
 	Providers     []string                    `json:"providers"`
 	Pending       []KernelEvent               `json:"pending"`
-	Cwd           string                      `json:"cwd"`
+	Cwd           string                      `json:"cwd"`   // the first of Roots
+	Roots         []types.WorkspaceRoot       `json:"roots"` // never null
 	WorkspaceMode types.WorkspaceMode         `json:"workspaceMode,omitempty"`
 	Instructions  []types.InstructionInfo     `json:"instructions"`
 	Skills        []types.SkillInfo           `json:"skills,omitempty"`

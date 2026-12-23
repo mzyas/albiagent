@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -75,7 +74,7 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 	}
 
 	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
-	resumed, cwd, wsMode, err := chooseStart(ss, args, explicitMode, wio.WorkingDir, note)
+	resumed, roots, wsMode, err := chooseStart(ss, args, explicitMode, wio.WorkingDir, note)
 	if err != nil {
 		return fail(err.Error(), 1)
 	}
@@ -118,7 +117,7 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		AutoCompact:          autoCompactFor(args),
 		Provider:             args.provider,
 		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },
-		Cwd:                  cwd,
+		Cwd:                  types.RootsCwd(roots),
 		DefaultWorkspaceMode: wsMode,
 		Artifacts:            store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir)),
 		SnapshotsDir:         fsutil.DefaultSnapshotsDir(configDir),
@@ -139,14 +138,14 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 	var managed *server.ManagedSession
 	if resumed != nil {
 		managed, err = manager.Open(ctx, resumed.Meta.ID, server.OpenOverrides{
-			Cwd:           cwd,
+			Folders:       types.RootPaths(roots),
 			WorkspaceMode: wsMode,
 			Provider:      providerID,
 			Model:         modelID,
 		})
 	} else {
 		managed, err = manager.Create(ctx, server.CreateSessionOptions{
-			Cwd:           cwd,
+			Folders:       types.RootPaths(roots),
 			WorkspaceMode: wsMode,
 			Provider:      providerID,
 			Model:         modelID,
@@ -175,7 +174,7 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 				if s.Cwd() == "" {
 					return " [no workspace]"
 				}
-				return fmt.Sprintf(" [%s]", filepath.Base(s.Cwd()))
+				return fmt.Sprintf(" [%s]", types.RootNames(s.Roots()))
 			}
 			return ""
 		}

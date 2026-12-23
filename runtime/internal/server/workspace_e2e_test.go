@@ -144,7 +144,7 @@ func TestWorkspaceLifecycleE2E(t *testing.T) {
 		t.Fatalf("unexpected initial snapshot workspace: mode=%v cwd=%v", snap["workspaceMode"], snap["cwd"])
 	}
 
-	if code, _, body := httpReq(t, base, http.MethodGet, "/workspace/changes?session="+sid, srv.Token, "", nil); code != http.StatusOK || !strings.Contains(body, `"reason":"no-workspace"`) {
+	if code, _, body := httpReq(t, base, http.MethodGet, "/workspace/changes?session="+sid, srv.Token, "", nil); code != http.StatusOK || strings.TrimSpace(body) != `{"folders":[]}` {
 		t.Fatalf("unexpected no-workspace /workspace/changes: %d %s", code, body)
 	}
 	if code, _, body := httpReq(t, base, http.MethodGet, "/workspace/files?session="+sid, srv.Token, "", nil); code != http.StatusOK || !strings.Contains(body, `"total":0`) {

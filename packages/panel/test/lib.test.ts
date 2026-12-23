@@ -61,6 +61,10 @@ test("approvalBody shows what will run or be written, in full up to a limit", ()
     label: "Command",
     text: "rm -rf build",
   });
+  assert.deepEqual(approvalBody("run_command", { command: "make", cwd: "api/src" }), {
+    label: "Command in api/src",
+    text: "make",
+  });
   const w = approvalBody("write_file", { path: "a.txt", contents: "y".repeat(5000) });
   assert.equal(w?.label, "a.txt");
   assert.match(w?.text ?? "", /\[1000 more characters\]$/);

@@ -16,6 +16,7 @@ const snapshot = (workspaceMode: WorkspaceMode, over: Partial<Snapshot> = {}): S
   providers: [],
   pending: [],
   cwd: workspaceMode === "none" ? "" : "/ws",
+  roots: workspaceMode === "none" ? [] : [{ name: "ws", path: "/ws" }],
   workspaceMode,
   instructions: [],
   canRetry: false,
@@ -69,6 +70,7 @@ test("a reconnect or a compaction leaves the tab alone, a new workspace mode doe
   const attached = (workspaceMode: WorkspaceMode, seq: number): LoggedEvent => ({
     type: "workspace_changed",
     cwd: "/ws",
+    roots: [{ name: "ws", path: "/ws" }],
     workspaceMode,
     instructions: [],
     seq,

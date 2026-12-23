@@ -1,4 +1,5 @@
 import { createMemo, Match, Switch } from "solid-js";
+import { changeCount } from "../lib/workspace.ts";
 import { chat } from "../state/store.ts";
 import { type PaneTab, paneTab, paneWide, setPaneOpen, setPaneTab, setPaneWide } from "../state/ui.ts";
 import { changes, dataOf } from "../state/workspace.ts";
@@ -12,8 +13,8 @@ import { TimelineTab } from "./TimelineTab.tsx";
 /** The right-hand pane: what changed, the workspace's files, and what the model is working with. */
 export function SidePane() {
   // Memos, so that a refresh that finds the same changes does not build the tabs again.
-  const count = createMemo(() => dataOf(changes())?.files.length ?? 0);
-  const hasGit = createMemo(() => dataOf(changes())?.git === true);
+  const count = createMemo(() => changeCount(dataOf(changes())));
+  const hasGit = createMemo(() => dataOf(changes())?.folders.some((f) => f.git) === true);
 
   const tabItems = createMemo(() => {
     const timeline = { id: "timeline" as PaneTab, label: "Timeline" };

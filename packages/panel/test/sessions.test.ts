@@ -9,15 +9,21 @@ import {
   waitingCount,
   workspaceKey,
 } from "../src/lib/sessions.ts";
+import { folderName } from "../src/lib/workspace.ts";
 import type { SessionSummary, SessionsResponse } from "../src/protocol.ts";
+
+/** The folders at `paths`, each called by its last part. */
+const roots = (...paths: string[]) => paths.map((path) => ({ name: folderName(path), path }));
 
 let n = 0;
 function summary(over: Partial<SessionSummary> = {}): SessionSummary {
   n++;
+  const cwd = over.cwd ?? "/work/app";
   return {
     id: `s${n}`,
     title: "",
-    cwd: "/work/app",
+    cwd,
+    roots: cwd ? roots(cwd) : [],
     provider: "p",
     model: "m",
     createdAt: 1000,
@@ -83,6 +89,30 @@ test("groupByWorkspace merges spellings of one folder and tells same-named folde
   assert.deepEqual(groupByWorkspace([]), []);
 });
 
+test("groupByWorkspace puts sessions in the same folders together, in whatever order they have them", () => {
+  const both = summary({ roots: roots("/work/web", "/work/api"), updatedAt: 300 });
+  const turned = summary({ roots: roots("/work/api", "/work/web/"), updatedAt: 200 });
+  const alone = summary({ cwd: "/work/api", updatedAt: 100 });
+  const groups = groupByWorkspace([turned, both, alone]);
+  assert.deepEqual(
+    groups.map((g) => [g.name, g.paths, g.sessions.map((s) => s.id)]),
+    [
+      ["api + web", ["/work/web", "/work/api"], [both.id, turned.id]],
+      ["api", ["/work/api"], [alone.id]],
+    ],
+  );
+  assert.equal(new Set(groups.map((g) => g.key)).size, 2);
+});
+
+test("groupByWorkspace tells same-named sets of folders apart", () => {
+  const groups = groupByWorkspace([
+    summary({ roots: roots("/a/api", "/a/web") }),
+    summary({ roots: roots("/b/api", "/b/web") }),
+    summary({ roots: [{ name: "site", path: "/a/web" }, ...roots("/a/docs")] }),
+  ]);
+  assert.deepEqual(groups.map((g) => g.name).sort(), ["a/api + a/web", "b/api + b/web", "docs + site"]);
+});
+
 test("chooseActive keeps what is shown, then the last viewed, then the default, then the newest", () => {
   const a = summary({ updatedAt: 10 });
   const b = summary({ updatedAt: 20 });
@@ -103,7 +133,7 @@ test("waitingCount counts sessions with a tool call waiting", () => {
 
 test("groupByWorkspace groups sessions without a workspace under No workspace", () => {
   const groups = groupByWorkspace([summary({ cwd: "" }), summary({ cwd: "/srv/app" }), summary({ cwd: "" })]);
-  const noWs = groups.find((g) => g.cwd === "");
+  const noWs = groups.find((g) => g.paths.length === 0);
   assert.ok(noWs);
   assert.equal(noWs.name, "No workspace");
   assert.equal(noWs.sessions.length, 2);

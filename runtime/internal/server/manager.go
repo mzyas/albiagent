@@ -71,50 +71,45 @@ func CheckWorkspace(value string) (string, error) {
 	return resolved, nil
 }
 
-// refuseSeveralFolders keeps a saved session that works in several folders closed. The rest of the kernel can run one,
-// but the /workspace/* routes know a single folder: they would show and open files of the first one for those of others.
-func refuseSeveralFolders(meta store.SessionMeta) error {
-	if len(meta.Roots) == 0 {
-		return nil
+// askedMode checks a workspace mode that was asked for, or "" for nothing. withFolders is whether folders were as well.
+func askedMode(mode types.WorkspaceMode, withFolders bool) (types.WorkspaceMode, error) {
+	if mode == "" {
+		return "", nil
 	}
-	return &ManagerError{
-		Code:    ManagerErrUnsupported,
-		Message: fmt.Sprintf("This session works in several folders (%s), which this version of Albiagent can't open yet.", types.RootNames(meta.Roots)),
+	parsed, ok := types.ParseWorkspaceMode(string(mode))
+	if !ok {
+		return "", &ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode (expected none, general, or coding)."}
 	}
+	if withFolders && parsed == types.WorkspaceModeNone {
+		return "", &ManagerError{Code: ManagerErrInvalid, Message: "No workspace folder may be set when workspace mode is none."}
+	}
+	return parsed, nil
 }
 
-// ResumeWorkspace decides the folder and mode a saved session goes on in: its own, wherever the program was started.
-// cwd and mode are what the user asked for, empty for nothing. They may attach a folder to a session without one, say
-// where a folder that no longer exists has moved to, or upgrade general to coding; a session that has worked in a
-// folder never goes on in another, because its history and its snapshots are about the files of that one.
-func ResumeWorkspace(meta store.SessionMeta, cwd string, mode types.WorkspaceMode) (string, types.WorkspaceMode, error) {
-	if err := refuseSeveralFolders(meta); err != nil {
-		return "", "", err
+// ResumeWorkspace decides the folders and mode a saved session goes on in: its own, wherever the program was started.
+// folders and mode are what the user asked for, empty for nothing. They may attach folders to a session without any, say
+// where the only folder of a session has moved to when it no longer exists, or upgrade general to coding; a session that
+// has worked in a folder never goes on in another, because its history and its snapshots are about the files of that one.
+func ResumeWorkspace(meta store.SessionMeta, folders []string, mode types.WorkspaceMode) ([]types.WorkspaceRoot, types.WorkspaceMode, error) {
+	invalid := func(format string, args ...any) ([]types.WorkspaceRoot, types.WorkspaceMode, error) {
+		return nil, "", &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf(format, args...)}
 	}
-	invalid := func(format string, args ...any) (string, types.WorkspaceMode, error) {
-		return "", "", &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf(format, args...)}
-	}
-	if mode != "" {
-		parsed, ok := types.ParseWorkspaceMode(string(mode))
-		if !ok {
-			return invalid("Invalid workspace mode.")
-		}
-		mode = parsed
-	}
-	asked := strings.TrimSpace(cwd) != ""
-	if asked && mode == types.WorkspaceModeNone {
-		return invalid("No workspace folder may be set when workspace mode is none.")
+	asked := len(folders) > 0
+	mode, err := askedMode(mode, asked)
+	if err != nil {
+		return nil, "", err
 	}
 
-	if meta.Cwd == "" {
+	roots := meta.Workspace()
+	if len(roots) == 0 {
 		if !asked && (mode == "" || mode == types.WorkspaceModeNone) {
-			return "", types.WorkspaceModeNone, nil
+			return nil, types.WorkspaceModeNone, nil
 		}
-		folder, err := CheckWorkspace(cwd)
+		roots, err := CheckWorkspaces(folders)
 		if err != nil {
-			return "", "", err
+			return nil, "", err
 		}
-		return folder, cmp.Or(mode, types.WorkspaceModeCoding), nil
+		return roots, cmp.Or(mode, types.WorkspaceModeCoding), nil
 	}
 
 	saved := meta.WorkspaceMode
@@ -122,20 +117,25 @@ func ResumeWorkspace(meta store.SessionMeta, cwd string, mode types.WorkspaceMod
 	if mode != saved && (saved != types.WorkspaceModeGeneral || mode != types.WorkspaceModeCoding) {
 		return invalid("Cannot change workspace mode from %s to %s.", saved, mode)
 	}
-	if isDirExists(meta.Cwd) {
-		if asked && !fsutil.SameDir(cwd, meta.Cwd) {
-			return invalid("This session works in %s. Start a new session to work in another folder.", meta.Cwd)
+	gone := slices.IndexFunc(roots, func(r types.WorkspaceRoot) bool { return !isDirExists(r.Path) })
+	switch {
+	case gone < 0:
+		if asked && !types.SameFolders(roots, folders) {
+			return invalid("This session works in %s. Start a new session to work in another folder.", strings.Join(types.RootPaths(roots), ", "))
 		}
-		return meta.Cwd, mode, nil
-	}
-	if !asked {
+		return roots, mode, nil
+	case len(roots) > 1:
+		return invalid("This session's workspace folder %s (%s) no longer exists. The session can go on once it is back.", roots[gone].Name, roots[gone].Path)
+	case !asked:
 		return invalid("This session's workspace (%s) no longer exists. If it moved, continue with: albiagent --resume %s --cwd <its new folder>", meta.Cwd, meta.ID)
+	case len(folders) > 1:
+		return invalid("This session worked in one folder, so it can't go on in several.")
 	}
-	folder, err := CheckWorkspace(cwd)
+	roots, err = CheckWorkspaces(folders)
 	if err != nil {
-		return "", "", err
+		return nil, "", err
 	}
-	return folder, mode, nil
+	return roots, mode, nil
 }
 
 // ResumeChoice picks the provider and optional pinned model for a resumed session.
@@ -206,7 +206,8 @@ type ManagerOptions struct {
 
 // CreateSessionOptions overrides workspace, provider, or model when creating a session.
 type CreateSessionOptions struct {
-	Cwd           string
+	// Folders are absolute paths. The first is the session's cwd; without any, it is the manager's.
+	Folders       []string
 	WorkspaceMode types.WorkspaceMode
 	Provider      string
 	// Model without any provider to run it waits for the one the session gets later.
@@ -215,7 +216,8 @@ type CreateSessionOptions struct {
 
 // ForkSessionOptions configures cloning a prefix of an existing session into a new independent session.
 type ForkSessionOptions struct {
-	TargetNodeID  *string
+	TargetNodeID *string
+	// Cwd is another folder to work in than that of the source, which must have no more than one.
 	Cwd           string
 	WorkspaceMode types.WorkspaceMode
 	Provider      string
@@ -232,7 +234,7 @@ type RollbackSessionOptions struct {
 // OpenOverrides is what a caller asks for when it opens a saved session. ResumeWorkspace says what may become of the
 // workspace.
 type OpenOverrides struct {
-	Cwd           string
+	Folders       []string
 	WorkspaceMode types.WorkspaceMode
 	Provider      string
 	Model         string
@@ -449,51 +451,35 @@ func (m *SessionManager) effectiveDefaultWorkspaceMode() types.WorkspaceMode {
 	return types.WorkspaceModeCoding
 }
 
-func (m *SessionManager) resolveCreateWorkspace(mode types.WorkspaceMode, rawCwd string) (string, types.WorkspaceMode, error) {
-	trimmedCwd := strings.TrimSpace(rawCwd)
-	if mode != "" {
-		parsed, ok := types.ParseWorkspaceMode(string(mode))
-		if !ok {
-			return "", "", &ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode (expected none, general, or coding)."}
-		}
-		if parsed == types.WorkspaceModeNone {
-			if trimmedCwd != "" {
-				return "", "", &ManagerError{Code: ManagerErrInvalid, Message: "No workspace folder may be set when workspace mode is none."}
-			}
-			return "", types.WorkspaceModeNone, nil
-		}
-		target := rawCwd
-		if trimmedCwd == "" {
-			target = m.options.Cwd
-		}
-		cwd, err := CheckWorkspace(target)
-		if err != nil {
-			return "", "", err
-		}
-		return cwd, parsed, nil
-	}
-
-	if trimmedCwd != "" {
-		cwd, err := CheckWorkspace(rawCwd)
-		if err != nil {
-			return "", "", err
-		}
-		chosenMode := types.WorkspaceModeCoding
-		if m.options.DefaultWorkspaceMode == types.WorkspaceModeGeneral {
-			chosenMode = types.WorkspaceModeGeneral
-		}
-		return cwd, chosenMode, nil
-	}
-
-	defMode := m.effectiveDefaultWorkspaceMode()
-	if defMode == types.WorkspaceModeNone || strings.TrimSpace(m.options.Cwd) == "" {
-		return "", types.WorkspaceModeNone, nil
-	}
-	cwd, err := CheckWorkspace(m.options.Cwd)
+func (m *SessionManager) resolveCreateWorkspace(mode types.WorkspaceMode, folders []string) ([]types.WorkspaceRoot, types.WorkspaceMode, error) {
+	asked := len(folders) > 0
+	mode, err := askedMode(mode, asked)
 	if err != nil {
-		return "", "", err
+		return nil, "", err
 	}
-	return cwd, defMode, nil
+	switch {
+	case mode != "":
+	case asked:
+		mode = types.WorkspaceModeCoding
+		if m.options.DefaultWorkspaceMode == types.WorkspaceModeGeneral {
+			mode = types.WorkspaceModeGeneral
+		}
+	case strings.TrimSpace(m.options.Cwd) == "":
+		mode = types.WorkspaceModeNone
+	default:
+		mode = m.effectiveDefaultWorkspaceMode()
+	}
+	if mode == types.WorkspaceModeNone {
+		return nil, mode, nil
+	}
+	if !asked {
+		folders = []string{m.options.Cwd}
+	}
+	roots, err := CheckWorkspaces(folders)
+	if err != nil {
+		return nil, "", err
+	}
+	return roots, mode, nil
 }
 
 // Create starts a new Session in the validated workspace directory (or without one in `none` mode).
@@ -503,7 +489,7 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 		return nil, err
 	}
 	defer done()
-	cwd, wsMode, err := m.resolveCreateWorkspace(opts.WorkspaceMode, opts.Cwd)
+	roots, wsMode, err := m.resolveCreateWorkspace(opts.WorkspaceMode, opts.Folders)
 	if err != nil {
 		return nil, err
 	}
@@ -520,7 +506,7 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	sessionID := store.NewSessionID()
 	sess, snapMgr, err := m.build(buildCtx, buildSessionParams{
 		sessionID:     sessionID,
-		cwd:           cwd,
+		roots:         roots,
 		workspaceMode: wsMode,
 		provider:      provID,
 		model:         model,
@@ -539,8 +525,8 @@ func splitPendingModel(provID, asked string) (model, pending string) {
 	return asked, ""
 }
 
-// UpdateWorkspace attaches a workspace to a `none` session or upgrades a `general` session to `coding`.
-func (m *SessionManager) UpdateWorkspace(ctx context.Context, id, rawCwd string, mode types.WorkspaceMode) (*ManagedSession, error) {
+// UpdateWorkspace attaches folders to a `none` session or upgrades a `general` session to `coding`.
+func (m *SessionManager) UpdateWorkspace(ctx context.Context, id string, folders []string, mode types.WorkspaceMode) (*ManagedSession, error) {
 	ms := m.Get(id)
 	if ms == nil {
 		return nil, &ManagerError{Code: ManagerErrNotFound, Message: "No such session."}
@@ -550,67 +536,40 @@ func (m *SessionManager) UpdateWorkspace(ctx context.Context, id, rawCwd string,
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Workspace mode must be general or coding."}
 	}
 
-	curCwd := ms.Session.Cwd()
-	curMode := ms.Session.WorkspaceMode()
+	curRoots, curMode := ms.Session.Roots(), ms.Session.WorkspaceMode()
+	if curMode == types.WorkspaceModeCoding && parsedMode == types.WorkspaceModeGeneral {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Cannot change workspace mode from %s to %s.", curMode, parsedMode)}
+	}
+	// The folders of a session that has any are fixed. A request may still name them.
+	if curMode != types.WorkspaceModeNone && len(folders) > 0 {
+		if _, err := CheckWorkspaces(folders); err != nil {
+			return nil, err
+		}
+		if !types.SameFolders(curRoots, folders) {
+			return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Cannot change workspace directory on an active session; start a new session instead."}
+		}
+	}
+	if curMode == parsedMode {
+		return ms, nil
+	}
 
-	var upd core.WorkspaceUpdate
-	switch {
-	case curMode == types.WorkspaceModeNone:
-		cwd, err := CheckWorkspace(rawCwd)
+	upd := core.WorkspaceUpdate{Mode: parsedMode}
+	if curMode == types.WorkspaceModeNone {
+		roots, err := CheckWorkspaces(folders)
 		if err != nil {
 			return nil, err
 		}
-		roots := types.SingleRoot(cwd)
-		var packs []*core.CapabilityPack
+		upd.Roots = roots
+		upd.Instructions = core.LoadInstructions(roots)
 		if m.options.Tools == nil {
-			packs = tools.WorkspacePacks(parsedMode, tools.CodingOptions{Roots: roots})
+			upd.Packs = tools.WorkspacePacks(parsedMode, tools.CodingOptions{Roots: roots})
 		}
-		var skills []core.SkillEntry
 		if !m.options.DisableSkills {
-			skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(roots, m.options.SkillsDir))
+			upd.Skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(roots, m.options.SkillsDir))
+			upd.ReplaceSkills = true
 		}
-		upd = core.WorkspaceUpdate{
-			Roots:         roots,
-			Mode:          parsedMode,
-			Packs:         packs,
-			Instructions:  core.LoadInstructions(roots),
-			Skills:        skills,
-			ReplaceSkills: !m.options.DisableSkills,
-		}
-
-	case curMode == types.WorkspaceModeGeneral && parsedMode == types.WorkspaceModeCoding:
-		if strings.TrimSpace(rawCwd) != "" {
-			cwd, err := CheckWorkspace(rawCwd)
-			if err != nil {
-				return nil, err
-			}
-			if !fsutil.SameDir(cwd, curCwd) {
-				return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Cannot change workspace directory on an active session; start a new session instead."}
-			}
-		}
-		var packs []*core.CapabilityPack
-		if m.options.Tools == nil {
-			packs = append(packs, tools.CreateExecPack(tools.CodingOptions{Roots: ms.Session.Roots()}))
-		}
-		upd = core.WorkspaceUpdate{
-			Mode:  types.WorkspaceModeCoding,
-			Packs: packs,
-		}
-
-	case curMode == parsedMode:
-		if strings.TrimSpace(rawCwd) != "" {
-			cwd, err := CheckWorkspace(rawCwd)
-			if err != nil {
-				return nil, err
-			}
-			if !fsutil.SameDir(cwd, curCwd) {
-				return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Cannot change workspace directory on an active session; start a new session instead."}
-			}
-		}
-		return ms, nil
-
-	default:
-		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Cannot change workspace mode from %s to %s.", curMode, parsedMode)}
+	} else if m.options.Tools == nil {
+		upd.Packs = []*core.CapabilityPack{tools.CreateExecPack(tools.CodingOptions{Roots: curRoots})}
 	}
 
 	if err := ms.Session.ConfigureWorkspace(ctx, upd); err != nil {
@@ -878,8 +837,11 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 
 	var workspaces []string
 	for _, row := range sessions {
-		if row.Cwd != "" && !containsSameDir(workspaces, row.Cwd) {
-			workspaces = append(workspaces, row.Cwd)
+		for _, root := range row.Roots {
+			// Nearly every folder is there already, spelled the same: that is quicker to see.
+			if !slices.Contains(workspaces, root.Path) && !containsSameDir(workspaces, root.Path) {
+				workspaces = append(workspaces, root.Path)
+			}
 		}
 	}
 	if m.options.Cwd != "" && !containsSameDir(workspaces, m.options.Cwd) {
@@ -920,6 +882,7 @@ func summaryFromMeta(meta store.SessionMeta) SessionSummary {
 		ID:            meta.ID,
 		Title:         meta.Title,
 		Cwd:           meta.Cwd,
+		Roots:         append([]types.WorkspaceRoot{}, meta.Workspace()...),
 		WorkspaceMode: wsMode,
 		ForkedFrom:    meta.ForkedFrom,
 		Provider:      meta.Provider,
@@ -990,6 +953,7 @@ func (m *SessionManager) Summarize(ms *ManagedSession) SessionSummary {
 		ID:            ms.ID,
 		Title:         title,
 		Cwd:           ms.Session.Cwd(),
+		Roots:         append([]types.WorkspaceRoot{}, ms.Session.Roots()...),
 		WorkspaceMode: ms.Session.WorkspaceMode(),
 		ForkedFrom:    forkedFrom,
 		Provider:      ms.Session.ProviderID(),
@@ -1095,7 +1059,7 @@ func (m *SessionManager) Each(visit func(sess *core.Session, id string) func()) 
 
 type buildSessionParams struct {
 	sessionID     string
-	cwd           string
+	roots         []types.WorkspaceRoot
 	workspaceMode types.WorkspaceMode
 	provider      string
 	model         string
@@ -1123,15 +1087,14 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 		}
 	}
 
-	wsMode, err := types.ResolveWorkspaceMode(p.workspaceMode, p.cwd)
+	wsMode, err := types.ResolveWorkspaceMode(p.workspaceMode, types.RootsCwd(p.roots))
 	if err != nil {
 		return nil, nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
 	}
 
-	roots := types.SingleRoot(p.cwd)
 	var packs []*core.CapabilityPack
 	if m.options.Tools == nil {
-		packs = tools.WorkspacePacks(wsMode, tools.CodingOptions{Roots: roots})
+		packs = tools.WorkspacePacks(wsMode, tools.CodingOptions{Roots: p.roots})
 	}
 	if m.options.Artifacts != nil && !hasToolWithName(m.options.Tools, "read_artifact") {
 		packs = append(packs, core.CreateArtifactPack(m.options.Artifacts))
@@ -1142,9 +1105,9 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 
 	var skills []core.SkillEntry
 	if !m.options.DisableSkills {
-		skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(roots, m.options.SkillsDir))
+		skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(p.roots, m.options.SkillsDir))
 	}
-	instructions := core.LoadInstructions(roots)
+	instructions := core.LoadInstructions(p.roots)
 
 	var mcpConfigs []tools.McpServerConfig
 	if m.options.McpConfigFile != "" {
@@ -1197,7 +1160,8 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 
 	buildInfo := SessionBuildInfo{
 		SessionID:     p.sessionID,
-		Cwd:           p.cwd,
+		Cwd:           types.RootsCwd(p.roots),
+		Roots:         slices.Clone(p.roots),
 		WorkspaceMode: wsMode,
 		Provider:      p.provider,
 		Model:         p.model,
@@ -1250,7 +1214,7 @@ func (m *SessionManager) build(ctx context.Context, p buildSessionParams) (*core
 		Packs:         packs,
 		Plugins:       sessionPlugins,
 		Orchestrator:  &managerOrchestratorBridge{m: m},
-		Roots:         roots,
+		Roots:         p.roots,
 		WorkspaceMode: wsMode,
 		AutoApprove:   m.options.AutoApprove,
 		Artifacts:     m.options.Artifacts,
@@ -1318,7 +1282,7 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 		return nil, toManagerError(err)
 	}
 
-	cwd, wsMode, err := ResumeWorkspace(loaded.Meta, overrides.Cwd, overrides.WorkspaceMode)
+	roots, wsMode, err := ResumeWorkspace(loaded.Meta, overrides.Folders, overrides.WorkspaceMode)
 	if err != nil {
 		return nil, err
 	}
@@ -1330,7 +1294,7 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 	defer stopBuild()
 	sess, snapMgr, err := m.build(buildCtx, buildSessionParams{
 		sessionID:     id,
-		cwd:           cwd,
+		roots:         roots,
 		workspaceMode: wsMode,
 		provider:      provID,
 		model:         modelID,
@@ -1832,54 +1796,33 @@ func branchNodeIDs(branch []*types.HistoryNode) []string {
 	return ids
 }
 
-func (m *SessionManager) resolveForkWorkspace(baseCwd string, baseMode types.WorkspaceMode, optCwd string, optMode types.WorkspaceMode) (string, types.WorkspaceMode, error) {
-	trimmedOptCwd := strings.TrimSpace(optCwd)
-	if optMode != "" {
-		parsed, ok := types.ParseWorkspaceMode(string(optMode))
-		if !ok {
-			return "", "", &ManagerError{Code: ManagerErrInvalid, Message: "Invalid workspace mode (expected none, general, or coding)."}
-		}
-		if parsed == types.WorkspaceModeNone {
-			if trimmedOptCwd != "" {
-				return "", "", &ManagerError{Code: ManagerErrInvalid, Message: "No workspace folder may be set when workspace mode is none."}
-			}
-			return "", types.WorkspaceModeNone, nil
-		}
-		target := optCwd
-		if trimmedOptCwd == "" {
-			target = baseCwd
-		}
-		cwd, err := CheckWorkspace(target)
-		if err != nil {
-			return "", "", err
-		}
-		return cwd, parsed, nil
+// resolveForkWorkspace decides where a fork works: like its source, unless something else was asked for. The history of a
+// session with several folders is full of paths that start with their names, so its fork has all of them as well.
+func resolveForkWorkspace(base []types.WorkspaceRoot, baseMode types.WorkspaceMode, optCwd string, optMode types.WorkspaceMode) ([]types.WorkspaceRoot, types.WorkspaceMode, error) {
+	asked := strings.TrimSpace(optCwd) != ""
+	mode, err := askedMode(optMode, asked)
+	if err != nil {
+		return nil, "", err
 	}
-	if trimmedOptCwd != "" {
-		cwd, err := CheckWorkspace(optCwd)
-		if err != nil {
-			return "", "", err
-		}
-		mode := baseMode
-		if mode == "" || mode == types.WorkspaceModeNone {
+	if mode == "" {
+		mode = baseMode
+		if asked && mode == types.WorkspaceModeNone {
 			mode = types.WorkspaceModeCoding
 		}
-		return cwd, mode, nil
 	}
-	if baseMode == "" {
-		if strings.TrimSpace(baseCwd) == "" {
-			return "", types.WorkspaceModeNone, nil
+	switch {
+	case len(base) > 1 && (asked || mode == types.WorkspaceModeNone):
+		return nil, "", &ManagerError{
+			Code:    ManagerErrInvalid,
+			Message: fmt.Sprintf("This session works in several folders (%s), and so does every fork of it.", types.RootNames(base)),
 		}
-		baseMode = types.WorkspaceModeCoding
+	case mode == types.WorkspaceModeNone:
+		return nil, mode, nil
+	case asked || len(base) == 0:
+		roots, err := CheckWorkspaces([]string{optCwd})
+		return roots, mode, err
 	}
-	if baseMode == types.WorkspaceModeNone {
-		return "", types.WorkspaceModeNone, nil
-	}
-	cwd, err := CheckWorkspace(baseCwd)
-	if err != nil {
-		return "", "", err
-	}
-	return cwd, baseMode, nil
+	return base, mode, checkRoots(base)
 }
 
 // Fork clones the active linear prefix of sourceID up to opts.TargetNodeID (or current head)
@@ -1899,7 +1842,7 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 	var (
 		treePrefix       types.SessionTreeState
 		resolvedTargetID *string
-		baseCwd          string
+		baseRoots        []types.WorkspaceRoot
 		baseMode         types.WorkspaceMode
 		baseProv         string
 		baseModel        string
@@ -1913,7 +1856,7 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 		if err != nil {
 			return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
 		}
-		baseCwd = sourceLive.Session.Cwd()
+		baseRoots = sourceLive.Session.Roots()
 		baseMode = sourceLive.Session.WorkspaceMode()
 		baseProv = sourceLive.Session.ProviderID()
 		baseModel = sourceLive.Session.Model()
@@ -1924,9 +1867,6 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 		loaded, lerr := m.options.Store.Load(sourceID)
 		if lerr != nil {
 			return nil, toManagerError(lerr)
-		}
-		if err := refuseSeveralFolders(loaded.Meta); err != nil {
-			return nil, err
 		}
 		nodeMap := nodeMapFromTree(loaded.Tree)
 		if opts.TargetNodeID != nil && *opts.TargetNodeID != "" {
@@ -1943,13 +1883,13 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 			branch, _ := types.ReconstructBranchHistory(nodeMap, resolvedTargetID)
 			treePrefix = core.CloneTreePrefix(branch)
 		}
-		baseCwd = loaded.Meta.Cwd
+		baseRoots = loaded.Meta.Workspace()
 		baseMode = loaded.Meta.WorkspaceMode
 		baseProv = loaded.Meta.Provider
 		baseModel = loaded.Meta.Model
 	}
 
-	cwd, wsMode, err := m.resolveForkWorkspace(baseCwd, baseMode, opts.Cwd, opts.WorkspaceMode)
+	roots, wsMode, err := resolveForkWorkspace(baseRoots, baseMode, opts.Cwd, opts.WorkspaceMode)
 	if err != nil {
 		return nil, err
 	}
@@ -1990,7 +1930,7 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 	defer stopBuild()
 	sess, snapMgr, err := m.build(buildCtx, buildSessionParams{
 		sessionID:     newID,
-		cwd:           cwd,
+		roots:         roots,
 		workspaceMode: wsMode,
 		provider:      provID,
 		model:         modelID,

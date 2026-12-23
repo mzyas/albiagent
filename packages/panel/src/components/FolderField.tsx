@@ -1,44 +1,76 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, on, onMount, Show } from "solid-js";
 import { desktopBridge } from "../desktop.ts";
 import { errorMessage } from "../lib/format.ts";
+import { workspaceKey } from "../lib/sessions.ts";
 import { folderName, splitFolder } from "../lib/workspace.ts";
 import { createFolderBrowser } from "../state/folders.ts";
 import { sessions } from "../state/sessions.ts";
 import { dataOf, errorOf } from "../state/workspace.ts";
-import { Button, TextInput } from "../ui/index.ts";
+import { Button, TextInput, type TextInputProps } from "../ui/index.ts";
 
 /**
- * The folder a session works in: typed, taken from the ones used before, or found with "Browse…", which opens the
- * system's picker in the desktop app and a list of folders below the field in a plain browser.
+ * The folders a session works in, one field for each: typed, taken from the ones used before, or found with "Browse…",
+ * which opens the system's picker in the desktop app and a list of folders below the fields in a plain browser.
  */
 export function FolderField(props: {
   id: string;
-  value: string;
+  /** What is in the fields. There is always at least one. */
+  value: readonly string[];
   placeholder: string;
-  onChange: (path: string) => void;
+  onChange: (folders: string[]) => void;
   onError: (message: string) => void;
+  /** The first field. */
   inputRef: (el: HTMLInputElement) => void;
 }) {
-  const [browsing, setBrowsing] = createSignal(false);
+  /** The field that a folder used before goes into: the one the user was in last. */
+  const [active, setActive] = createSignal(0);
+  /** The field that the list of folders is open for. */
+  const [browsing, setBrowsing] = createSignal<{ field: number }>();
   // Only the desktop app's window has the picker.
   const bridge = desktopBridge();
   // A server that starts no sessions does not list folders either.
   const canBrowse = () => bridge !== undefined || sessions()?.canCreate === true;
-  const recent = () => (sessions()?.workspaces ?? []).slice(0, 6);
+  const several = () => props.value.length > 1;
+  const fieldId = (i: number) => (i === 0 ? props.id : `${props.id}-${i + 1}`);
+  const focusField = (i: number) => queueMicrotask(() => document.getElementById(fieldId(i))?.focus());
+  const recent = () => {
+    const chosen = new Set(several() ? props.value.map(workspaceKey) : []);
+    return (sessions()?.workspaces ?? []).filter((w) => !chosen.has(workspaceKey(w))).slice(0, 6);
+  };
 
-  function choose(path: string) {
-    props.onChange(path);
+  const fill = (i: number, path: string) => props.onChange(props.value.map((old, j) => (j === i ? path : old)));
+
+  function choose(i: number, path: string) {
+    fill(i, path);
     props.onError("");
   }
 
-  async function browse() {
+  function add() {
+    const i = props.value.length;
+    props.onChange([...props.value, ""]);
+    setBrowsing(undefined);
+    setActive(i);
+    focusField(i);
+  }
+
+  function remove(i: number) {
+    props.onChange(props.value.filter((_, j) => j !== i));
+    props.onError("");
+    setBrowsing(undefined);
+    const next = Math.max(0, i - 1);
+    setActive(next);
+    focusField(next);
+  }
+
+  async function browse(i: number) {
+    setActive(i);
     if (!bridge) {
-      setBrowsing(!browsing());
+      setBrowsing(browsing()?.field === i ? undefined : { field: i });
       return;
     }
     try {
-      const folder = await bridge.pickDirectory(props.value.trim() || undefined);
-      if (folder) choose(folder);
+      const folder = await bridge.pickDirectory(props.value[i]?.trim() || undefined);
+      if (folder) choose(i, folder);
     } catch (err) {
       props.onError(`The folder picker could not be opened (${errorMessage(err)}).`);
     }
@@ -46,36 +78,65 @@ export function FolderField(props: {
 
   return (
     <>
-      <label for={props.id}>Workspace folder</label>
-      <div class="path-row">
-        <TextInput
-          id={props.id}
-          class="path-field"
-          ref={props.inputRef}
-          list={`${props.id}-recent`}
-          placeholder={props.placeholder}
-          value={props.value}
-          onInput={(e) => props.onChange(e.currentTarget.value)}
-        />
-        <Show when={canBrowse()}>
-          <Button aria-expanded={bridge ? undefined : browsing()} onClick={browse}>
-            Browse…
-          </Button>
-        </Show>
+      <label for={props.id}>{several() ? "Workspace folders" : "Workspace folder"}</label>
+      <div class="stack">
+        <Index each={props.value}>
+          {(folder, i) => (
+            <div class="path-row">
+              <PathInput
+                id={fieldId(i)}
+                ref={(el) => i === 0 && props.inputRef(el)}
+                aria-label={i === 0 ? undefined : `Workspace folder ${i + 1}`}
+                list={`${props.id}-recent`}
+                placeholder={props.placeholder}
+                value={folder()}
+                onFocus={() => setActive(i)}
+                onInput={(e) => fill(i, e.currentTarget.value)}
+              />
+              <Show when={canBrowse()}>
+                <Button aria-expanded={bridge ? undefined : browsing()?.field === i} onClick={() => browse(i)}>
+                  Browse…
+                </Button>
+              </Show>
+              <Show when={several()}>
+                <Button
+                  variant="ghost"
+                  iconOnly
+                  aria-label={`Remove folder ${i + 1}`}
+                  title="Remove this folder"
+                  onClick={() => remove(i)}
+                >
+                  ×
+                </Button>
+              </Show>
+            </div>
+          )}
+        </Index>
       </div>
       <datalist id={`${props.id}-recent`}>
         <For each={recent()}>{(w) => <option value={w} />}</For>
       </datalist>
-      <Show when={browsing()}>
-        <FolderBrowserList startAt={props.value} onChoose={choose} />
+      {/* Opened anew for another field, because it starts at the folder in there. */}
+      <Show when={browsing()} keyed>
+        {(open) => (
+          <FolderBrowserList startAt={props.value[open.field] ?? ""} onChoose={(path) => choose(open.field, path)} />
+        )}
       </Show>
+      <div class="path-add">
+        <Button size="sm" disabled={props.value.some((f) => !f.trim())} onClick={add}>
+          + Add folder
+        </Button>
+        <Show when={several()}>
+          <span class="muted">The agent works in all of these. They can't be changed later.</span>
+        </Show>
+      </div>
       <Show when={!browsing() && recent().length > 0}>
-        <p class="muted">Used before</p>
+        <p class="muted">{several() ? `Used before (for folder ${active() + 1})` : "Used before"}</p>
         <ul class="plain recent">
           <For each={recent()}>
             {(w) => (
               <li>
-                <Button variant="ghost" class="link-row" title={w} onClick={() => choose(w)}>
+                <Button variant="ghost" class="link-row" title={w} onClick={() => choose(active(), w)}>
                   <span class="name">{folderName(w)}</span>
                   <span class="dir">{w}</span>
                 </Button>
@@ -85,6 +146,29 @@ export function FolderField(props: {
         </ul>
       </Show>
     </>
+  );
+}
+
+/** A field for a path. One that is too long shows its end while nobody is typing in it: that is where paths differ. */
+function PathInput(props: TextInputProps & { value: string; ref: (el: HTMLInputElement) => void }) {
+  let input!: HTMLInputElement;
+  // Later: the dialog may not be open yet, and a browser goes back to the start of a field that is left.
+  const showEnd = () =>
+    setTimeout(() => {
+      if (document.activeElement !== input) input.scrollLeft = input.scrollWidth;
+    });
+  createEffect(on(() => props.value, showEnd));
+  return (
+    <TextInput
+      {...props}
+      class="path-field"
+      title={props.value || undefined}
+      ref={(el: HTMLInputElement) => {
+        input = el;
+        props.ref(el);
+      }}
+      onBlur={showEnd}
+    />
   );
 }
 

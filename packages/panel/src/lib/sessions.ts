@@ -28,32 +28,36 @@ function segments(cwd: string): string[] {
 }
 
 export interface WorkspaceGroup {
-  cwd: string;
-  /** The folder's name, with its parent too when two workspaces would otherwise look the same. */
+  /** The same for the same folders, however they are written and in whatever order a session has them. */
+  key: string;
+  /** The folders, as the newest session has them. There are none without a workspace. */
+  paths: string[];
+  /** The folders' names, with their parents too when two groups would otherwise look the same. */
   name: string;
   /** Newest first. */
   sessions: SessionSummary[];
 }
 
-/** Sessions grouped by workspace, the workspace with the most recently used session first. */
+/** Sessions grouped by the folders they work in, the group with the most recently used session first. */
 export function groupByWorkspace(sessions: readonly SessionSummary[]): WorkspaceGroup[] {
   const groups = new Map<string, WorkspaceGroup>();
+  const named = (names: string[]) => names.sort().join(" + ");
   for (const s of [...sessions].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1))) {
-    const key = workspaceKey(s.cwd);
+    const paths = s.roots.map((r) => r.path);
+    const key = paths.map(workspaceKey).sort().join("\n");
     const group = groups.get(key);
     if (group) group.sessions.push(s);
-    else {
-      const name = s.cwd === "" ? "No workspace" : (segments(s.cwd).at(-1) ?? s.cwd);
-      groups.set(key, { cwd: s.cwd, name, sessions: [s] });
-    }
+    else groups.set(key, { key, paths, name: named(s.roots.map((r) => r.name)) || "No workspace", sessions: [s] });
   }
   const all = [...groups.values()];
   const count = new Map<string, number>();
   for (const g of all) {
-    if (g.cwd !== "") count.set(g.name, (count.get(g.name) ?? 0) + 1);
+    if (g.paths.length > 0) count.set(g.name, (count.get(g.name) ?? 0) + 1);
   }
   for (const g of all) {
-    if (g.cwd !== "" && (count.get(g.name) ?? 0) > 1) g.name = segments(g.cwd).slice(-2).join("/");
+    if (g.paths.length > 0 && (count.get(g.name) ?? 0) > 1) {
+      g.name = named(g.paths.map((p) => segments(p).slice(-2).join("/")));
+    }
   }
   return all;
 }

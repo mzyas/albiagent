@@ -52,7 +52,7 @@ export async function refreshChanges(): Promise<void> {
     diffRequests.next();
     setSelectedChange(null);
     setDiff(idle);
-    setChanges({ state: "ready", data: { git: false, reason: "no-workspace", files: [], truncated: false } });
+    setChanges({ state: "ready", data: { folders: [] } });
     return;
   }
   const id = changesRequests.next();

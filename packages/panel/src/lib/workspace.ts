@@ -1,4 +1,4 @@
-import type { ChangeStatus, Changes } from "../protocol.ts";
+import type { ChangeStatus, Changes, FolderChanges, WorkspaceRoot } from "../protocol.ts";
 
 /** "src/lib/a.ts" → directory "src/lib/" and name "a.ts" (the directory is empty for a top-level file). */
 export function splitPath(path: string): { dir: string; name: string } {
@@ -6,7 +6,28 @@ export function splitPath(path: string): { dir: string; name: string } {
   return { dir: path.slice(0, slash + 1), name: path.slice(slash + 1) };
 }
 
-/** The last folder of a workspace path, for the top bar. Handles both separators. */
+/** A path the kernel gave, without the name of its folder in front: for where that name is shown already. */
+export function pathInFolder(path: string, folder: string): string {
+  return path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : path;
+}
+
+/** What the top bar calls a session's folders: "api", or "api +2" when there are two more. */
+export function foldersLabel(roots: readonly WorkspaceRoot[]): string {
+  const first = roots[0]?.name ?? "";
+  return roots.length > 1 ? `${first} +${roots.length - 1}` : first;
+}
+
+/** A tooltip with the paths of a session's folders, one on each line, and a note. */
+export function foldersTitle(roots: readonly WorkspaceRoot[], note: string): string {
+  return [...roots.map((r) => r.path), note].join(roots.length > 1 ? "\n" : " ");
+}
+
+/** The folders filled in, out of the ones a dialog has a field for. */
+export function typedFolders(fields: readonly string[]): string[] {
+  return fields.map((f) => f.trim()).filter(Boolean);
+}
+
+/** The last folder of a path. Handles both separators. */
 export function folderName(cwd: string): string {
   const parts = cwd.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] ?? cwd;
@@ -52,11 +73,23 @@ export function previewKind(path: string): FilePreviewKind {
   return "text";
 }
 
-/** Why the Changes tab has no list, or null when it does. */
-export function noChangesReason(c: Changes): string | null {
-  if (c.git) return null;
-  if (c.reason === "no-workspace") return "Attach a workspace folder to view files and changes.";
+/** Why a folder has no changed files to list. */
+export function noChangesReason(c: FolderChanges): string {
+  if (c.git) return "No changes.";
+  if (c.reason === "failed") return "Git failed in this folder, so its changes can't be listed.";
   return c.reason === "no-git"
     ? "Git is not installed, so changes can't be listed."
-    : "This workspace is not a git repository, so changes can't be listed.";
+    : "This folder is not a git repository, so changes can't be listed.";
+}
+
+/** The branch a folder is on and how much changed in it. Empty for a folder that git says nothing about. */
+export function changesSummary(c: FolderChanges): string {
+  if (!c.git) return "";
+  const n = c.files.length;
+  return `${c.detached ? "detached HEAD" : (c.branch ?? "no branch")} · ${n === 1 ? "1 file" : `${n} files`} changed`;
+}
+
+/** How many files changed, in all folders. */
+export function changeCount(c: Changes | undefined): number {
+  return (c?.folders ?? []).reduce((n, f) => n + f.files.length, 0);
 }

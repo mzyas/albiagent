@@ -71,8 +71,7 @@ type PanelServer struct {
 	httpServer     *http.Server
 	listener       net.Listener
 
-	wsMu       sync.Mutex
-	workspaces map[string]*Workspace
+	workspaces Workspaces
 
 	streamMu sync.Mutex
 	streams  map[int64]*sseClient
@@ -167,7 +166,6 @@ func StartPanelServer(manager *SessionManager, opts PanelServerOptions) (*PanelS
 		manager:        manager,
 		opts:           opts,
 		allowedOrigins: allowedOrigins,
-		workspaces:     make(map[string]*Workspace),
 		streams:        make(map[int64]*sseClient),
 	}
 
@@ -285,21 +283,6 @@ func (s *PanelServer) closeAllStreams() {
 	for _, c := range targets {
 		c.terminate()
 	}
-}
-
-func (s *PanelServer) workspaceOf(ms *ManagedSession) *Workspace {
-	cwd := ms.Session.Cwd()
-	if cwd == "" {
-		return nil
-	}
-	s.wsMu.Lock()
-	defer s.wsMu.Unlock()
-	if ws, ok := s.workspaces[cwd]; ok {
-		return ws
-	}
-	ws := NewWorkspace(cwd)
-	s.workspaces[cwd] = ws
-	return ws
 }
 
 func (s *PanelServer) targetSession(id string) *ManagedSession {
@@ -445,7 +428,7 @@ func (s *PanelServer) serveHTTP(w http.ResponseWriter, r *http.Request, allowedH
 				noSuchSession(w)
 				return
 			}
-			s.handleWorkspace(w, r, escapedPath, s.workspaceOf(ms))
+			s.handleWorkspace(w, r, escapedPath, s.workspaces.Of(ms.Session.Roots()))
 			return
 		}
 		if r.Method == http.MethodPost && escapedPath == "/workspace/open" {
@@ -595,7 +578,7 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 		} else {
 			body = map[string]any{}
 		}
-		cwd, err := optionalString(body, "cwd")
+		folders, err := requestedFolders(body)
 		if err != nil {
 			replyErr(err)
 			return
@@ -625,7 +608,7 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 			return
 		}
 		ms, err := s.manager.Create(r.Context(), CreateSessionOptions{
-			Cwd:           cwd,
+			Folders:       folders,
 			WorkspaceMode: wsMode,
 			Provider:      prov,
 			Model:         model,
@@ -752,9 +735,9 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 			replyJSON(w, http.StatusBadRequest, map[string]any{"error": berr.Error(), "code": ManagerErrInvalid})
 			return
 		}
-		cwd, cerr := optionalString(body, "cwd")
-		if cerr != nil {
-			replyErr(cerr)
+		folders, ferr := requestedFolders(body)
+		if ferr != nil {
+			replyErr(ferr)
 			return
 		}
 		rawMode, merr := optionalString(body, "workspaceMode")
@@ -766,7 +749,7 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 			replyErr(&ManagerError{Code: ManagerErrInvalid, Message: "workspaceMode is required."})
 			return
 		}
-		ms, uerr := s.manager.UpdateWorkspace(r.Context(), id, cwd, types.WorkspaceMode(rawMode))
+		ms, uerr := s.manager.UpdateWorkspace(r.Context(), id, folders, types.WorkspaceMode(rawMode))
 		if uerr != nil {
 			replyErr(uerr)
 			return
@@ -1062,7 +1045,7 @@ func (s *PanelServer) handleWorkspace(w http.ResponseWriter, r *http.Request, es
 	if ws == nil {
 		switch escapedPath {
 		case "/workspace/changes":
-			replyJSON(w, http.StatusOK, Changes{Git: false, Reason: "no-workspace", Files: []ChangedFile{}})
+			replyJSON(w, http.StatusOK, Changes{Folders: []FolderChanges{}})
 		case "/workspace/files":
 			replyJSON(w, http.StatusOK, FileList{Files: []string{}, Total: 0})
 		case "/workspace/diff", "/workspace/file":
@@ -1379,6 +1362,35 @@ func optionalString(body map[string]any, key string) (string, error) {
 		return "", &ManagerError{Code: ManagerErrInvalid, Message: key + " must be text."}
 	}
 	return s, nil
+}
+
+// requestedFolders is the folders a request asks for: all of them in folders, or a single one in cwd. It is empty if the
+// request does not name any.
+func requestedFolders(body map[string]any) ([]string, error) {
+	cwd, err := optionalString(body, "cwd")
+	if err != nil {
+		return nil, err
+	}
+	var folders []string
+	if strings.TrimSpace(cwd) != "" {
+		folders = []string{cwd}
+	}
+	if body["folders"] == nil {
+		return folders, nil
+	}
+	if folders != nil {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Give either cwd or folders, not both."}
+	}
+	list, ok := body["folders"].([]any)
+	for _, item := range list {
+		folder, isText := item.(string)
+		ok = ok && isText
+		folders = append(folders, folder)
+	}
+	if !ok {
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: "folders must be a list of folder paths."}
+	}
+	return folders, nil
 }
 
 func parseNonNegInt(raw any) (int, bool) {

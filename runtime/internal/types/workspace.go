@@ -53,11 +53,27 @@ func RootsCwd(roots []WorkspaceRoot) string {
 	return roots[0].Path
 }
 
+// RootPaths lists the paths of the folders, in order.
+func RootPaths(roots []WorkspaceRoot) []string {
+	paths := make([]string, len(roots))
+	for i, r := range roots {
+		paths[i] = r.Path
+	}
+	return paths
+}
+
 // SameRoots reports whether two sessions with these folders would work in the same ones, under the same names if they
 // have several.
 func SameRoots(a, b []WorkspaceRoot) bool {
 	return slices.EqualFunc(a, b, func(x, y WorkspaceRoot) bool {
 		return fsutil.SameDir(x.Path, y.Path) && (len(a) == 1 || strings.EqualFold(x.Name, y.Name))
+	})
+}
+
+// SameFolders reports whether the folders at paths are those of roots: all of them and no others, in any order.
+func SameFolders(roots []WorkspaceRoot, paths []string) bool {
+	return len(paths) == len(roots) && !slices.ContainsFunc(roots, func(r WorkspaceRoot) bool {
+		return !slices.ContainsFunc(paths, func(path string) bool { return fsutil.SameDir(path, r.Path) })
 	})
 }
 

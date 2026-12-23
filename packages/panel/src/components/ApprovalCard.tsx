@@ -69,6 +69,12 @@ export function ApprovalCard() {
                 </>
               )}
             </Show>
+            <Show when={chat.roots.length > 1}>
+              <p class="approval-reason">
+                “Allow for session” covers every folder of this session:{" "}
+                {chat.roots.map((root) => root.name).join(", ")}.
+              </p>
+            </Show>
             <div class="approval-actions">
               <Button variant="primary" shortcut="Enter" ref={allow} onClick={() => answerApproval(r.id, true)}>
                 Allow

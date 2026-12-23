@@ -248,7 +248,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	}
 
 	ss := store.NewSessionStore(fsutil.DefaultSessionsDir(configDir))
-	resumed, cwd, wsMode, err := chooseStart(ss, args, explicitMode, pio.WorkingDir, note)
+	resumed, roots, wsMode, err := chooseStart(ss, args, explicitMode, pio.WorkingDir, note)
 	if err != nil {
 		return fail(err.Error(), 1)
 	}
@@ -340,7 +340,6 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	artifacts := store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir))
 	activeTools := pio.Tools
 
-	roots := types.SingleRoot(cwd)
 	var packs []*core.CapabilityPack
 	if activeTools == nil {
 		packs = tools.WorkspacePacks(wsMode, tools.CodingOptions{Roots: roots})

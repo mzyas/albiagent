@@ -516,17 +516,18 @@ func (s *SessionStore) List(filter ListFilter) ([]SessionMeta, error) {
 	return results, nil
 }
 
-// Latest returns the most recently updated session for cwd, or nil if none exist.
-func (s *SessionStore) Latest(cwd string) (*SessionMeta, error) {
-	list, err := s.List(ListFilter{Cwd: cwd})
+// Latest returns the most recently updated session that works in exactly these folders, or nil if none exist. Without
+// any folders, it is the latest session without a workspace.
+func (s *SessionStore) Latest(folders []string) (*SessionMeta, error) {
+	list, err := s.List(ListFilter{})
 	if err != nil {
 		return nil, err
 	}
-	if len(list) == 0 {
+	i := slices.IndexFunc(list, func(meta SessionMeta) bool { return types.SameFolders(meta.Workspace(), folders) })
+	if i < 0 {
 		return nil, nil
 	}
-	top := list[0]
-	return &top, nil
+	return &list[i], nil
 }
 
 // Rename persists a user-supplied title onto a saved session without altering UpdatedAt ordering.

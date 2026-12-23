@@ -63,12 +63,16 @@ export function ContextTab() {
             </Button>
           </Show>
         </div>
-        <p class="path" title={chat.cwd || undefined}>
-          {chat.cwd || "No local folder attached."}
-        </p>
-        <Show when={git()?.git && git()?.branch}>
-          <p class="muted">on {git()?.branch}</p>
-        </Show>
+        <For each={chat.roots} fallback={<p class="path">No local folder attached.</p>}>
+          {(root, i) => (
+            <>
+              <p class="path" title={root.path}>
+                {root.path}
+              </p>
+              <Show when={git()?.folders[i()]?.branch}>{(branch) => <p class="muted">on {branch()}</p>}</Show>
+            </>
+          )}
+        </For>
       </section>
 
       <section>

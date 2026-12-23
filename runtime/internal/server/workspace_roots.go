@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/mzyas/albiagent/runtime/internal/tools"
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -15,7 +16,7 @@ const MaxWorkspaceRoots = 8
 
 // CheckWorkspaces is CheckWorkspace for all the folders of a new session, and names them. No folder may be in the list
 // twice or lie inside another, wherever links lead: a file would have two paths, and two snapshots. Errors call a
-// folder by its name, not its path.
+// folder by its name, not its path; about a single one they are those of CheckWorkspace.
 func CheckWorkspaces(values []string) ([]types.WorkspaceRoot, error) {
 	invalid := func(format string, args ...any) ([]types.WorkspaceRoot, error) {
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf(format, args...)}
@@ -30,8 +31,14 @@ func CheckWorkspaces(values []string) ([]types.WorkspaceRoot, error) {
 	for i, value := range values {
 		var err error
 		if dirs[i], err = CheckWorkspace(value); err != nil {
+			if len(values) == 1 || strings.TrimSpace(value) == "" {
+				return nil, err
+			}
 			return invalid("%s: %v", filepath.Base(value), err)
 		}
+	}
+	if len(dirs) == 1 {
+		return types.SingleRoot(dirs[0]), nil
 	}
 
 	roots := types.NameRoots(dirs)
@@ -63,4 +70,17 @@ func CheckWorkspaces(values []string) ([]types.WorkspaceRoot, error) {
 		}
 	}
 	return roots, nil
+}
+
+// checkRoots is CheckWorkspace for the folders of a session that exists already. They keep their names.
+func checkRoots(roots []types.WorkspaceRoot) error {
+	for _, r := range roots {
+		if _, err := CheckWorkspace(r.Path); err != nil {
+			if len(roots) == 1 {
+				return err
+			}
+			return &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("%s: %v", r.Name, err)}
+		}
+	}
+	return nil
 }

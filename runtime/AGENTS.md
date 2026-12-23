@@ -41,11 +41,13 @@
 - **模型清单以厂商自己的接口为准**：`GET /providers/<id>/models`（`internal/server/models.go`）用 vault 里的密钥调 `provider.ListModels`，去问厂商的模型列表接口，返回 `{provider, models}`；各线协议的路径、分页和字段名、请求的超时和大小上限都在 `internal/provider/models.go`。密钥只在服务端使用，不会出现在响应里，错误信息先经 `vault.RedactError`；没存密钥的 provider 直接 400，不会去问上游；密钥要经明文 HTTP 发往别的机器时也是 400，同样不发请求（见“凭据不经明文 HTTP 发往别的机器”）；厂商拒绝或没有列表接口返回 502，面板退回自带清单。请求用 `DefaultHTTPClient`（不跟随跨源重定向）。上下文窗口只在厂商报了才有，配置里写了的以配置为准。结果不落盘，也不写回 `providers.json`。
 
 - **工具不能越出工作区**：涉及路径的工具用 `tools.ResolveWorkspacePath`。它按会话的目录找到路径属于哪一个，再交给 `ResolveInside`；后者跟着沿途的链接查到最终位置（`tools.ResolveLinks`）。别换成 `filepath.EvalSymlinks`：它不认 Windows 目录联接，目标不存在时直接报错。只按写法判断的 `ResolveInsideByName` 仅限不打开链接目标的场合。
-- **一个会话可以有几个目录，但还没有入口能建**（`types.WorkspaceRoot`，设计见 `docs/superpowers/specs/` 里的 multi-root-workspace）：
+- **一个会话可以有几个目录**（`types.WorkspaceRoot`，设计见 `docs/superpowers/specs/` 里的 multi-root-workspace）：
   - 目录列表是唯一的来源，`Cwd()` 只是其中第一个；挂载之后不再变。名字由 `types.NameRoots` 取一次，随会话保存，不重算。
   - 只有一个目录时，提示词、工具 schema、工具结果和会话文件都不提它的名字，和没有多目录功能时一样；`roots` 有两个以上目录才写。改这几处时别让单目录会话跟着变。
   - 有几个目录时，路径的第一段是目录名（`api/src/main.go`）。先切出第一段，剩下的原样交给 `ResolveInside`：先 `Clean` 的话，`api/../web/x` 就从一个目录走进了另一个。名字不认识就报错并列出可用的，不猜，也不回退到第一个目录。
-  - `/workspace/*` 路由（面板的 Files 和 Changes）还只认第一个目录，所以 `server` 的 `refuseSeveralFolders` 拒绝打开、恢复和 Fork 已保存的多目录会话。这些路由改用 `ResolveWorkspacePath` 之前，不要去掉它，也不要让任何入口建出多目录会话。
+  - 新的目录列表只由 `server.CheckWorkspaces` 检查和取名；已保存的会话只用 `checkRoots` 或 `ResumeWorkspace` 确认目录还在，名字照旧。多目录会话只能用全部目录恢复和 Fork，少一个就拒绝并点名，因为历史里的路径以这些名字开头。
+  - 目前只有面板（`POST /sessions` 和 `POST /sessions/:id/workspace` 的 `folders`）能建出多目录会话；命令行和 TUI 只能恢复它，TUI 的 `/new` 沿用当前会话的全部目录。是不是同一组目录由 `types.SameFolders` 判断，不看顺序；`--continue` 用它找会话（`store.Latest`），所以不会接上还用着别的目录的会话。
+  - `/workspace/*` 路由和 TUI 的 `@` 补全都用 `server.Workspace`，收发的路径和工具写法一样。它只用 `tools.FindWorkspaceRoot` 找到目录，后面的检查在 `folderView.relative` 里，因为 diff 要能显示链接本身。文件列表按目录路径缓存（`Workspaces`），几个会话共用。问几个目录时，有一个出错不影响其余的，全部出错才算失败。
 - **文件工具不整个读大文件**：`read_file` / `edit_file` 用 `tools.readFileHead` 限量读，打开前先拒绝非普通文件（打开 FIFO 会一直等）。
 - **工作区模式与单向升级**：`WorkspaceMode`（`none` / `general` / `coding`）定义在 `internal/types`：`none` 仅保留非工作区内置工具，`general` 挂载 `CreateWorkspacePack`（5 个沙盒路径工具）并加载目录 `AGENTS.md` 与 `Skills`，`coding` 再叠加 `CreateExecPack`（`run_command`）。空闲时 `Session.ConfigureWorkspace` 与 `POST /sessions/:id/workspace`（及 TUI `/workspace`）只允许单向挂载或升级（`none -> general|coding`、`general -> coding`）并发 `EventWorkspaceChanged`；`store` 在 `cwd` 为空时不调 `filepath.Abs("")` 避免回落到进程目录。CLI 支持 `--workspace-mode` / `--no-workspace`；`POST /workspace/open` 仅对工作区内通过 `tools.ResolveInside` 与符号链接目标双检的普通 HTML 文件放行，其余 `POST /workspace/*` 路由维持 404。
 - **工作区跟着会话走**：恢复会话时用它保存的目录和模式，与程序在哪里启动无关。能改什么只由 `server.ResumeWorkspace` 决定：给 `none` 会话挂目录、在原目录已不存在时指向新位置、`general -> coding`；其余一律报错，不悄悄换目录。面板、TUI 和 `--web` 经 `SessionManager.Open` 用它，`--prompt` 直接调用；三种启动方式先经 `cmd/albiagent` 的 `chooseStart` 选会话和目录，别在各个入口里另写。改动由 `SessionStore.Resume` 追加进会话文件，没有变化就不写。

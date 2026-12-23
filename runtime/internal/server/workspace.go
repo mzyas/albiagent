@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/tools"
+	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
 // WorkspaceErrorCode classifies user-facing read-only workspace errors.
@@ -200,15 +201,6 @@ func repoPrefix(ctx context.Context, cwd string) (string, bool, error) {
 	return strings.TrimSpace(res.stdout), true, nil
 }
 
-func gitInstalled(ctx context.Context) bool {
-	wd, err := os.Getwd()
-	if err != nil {
-		wd = "."
-	}
-	_, err = runGit(ctx, wd, []string{"--version"}, 0)
-	return err == nil
-}
-
 func parseBranch(line string) (branch string, detached bool) {
 	if strings.HasPrefix(line, "HEAD (no branch)") {
 		return "", true
@@ -245,10 +237,10 @@ func statusOf(x, y byte) ChangeStatus {
 	return StatusModified
 }
 
-// ParseStatus parses `git status --porcelain=v1 -z --branch` output into Changes.
-func ParseStatus(raw, prefix string) Changes {
+// ParseStatus parses `git status --porcelain=v1 -z --branch` output into FolderChanges.
+func ParseStatus(raw, prefix string) FolderChanges {
 	parts := strings.Split(raw, "\x00")
-	out := Changes{
+	out := FolderChanges{
 		Git:   true,
 		Files: []ChangedFile{},
 	}
@@ -452,9 +444,154 @@ func truncateDiffText(text string, maxRunes int) (string, bool) {
 	return cut, true
 }
 
-// Workspace provides read-only git change, diff, file list, and file preview views scoped to Cwd.
+// Workspace provides read-only git change, diff, file list and file preview views of the folders a session works in. Paths
+// go in and come out as the tools have them: with several folders, each starts with the name of one.
 type Workspace struct {
-	Cwd string
+	roots   []types.WorkspaceRoot
+	folders []*folderView // of each root
+}
+
+// Workspaces gives out Workspaces. Those with a folder in common share what was read of it. The zero value is ready.
+type Workspaces struct {
+	mu      sync.Mutex
+	folders map[string]*folderView // by path
+}
+
+// Of is the Workspace of a session that works in roots, or nil without any.
+func (w *Workspaces) Of(roots []types.WorkspaceRoot) *Workspace {
+	if len(roots) == 0 {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.folders == nil {
+		w.folders = make(map[string]*folderView)
+	}
+	ws := &Workspace{roots: slices.Clone(roots)}
+	for _, r := range roots {
+		if w.folders[r.Path] == nil {
+			w.folders[r.Path] = &folderView{dir: r.Path}
+		}
+		ws.folders = append(ws.folders, w.folders[r.Path])
+	}
+	return ws
+}
+
+// find looks up the folder that p is in, and what p names there. That may still lead out of the folder.
+func (w *Workspace) find(p string) (i int, rest string, err error) {
+	if p == "" || strings.ContainsRune(p, 0) {
+		return 0, "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "A path is required."}
+	}
+	root, rest, err := tools.FindWorkspaceRoot(w.roots, p)
+	if err != nil {
+		return 0, "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "That path is outside the workspace."}
+	}
+	return slices.Index(w.roots, root), rest, nil
+}
+
+// shown is what the session calls the file rel of folder i.
+func (w *Workspace) shown(i int, rel string) string {
+	return tools.WorkspacePath{Root: w.roots[i], Rel: rel}.ShownIn(w.roots)
+}
+
+// askAll asks every folder of w at the same time. One that fails does not keep the answers of the others back, so err is
+// set only if all of them do.
+func askAll[T any](w *Workspace, ask func(*folderView) (T, error)) (answers []T, errs []error, err error) {
+	answers, errs = make([]T, len(w.folders)), make([]error, len(w.folders))
+	var wg sync.WaitGroup
+	for i, f := range w.folders {
+		wg.Go(func() { answers[i], errs[i] = ask(f) })
+	}
+	wg.Wait()
+	if !slices.Contains(errs, nil) {
+		err = errs[0]
+	}
+	return answers, errs, err
+}
+
+// Changes returns the git status of each folder.
+func (w *Workspace) Changes(ctx context.Context) (Changes, error) {
+	folders, errs, err := askAll(w, func(f *folderView) (FolderChanges, error) { return f.changes(ctx) })
+	if err != nil {
+		return Changes{}, err
+	}
+	for i := range folders {
+		if errs[i] != nil {
+			folders[i] = FolderChanges{Reason: "failed", Files: []ChangedFile{}}
+		}
+		folders[i].Name = w.roots[i].Name
+		for j, file := range folders[i].Files {
+			folders[i].Files[j].Path = w.shown(i, file.Path)
+			if file.From != "" {
+				folders[i].Files[j].From = w.shown(i, file.From)
+			}
+		}
+	}
+	return Changes{Folders: folders}, nil
+}
+
+// Diff returns the unified diff for file (optionally with old rename path from, which is in the same folder).
+func (w *Workspace) Diff(ctx context.Context, file, from string) (FileDiff, error) {
+	i, rest, err := w.find(file)
+	if err != nil {
+		return FileDiff{}, err
+	}
+	var fromRest string
+	if from != "" {
+		var j int
+		if j, fromRest, err = w.find(from); err != nil {
+			return FileDiff{}, err
+		}
+		if j != i {
+			return FileDiff{}, &WorkspaceError{Code: WorkspaceErrInvalid, Message: "Those files are in different folders."}
+		}
+	}
+	diff, err := w.folders[i].diff(ctx, rest, fromRest)
+	if err != nil {
+		return FileDiff{}, err
+	}
+	diff.Path = w.shown(i, diff.Path)
+	return diff, nil
+}
+
+// Files returns paths matching query in any folder, ranked by closeness, clamped to [1, 200].
+func (w *Workspace) Files(ctx context.Context, query string, limit int) (FileList, error) {
+	lists, _, err := askAll(w, func(f *folderView) ([]string, error) { return f.allFiles(ctx) })
+	if err != nil {
+		return FileList{}, err
+	}
+	all := lists[0]
+	if len(lists) > 1 {
+		all = nil // each list is shared with other requests
+		for i, list := range lists {
+			for _, rel := range list {
+				all = append(all, w.shown(i, rel))
+			}
+		}
+	}
+	return FileList{
+		Files: RankPaths(all, query, max(1, min(limit, 200))),
+		Total: len(all),
+	}, nil
+}
+
+// Preview safely reads up to MaxPreviewBytes of a regular file inside the workspace.
+func (w *Workspace) Preview(_ context.Context, file string) (FilePreview, error) {
+	i, rest, err := w.find(file)
+	if err != nil {
+		return FilePreview{}, err
+	}
+	preview, err := w.folders[i].preview(rest)
+	if err != nil {
+		return FilePreview{}, err
+	}
+	preview.Path = w.shown(i, preview.Path)
+	return preview, nil
+}
+
+// folderView is what a Workspace reads in one of its folders. Its paths are relative to that folder.
+type folderView struct {
+	dir string
 
 	mu          sync.Mutex
 	cachedAt    time.Time
@@ -468,21 +605,13 @@ type inFlightListing struct {
 	err   error
 }
 
-// NewWorkspace constructs a read-only Workspace rooted at cwd.
-func NewWorkspace(cwd string) *Workspace {
-	return &Workspace{Cwd: cwd}
-}
-
-func (w *Workspace) relative(p string) (string, error) {
-	if p == "" || strings.ContainsRune(p, 0) {
-		return "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "A path is required."}
-	}
+func (f *folderView) relative(p string) (string, error) {
 	outside := &WorkspaceError{Code: WorkspaceErrInvalid, Message: "That path is outside the workspace."}
-	target, err := tools.ResolveInsideByName(w.Cwd, p)
+	target, err := tools.ResolveInsideByName(f.dir, p)
 	if err != nil {
 		return "", outside
 	}
-	rootAbs, err := filepath.Abs(w.Cwd)
+	rootAbs, err := filepath.Abs(f.dir)
 	if err != nil {
 		return "", outside
 	}
@@ -491,52 +620,47 @@ func (w *Workspace) relative(p string) (string, error) {
 		return "", &WorkspaceError{Code: WorkspaceErrInvalid, Message: "A file path is required."}
 	}
 	// The directory holding it is checked through links too, because git reads right through a Windows
-	// junction. The path itself may be a link: a diff shows the link, and Preview checks where it leads.
-	if _, err := tools.ResolveInside(w.Cwd, filepath.Dir(target)); err != nil {
+	// junction. The path itself may be a link: a diff shows the link, and preview checks where it leads.
+	if _, err := tools.ResolveInside(f.dir, filepath.Dir(target)); err != nil {
 		return "", outside
 	}
 	return filepath.ToSlash(rel), nil
 }
 
-// Changes returns git status inside the workspace (never running repository fsmonitor hooks).
-func (w *Workspace) Changes(ctx context.Context) (Changes, error) {
-	prefix, inRepo, err := repoPrefix(ctx, w.Cwd)
+// changes returns git status inside the folder (never running repository fsmonitor hooks).
+func (f *folderView) changes(ctx context.Context) (FolderChanges, error) {
+	prefix, inRepo, err := repoPrefix(ctx, f.dir)
 	if errors.Is(err, errGitMissing) {
-		return Changes{Git: false, Reason: "no-git", Files: []ChangedFile{}}, nil
+		return FolderChanges{Git: false, Reason: "no-git", Files: []ChangedFile{}}, nil
 	}
 	if err != nil {
-		return Changes{}, err
+		return FolderChanges{}, err
 	}
 	if !inRepo {
-		reason := "no-git"
-		if gitInstalled(ctx) {
-			reason = "no-repo"
-		}
-		return Changes{Git: false, Reason: reason, Files: []ChangedFile{}}, nil
+		return FolderChanges{Git: false, Reason: "no-repo", Files: []ChangedFile{}}, nil
 	}
-	res, err := runGit(ctx, w.Cwd, []string{"status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all", "--", "."})
+	res, err := runGit(ctx, f.dir, []string{"status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all", "--", "."})
 	if err != nil {
-		return Changes{}, err
+		return FolderChanges{}, err
 	}
 	return ParseStatus(res.stdout, prefix), nil
 }
 
-// Diff returns the unified diff for file (optionally with old rename path from).
-func (w *Workspace) Diff(ctx context.Context, file, from string) (FileDiff, error) {
-	target, err := w.relative(file)
+func (f *folderView) diff(ctx context.Context, file, from string) (FileDiff, error) {
+	target, err := f.relative(file)
 	if err != nil {
 		return FileDiff{}, err
 	}
 	paths := []string{target}
 	if from != "" {
-		fromRel, ferr := w.relative(from)
+		fromRel, ferr := f.relative(from)
 		if ferr != nil {
 			return FileDiff{}, ferr
 		}
 		paths = []string{fromRel, target}
 	}
 
-	_, inRepo, rerr := repoPrefix(ctx, w.Cwd)
+	_, inRepo, rerr := repoPrefix(ctx, f.dir)
 	if rerr != nil && !errors.Is(rerr, errGitMissing) {
 		return FileDiff{}, rerr
 	}
@@ -544,7 +668,7 @@ func (w *Workspace) Diff(ctx context.Context, file, from string) (FileDiff, erro
 		return FileDiff{}, &WorkspaceError{Code: WorkspaceErrNotFound, Message: "This workspace is not a git repository."}
 	}
 
-	headCheck, err := runGit(ctx, w.Cwd, []string{"rev-parse", "--verify", "-q", "HEAD"}, 0, 1)
+	headCheck, err := runGit(ctx, f.dir, []string{"rev-parse", "--verify", "-q", "HEAD"}, 0, 1)
 	if err != nil {
 		return FileDiff{}, err
 	}
@@ -556,17 +680,17 @@ func (w *Workspace) Diff(ctx context.Context, file, from string) (FileDiff, erro
 	args := append([]string{"diff"}, diffFlags...)
 	args = append(args, baseRef, "--")
 	args = append(args, paths...)
-	out, err := runGit(ctx, w.Cwd, args)
+	out, err := runGit(ctx, f.dir, args)
 	if err != nil {
 		return FileDiff{}, err
 	}
 
 	if strings.TrimSpace(out.stdout) == "" {
-		untracked, uerr := runGit(ctx, w.Cwd, []string{"ls-files", "--others", "--exclude-standard", "-z", "--", target})
+		untracked, uerr := runGit(ctx, f.dir, []string{"ls-files", "--others", "--exclude-standard", "-z", "--", target})
 		if uerr == nil && untracked.stdout != "" {
 			noIdxArgs := append([]string{"diff"}, diffFlags...)
 			noIdxArgs = append(noIdxArgs, "--no-index", "--", "/dev/null", target)
-			if noIdxOut, nerr := runGit(ctx, w.Cwd, noIdxArgs, 0, 1); nerr == nil {
+			if noIdxOut, nerr := runGit(ctx, f.dir, noIdxArgs, 0, 1); nerr == nil {
 				out = noIdxOut
 			}
 		}
@@ -576,40 +700,40 @@ func (w *Workspace) Diff(ctx context.Context, file, from string) (FileDiff, erro
 	return FileDiff{Path: target, Diff: diffText, Truncated: truncated}, nil
 }
 
-func (w *Workspace) allFiles(ctx context.Context) ([]string, error) {
-	w.mu.Lock()
-	if w.cachedPaths != nil && time.Since(w.cachedAt) < filesTTL {
-		cached := w.cachedPaths
-		w.mu.Unlock()
+func (f *folderView) allFiles(ctx context.Context) ([]string, error) {
+	f.mu.Lock()
+	if f.cachedPaths != nil && time.Since(f.cachedAt) < filesTTL {
+		cached := f.cachedPaths
+		f.mu.Unlock()
 		return cached, nil
 	}
-	if w.inFlight != nil {
-		fl := w.inFlight
-		w.mu.Unlock()
+	if f.inFlight != nil {
+		fl := f.inFlight
+		f.mu.Unlock()
 		<-fl.done
 		return fl.paths, fl.err
 	}
 	fl := &inFlightListing{done: make(chan struct{})}
-	w.inFlight = fl
-	w.mu.Unlock()
+	f.inFlight = fl
+	f.mu.Unlock()
 
-	paths, err := w.readListing(ctx)
+	paths, err := f.readListing(ctx)
 
-	w.mu.Lock()
+	f.mu.Lock()
 	if err == nil {
-		w.cachedPaths = paths
-		w.cachedAt = time.Now()
+		f.cachedPaths = paths
+		f.cachedAt = time.Now()
 	}
-	w.inFlight = nil
+	f.inFlight = nil
 	fl.paths = paths
 	fl.err = err
 	close(fl.done)
-	w.mu.Unlock()
+	f.mu.Unlock()
 
 	return paths, err
 }
 
-func (w *Workspace) readListing(ctx context.Context) ([]string, error) {
+func (f *folderView) readListing(ctx context.Context) ([]string, error) {
 	var (
 		wg      sync.WaitGroup
 		listed  gitResult
@@ -620,11 +744,11 @@ func (w *Workspace) readListing(ctx context.Context) ([]string, error) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		listed, listErr = runGit(ctx, w.Cwd, []string{"ls-files", "-z", "--cached", "--others", "--exclude-standard"}, 0, 128)
+		listed, listErr = runGit(ctx, f.dir, []string{"ls-files", "-z", "--cached", "--others", "--exclude-standard"}, 0, 128)
 	}()
 	go func() {
 		defer wg.Done()
-		deleted, delErr = runGit(ctx, w.Cwd, []string{"ls-files", "-z", "--deleted"}, 0, 128)
+		deleted, delErr = runGit(ctx, f.dir, []string{"ls-files", "-z", "--deleted"}, 0, 128)
 	}()
 	wg.Wait()
 
@@ -664,29 +788,15 @@ func (w *Workspace) readListing(ctx context.Context) ([]string, error) {
 	if listErr != nil && !errors.Is(listErr, errGitMissing) {
 		return nil, listErr
 	}
-	rootAbs, err := filepath.Abs(w.Cwd)
+	rootAbs, err := filepath.Abs(f.dir)
 	if err != nil {
-		rootAbs = filepath.Clean(w.Cwd)
+		rootAbs = filepath.Clean(f.dir)
 	}
 	return walkWorkspaceFiles(rootAbs), nil
 }
 
-// Files returns paths matching query ranked by closeness, clamped to [1, 200].
-func (w *Workspace) Files(ctx context.Context, query string, limit int) (FileList, error) {
-	all, err := w.allFiles(ctx)
-	if err != nil {
-		return FileList{}, err
-	}
-	clamped := max(1, min(limit, 200))
-	return FileList{
-		Files: RankPaths(all, query, clamped),
-		Total: len(all),
-	}, nil
-}
-
-// Preview safely reads up to MaxPreviewBytes of a regular file inside the workspace.
-func (w *Workspace) Preview(_ context.Context, file string) (FilePreview, error) {
-	rel, err := w.relative(file)
+func (f *folderView) preview(file string) (FilePreview, error) {
+	rel, err := f.relative(file)
 	if err != nil {
 		return FilePreview{}, err
 	}
@@ -694,7 +804,7 @@ func (w *Workspace) Preview(_ context.Context, file string) (FilePreview, error)
 		return FilePreview{}, &WorkspaceError{Code: WorkspaceErrInvalid, Message: "Git's own files are not shown."}
 	}
 
-	rootAbs, err := filepath.Abs(w.Cwd)
+	rootAbs, err := filepath.Abs(f.dir)
 	if err != nil {
 		return FilePreview{}, &WorkspaceError{Code: WorkspaceErrInvalid, Message: "That path is outside the workspace."}
 	}
@@ -720,15 +830,15 @@ func (w *Workspace) Preview(_ context.Context, file string) (FilePreview, error)
 		return FilePreview{}, &WorkspaceError{Code: WorkspaceErrInvalid, Message: "That is not a file."}
 	}
 
-	f, err := os.Open(realTarget)
+	src, err := os.Open(realTarget)
 	if err != nil {
 		return FilePreview{}, err
 	}
-	defer f.Close()
+	defer src.Close()
 
 	toRead := min(info.Size(), int64(MaxPreviewBytes))
 	buf := make([]byte, toRead)
-	n, err := io.ReadFull(f, buf)
+	n, err := io.ReadFull(src, buf)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return FilePreview{}, err
 	}

@@ -27,43 +27,16 @@ func (p WorkspacePath) ShownIn(roots []types.WorkspaceRoot) string {
 }
 
 // ResolveWorkspacePath finds the file or folder that p names in a session working in roots. Everything that takes a
-// path from the model or the panel goes through it, so that they all mean the same file.
+// path from the model or the panel goes through it or FindWorkspaceRoot, so that they all mean the same file.
 //
 // With one root it is ResolveInside. With several, a relative path starts with the name of a root; one that does not
 // is an error, never a guess, and ".." cannot lead from one root to another. An absolute path must be inside a root.
 func ResolveWorkspacePath(roots []types.WorkspaceRoot, p string) (WorkspacePath, error) {
-	switch len(roots) {
-	case 0:
-		return WorkspacePath{}, errNoWorkspace
-	case 1:
-		return resolveInRoot(roots[0], p, p)
+	root, rest, err := FindWorkspaceRoot(roots, p)
+	if err != nil {
+		return WorkspacePath{}, err
 	}
-
-	if namesAbsolute(p) {
-		// By name, one root may be inside another that has a link to it: the inner one is meant.
-		var root types.WorkspaceRoot
-		for _, r := range roots {
-			if _, err := ResolveInsideByName(r.Path, p); err == nil && len(r.Path) > len(root.Path) {
-				root = r
-			}
-		}
-		if root.Path == "" {
-			return WorkspacePath{}, fmt.Errorf("path escapes the workspace: %s", p)
-		}
-		return resolveInRoot(root, p, p)
-	}
-
-	// Not cleaned first: that would turn "api/../web/x", which leaves api, into a path in web.
-	name, rest, _ := strings.Cut(trimHere(filepath.ToSlash(p)), "/")
-	root, ok := types.FindRoot(roots, name)
-	if !ok {
-		return WorkspacePath{}, fmt.Errorf("%q does not start with the name of a workspace folder (%s)", p, types.RootNames(roots))
-	}
-	return resolveInRoot(root, trimHere(rest), p)
-}
-
-func resolveInRoot(root types.WorkspaceRoot, p, shown string) (WorkspacePath, error) {
-	abs, err := resolveInside(root.Path, p, shown)
+	abs, err := resolveInside(root.Path, rest, p)
 	if err != nil {
 		return WorkspacePath{}, err
 	}
@@ -76,6 +49,38 @@ func resolveInRoot(root types.WorkspaceRoot, p, shown string) (WorkspacePath, er
 		return WorkspacePath{}, err
 	}
 	return WorkspacePath{Root: root, Rel: filepath.ToSlash(rel), Abs: abs}, nil
+}
+
+// FindWorkspaceRoot is the part of ResolveWorkspacePath that finds the root p is in, and what p names there. Whether that
+// stays inside the root is not checked: rest still has to go through ResolveInside.
+func FindWorkspaceRoot(roots []types.WorkspaceRoot, p string) (root types.WorkspaceRoot, rest string, err error) {
+	switch len(roots) {
+	case 0:
+		return types.WorkspaceRoot{}, "", errNoWorkspace
+	case 1:
+		return roots[0], p, nil
+	}
+
+	if namesAbsolute(p) {
+		// By name, one root may be inside another that has a link to it: the inner one is meant.
+		for _, r := range roots {
+			if _, err := ResolveInsideByName(r.Path, p); err == nil && len(r.Path) > len(root.Path) {
+				root = r
+			}
+		}
+		if root.Path == "" {
+			return types.WorkspaceRoot{}, "", fmt.Errorf("path escapes the workspace: %s", p)
+		}
+		return root, p, nil
+	}
+
+	// Not cleaned first: that would turn "api/../web/x", which leaves api, into a path in web.
+	name, rest, _ := strings.Cut(trimHere(filepath.ToSlash(p)), "/")
+	root, ok := types.FindRoot(roots, name)
+	if !ok {
+		return types.WorkspaceRoot{}, "", fmt.Errorf("%q does not start with the name of a workspace folder (%s)", p, types.RootNames(roots))
+	}
+	return root, trimHere(rest), nil
 }
 
 // meansAllRoots reports whether p names none of several roots, which means all of them.
