@@ -32,15 +32,16 @@ var previewWSRe = regexp.MustCompile(`\s+`)
 
 // SessionOptions configures NewSession.
 type SessionOptions struct {
-	SessionID          string
-	Providers          types.ProviderLookup
-	Provider           string
-	Model              string
-	Tools              []*Tool
-	Packs              []*CapabilityPack
-	Plugins            []Plugin
-	Orchestrator       OrchestratorBridge
-	Cwd                string
+	SessionID    string
+	Providers    types.ProviderLookup
+	Provider     string
+	Model        string
+	Tools        []*Tool
+	Packs        []*CapabilityPack
+	Plugins      []Plugin
+	Orchestrator OrchestratorBridge
+	// Roots are the folders the session works in, none in `none` mode.
+	Roots              []types.WorkspaceRoot
 	WorkspaceMode      types.WorkspaceMode
 	System             string
 	Instructions       []InstructionFile
@@ -137,7 +138,7 @@ type Session struct {
 	provider      types.Provider
 	model         string
 	modelPinned   bool
-	cwd           string
+	roots         []types.WorkspaceRoot // replaced as a whole, never changed in place
 	workspaceMode types.WorkspaceMode
 }
 
@@ -158,13 +159,12 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	if opts.Providers == nil {
 		return nil, errors.New("Providers registry is required.")
 	}
-	wsMode, err := types.ResolveWorkspaceMode(opts.WorkspaceMode, opts.Cwd)
+	wsMode, err := types.ResolveWorkspaceMode(opts.WorkspaceMode, types.RootsCwd(opts.Roots))
 	if err != nil {
 		return nil, err
 	}
-	cwd := opts.Cwd
-	if wsMode == types.WorkspaceModeNone {
-		cwd = ""
+	if err := types.CheckRoots(opts.Roots); err != nil {
+		return nil, err
 	}
 	var prov types.Provider
 	var model string
@@ -285,7 +285,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		provider:          prov,
 		model:             model,
 		modelPinned:       modelPinned,
-		cwd:               cwd,
+		roots:             slices.Clone(opts.Roots),
 		workspaceMode:     wsMode,
 	}
 	for _, h := range opts.Hooks {
@@ -462,12 +462,6 @@ func (s *Session) Model() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.model
-}
-
-func (s *Session) Cwd() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cwd
 }
 
 func (s *Session) WorkspaceMode() types.WorkspaceMode {
@@ -745,7 +739,7 @@ func (s *Session) snapshotLocked() Snapshot {
 		Model:         s.model,
 		Providers:     s.registry.IDs(),
 		Pending:       pending,
-		Cwd:           s.cwd,
+		Cwd:           types.RootsCwd(s.roots),
 		WorkspaceMode: s.workspaceMode,
 		Instructions:  append([]types.InstructionInfo(nil), s.instructions...),
 		Skills:        append([]types.SkillInfo(nil), s.skills...),
@@ -981,7 +975,7 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 	maxDepth := s.maxSubagentDepth
 	childDepth := s.subagentDepth + 1
 	maxSteps := s.maxSteps
-	cwd := s.cwd
+	roots := s.roots
 	wsMode := s.workspaceMode
 	policy := s.policy
 	artifacts := s.artifacts
@@ -1023,16 +1017,16 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 	childPolicy := CreateNonInteractiveChildPolicy(policy)
 	childSystem := opts.System
 	if childSystem == "" {
-		if cwd != "" {
-			childSystem = fmt.Sprintf(
-				"You are an isolated Albiagent subagent handling %q in %s (platform: %s). Be thorough, accurate, and return a clear final answer.",
-				opts.Label, cwd, runtime.GOOS,
-			)
-		} else {
-			childSystem = fmt.Sprintf(
-				"You are an isolated Albiagent subagent handling %q (platform: %s). Be thorough, accurate, and return a clear final answer.",
-				opts.Label, runtime.GOOS,
-			)
+		where := ""
+		if len(roots) == 1 {
+			where = " in " + roots[0].Path
+		}
+		childSystem = fmt.Sprintf(
+			"You are an isolated Albiagent subagent handling %q%s (platform: %s). Be thorough, accurate, and return a clear final answer.",
+			opts.Label, where, runtime.GOOS,
+		)
+		if len(roots) > 1 {
+			childSystem += "\n\n" + describeFolders(roots)
 		}
 	}
 
@@ -1078,7 +1072,7 @@ func (s *Session) SpawnSubagent(opts SubagentOptions) (types.BackgroundTaskState
 				Provider:         providerID,
 				Model:            model,
 				Tools:            childTools,
-				Cwd:              cwd,
+				Roots:            roots,
 				WorkspaceMode:    wsMode,
 				System:           childSystem,
 				Instructions:     rawInstructions,
@@ -1777,10 +1771,10 @@ func (s *Session) runSteps(ctx context.Context) (bool, error) {
 		s.mu.Lock()
 		prov := s.provider
 		model := s.model
-		cwd := s.cwd
 		lastTok := s.lastContextTokens
 		messages := ApplyToolResultClearing(s.history, s.clearedCalls)
 		s.mu.Unlock()
+		cwd, roots := s.workspace()
 
 		for _, transform := range s.transformsSnapshot() {
 			nextMsgs, err := transform(ctx, messages, ContextTransformContext{
@@ -1788,6 +1782,7 @@ func (s *Session) runSteps(ctx context.Context) (bool, error) {
 				Model:             model,
 				Step:              step,
 				Cwd:               cwd,
+				Roots:             roots,
 				LastContextTokens: lastTok,
 			})
 			if err != nil {
@@ -1813,6 +1808,7 @@ func (s *Session) runSteps(ctx context.Context) (bool, error) {
 				Messages: messages,
 				Tools:    tools,
 				Cwd:      cwd,
+				Roots:    roots,
 			})
 			if err != nil {
 				return hadSideEffect, err
@@ -2099,7 +2095,7 @@ func (s *Session) runBeforeToolHooks(
 	initialInput map[string]any,
 	caps []ToolCapability,
 ) (map[string]any, string, bool) {
-	cwd := s.Cwd()
+	cwd, roots := s.workspace()
 	effective := initialInput
 	for _, h := range s.hooksSnapshot() {
 		if h.BeforeToolCall == nil {
@@ -2112,6 +2108,7 @@ func (s *Session) runBeforeToolHooks(
 			Risk:         tool.Risk,
 			Capabilities: caps,
 			Cwd:          cwd,
+			Roots:        roots,
 		})
 		if err != nil {
 			return nil, "Blocked by beforeToolCall hook: " + err.Error(), false
@@ -2144,12 +2141,14 @@ func (s *Session) authorizeToolCall(
 	input map[string]any,
 	caps []ToolCapability,
 ) (bool, string) {
+	cwd, roots := s.workspace()
 	dec, err := s.effectivePolicy().Evaluate(ctx, PolicyRequest{
 		Tool:         tool.Name,
 		Input:        input,
 		Risk:         tool.Risk,
 		Capabilities: caps,
-		Cwd:          s.Cwd(),
+		Cwd:          cwd,
+		Roots:        roots,
 	})
 	if err != nil {
 		return false, "Approval policy error: " + err.Error()
@@ -2343,8 +2342,10 @@ func (s *Session) executeToolCall(
 		}
 	}
 
+	cwd, roots := s.workspace()
 	rawOut, runErr := tool.Run(ctx, input, ToolContext{
-		Cwd:       s.Cwd(),
+		Cwd:       cwd,
+		Roots:     roots,
 		OnUpdate:  onUpdate,
 		Resources: mergedRes,
 		Secrets:   scopedSecrets,
@@ -2409,7 +2410,7 @@ func (s *Session) runAfterToolHooks(
 	stopTurn := false
 	notice := ""
 
-	cwd := s.Cwd()
+	cwd, roots := s.workspace()
 	for _, h := range s.hooksSnapshot() {
 		if h.AfterToolCall == nil {
 			continue
@@ -2423,6 +2424,7 @@ func (s *Session) runAfterToolHooks(
 			Output:       out,
 			IsError:      isErr,
 			Cwd:          cwd,
+			Roots:        roots,
 		})
 		if err != nil {
 			return types.ToolOutput{Text: "afterToolCall hook failed: " + err.Error()}, true, stopTurn, notice
@@ -2707,7 +2709,7 @@ type systemPromptParts struct {
 
 func (s *Session) systemPromptParts() systemPromptParts {
 	s.mu.Lock()
-	cwd := s.cwd
+	roots := s.roots
 	wsMode := s.workspaceMode
 	rawInst := append([]InstructionFile(nil), s.rawInstructions...)
 	s.mu.Unlock()
@@ -2717,7 +2719,7 @@ func (s *Session) systemPromptParts() systemPromptParts {
 		if wsMode == types.WorkspaceModeNone {
 			base = append(base, "No workspace folder is attached to this session. Answer directly when no local files are needed; if the task requires reading or writing local files, or saving intermediate or final artifacts (such as Markdown, HTML, data, or code), ask the user to attach a workspace folder first.")
 		} else if !s.toolRegistry.HasPack("workspace") && !s.toolRegistry.HasPack("coding") {
-			base = append(base, fmt.Sprintf("Workspace: %s (platform: %s). Use the provided workspace tools to inspect and change files inside this directory.", cwd, runtime.GOOS))
+			base = append(base, DescribeWorkspace("Workspace", roots, "Use the provided workspace tools to inspect and change files inside %s."))
 		}
 	}
 	return systemPromptParts{base: base, packs: s.toolRegistry.PackPrompts(), instructions: rawInst}
@@ -2734,7 +2736,8 @@ func (s *Session) buildSystemPrompt() string {
 
 // WorkspaceUpdate describes an atomic workspace attachment or one-way upgrade on an idle Session.
 type WorkspaceUpdate struct {
-	Cwd           string
+	// Roots may be left out for an upgrade, which keeps the session's folders.
+	Roots         []types.WorkspaceRoot
 	Mode          types.WorkspaceMode
 	Packs         []*CapabilityPack
 	Instructions  []InstructionFile
@@ -2753,20 +2756,22 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 		return err
 	}
 
-	curCwd := s.cwd
 	curMode := s.workspaceMode
-	targetCwd := strings.TrimSpace(upd.Cwd)
-	if targetCwd == "" && curMode != types.WorkspaceModeNone && upd.Mode == types.WorkspaceModeCoding {
-		targetCwd = curCwd
+	target := upd.Roots
+	if len(target) == 0 && curMode != types.WorkspaceModeNone && upd.Mode == types.WorkspaceModeCoding {
+		target = s.roots
 	}
-	targetMode, err := types.ResolveWorkspaceMode(upd.Mode, targetCwd)
+	targetMode, err := types.ResolveWorkspaceMode(upd.Mode, types.RootsCwd(target))
+	if err == nil {
+		err = types.CheckRoots(target)
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
 
 	if curMode == targetMode {
-		if curMode == types.WorkspaceModeNone || fsutil.SameDir(curCwd, targetCwd) {
+		if curMode == types.WorkspaceModeNone || types.SameRoots(s.roots, target) {
 			s.mu.Unlock()
 			return nil
 		}
@@ -2777,11 +2782,10 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 	switch {
 	case curMode == types.WorkspaceModeNone && (targetMode == types.WorkspaceModeGeneral || targetMode == types.WorkspaceModeCoding):
 	case curMode == types.WorkspaceModeGeneral && targetMode == types.WorkspaceModeCoding:
-		if !fsutil.SameDir(curCwd, targetCwd) {
+		if !types.SameRoots(s.roots, target) {
 			s.mu.Unlock()
 			return errors.New("Cannot change workspace directory on an active session; start a new session instead.")
 		}
-		targetCwd = curCwd
 	default:
 		s.mu.Unlock()
 		return fmt.Errorf("Cannot change workspace mode from %s to %s.", curMode, targetMode)
@@ -2830,7 +2834,7 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 	}
 
 	if curMode == types.WorkspaceModeNone {
-		s.cwd = targetCwd
+		s.roots = slices.Clone(target)
 	}
 	s.workspaceMode = targetMode
 	if upd.Instructions != nil || curMode == types.WorkspaceModeNone {
@@ -2846,7 +2850,8 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 
 	s.publishLocked(KernelEvent{
 		Type:          EventWorkspaceChanged,
-		Cwd:           s.cwd,
+		Cwd:           types.RootsCwd(s.roots),
+		Roots:         slices.Clone(s.roots),
 		WorkspaceMode: s.workspaceMode,
 		Instructions:  append([]types.InstructionInfo(nil), s.instructions...),
 		Skills:        append([]types.SkillInfo(nil), s.skills...),
@@ -3028,7 +3033,7 @@ func (s *Session) headIDString() string {
 }
 
 func (s *Session) runBeforeTurnHooks(ctx context.Context, userNodeID, text string) (blocked bool, notice, extraInsert string, err error) {
-	cwd := s.Cwd()
+	cwd, roots := s.workspace()
 	wsMode := s.WorkspaceMode()
 	var noticeParts []string
 	var insertParts []string
@@ -3041,6 +3046,7 @@ func (s *Session) runBeforeTurnHooks(ctx context.Context, userNodeID, text strin
 			UserNodeID:    userNodeID,
 			Text:          text,
 			Cwd:           cwd,
+			Roots:         roots,
 			WorkspaceMode: wsMode,
 		})
 		if herr != nil {
@@ -3068,7 +3074,7 @@ func (s *Session) runBeforeTurnHooks(ctx context.Context, userNodeID, text strin
 }
 
 func (s *Session) runAfterTurnHooks(ctx context.Context, userNodeID, status string, hadSideEffect bool) {
-	cwd := s.Cwd()
+	cwd, roots := s.workspace()
 	wsMode := s.WorkspaceMode()
 	headID := s.headIDString()
 	for _, h := range s.hooksSnapshot() {
@@ -3082,13 +3088,14 @@ func (s *Session) runAfterTurnHooks(ctx context.Context, userNodeID, status stri
 			Status:             status,
 			HadSideEffectTools: hadSideEffect,
 			Cwd:                cwd,
+			Roots:              roots,
 			WorkspaceMode:      wsMode,
 		})
 	}
 }
 
 func (s *Session) runBeforeCompactHooks(ctx context.Context, msgCount int, instructions string) (bool, string, error) {
-	cwd := s.Cwd()
+	cwd, roots := s.workspace()
 	for _, h := range s.hooksSnapshot() {
 		if h.BeforeCompact == nil {
 			continue
@@ -3098,6 +3105,7 @@ func (s *Session) runBeforeCompactHooks(ctx context.Context, msgCount int, instr
 			MessageCount: msgCount,
 			Instructions: instructions,
 			Cwd:          cwd,
+			Roots:        roots,
 		})
 		if err != nil {
 			return false, "", err
@@ -3111,7 +3119,7 @@ func (s *Session) runBeforeCompactHooks(ctx context.Context, msgCount int, instr
 
 // RunBeforeForkHooks executes registered BeforeFork hooks before cloning history.
 func (s *Session) RunBeforeForkHooks(ctx context.Context, targetNodeID *string) error {
-	cwd := s.Cwd()
+	cwd, roots := s.workspace()
 	wsMode := s.WorkspaceMode()
 	for _, h := range s.hooksSnapshot() {
 		if h.BeforeFork == nil {
@@ -3121,6 +3129,7 @@ func (s *Session) RunBeforeForkHooks(ctx context.Context, targetNodeID *string) 
 			SourceSessionID: s.sessionID,
 			TargetNodeID:    targetNodeID,
 			Cwd:             cwd,
+			Roots:           roots,
 			WorkspaceMode:   wsMode,
 		})
 		if err != nil {
@@ -3153,7 +3162,7 @@ func (s *Session) RunAfterForkHooks(ctx context.Context, forkedSessionID string,
 
 // RunBeforeRollbackHooks executes registered BeforeRollback hooks prior to rewinding state.
 func (s *Session) RunBeforeRollbackHooks(ctx context.Context, targetNodeID *string, mode types.RollbackMode, scope types.RollbackScope) error {
-	cwd := s.Cwd()
+	cwd, roots := s.workspace()
 	wsMode := s.WorkspaceMode()
 	for _, h := range s.hooksSnapshot() {
 		if h.BeforeRollback == nil {
@@ -3165,6 +3174,7 @@ func (s *Session) RunBeforeRollbackHooks(ctx context.Context, targetNodeID *stri
 			Mode:          mode,
 			Scope:         scope,
 			Cwd:           cwd,
+			Roots:         roots,
 			WorkspaceMode: wsMode,
 		})
 		if err != nil {

@@ -27,7 +27,7 @@
 
 1. **凭据只在 vault 里**：LLM 凭据只来自 vault，不读环境变量；`providers.json` 不允许出现 `apiKey` / `authToken`。
 2. **`providers.json` 是用户会手改的文件**：保留插入顺序，`ProviderHeaders` 保留显式 `null` 抑制语义。
-3. **会话只追加**：`<id>.jsonl` 一行一条记录，不改写已有内容；崩溃留下的残行在下次追加前补换行。解不开或不可用的行跳过并计数（`LoadedSession.Skipped`），不让整个会话打不开；父节点因此缺失时挂到当前 head。不认识的内容块类型只丢那一块，整行保留（`sanitizeMessage`）；磁盘上的原行不动。
+3. **会话只追加**：`<id>.jsonl` 一行一条记录，不改写已有内容；崩溃留下的残行在下次追加前补换行。解不开或不可用的行跳过并计数（`LoadedSession.Skipped`），不让整个会话打不开；父节点因此缺失时挂到当前 head。不认识的内容块类型只丢那一块，整行保留（`sanitizeMessage`）；磁盘上的原行不动。例外是目录列表 `roots`：它坏了就拒绝打开整个会话（头里的见 `ParseHeader`，`workspace` 记录的见 `damagedRoots`），因为只用 `cwd` 继续的话，历史里的 `web/x` 会指向别的文件。
 4. **原始 JSON 按字节读回**：`native.payload` 和工具 `input` 直接解码进 `json.RawMessage`。别经 `map` 再编码，那样键会被重排，恢复会话后发给厂商的请求就和恢复前不一样。
 5. **压缩保留的消息记来源**：克隆出的节点用 `originId` 指向原节点，按节点 ID 存的东西（工作区快照）要经它查找，见 `server` 的 `snapshotOrigin`。
 6. **ID 即文件名**：会话和 Artifact 的 ID 要过 `IsValidID`（含 Windows 保留设备名过滤）。
@@ -40,7 +40,12 @@
 - **供应商预设是模板，不是 provider**（`internal/vault/presets.go`）：面板从 `GET /providers/presets` 取目录，`POST /providers` 带 `preset` 时，由 `PresetEntry` 展开成一条普通条目写进 `providers.json`，之后运行时、vault 和文件格式都当它是普通自定义 provider，磁盘上没有预设的痕迹。所以改预设（地址、模型清单）只影响以后新增的，已经存在的不会变；`POST /providers` 带预设时只认 `id`、`name`、`baseURL`、`defaultModel`，同名的已存在会被拒绝，不覆盖。不在目录里的厂商走原来的自定义路径（选线协议，自己填端点）。模型清单只是给选择器的建议，任何模型 ID 都能手填；厂商会改名和下线模型，所以自带的清单要短，优先写厂商的 `*-latest` 这类别名，跟着代码一起更新。内置的 anthropic 和 openai 的清单在 `builtinDefaults`；`providers.json` 里覆盖它们时没写 `models` 就保留这份清单，写了就整个替换。
 - **模型清单以厂商自己的接口为准**：`GET /providers/<id>/models`（`internal/server/models.go`）用 vault 里的密钥调 `provider.ListModels`，去问厂商的模型列表接口，返回 `{provider, models}`；各线协议的路径、分页和字段名、请求的超时和大小上限都在 `internal/provider/models.go`。密钥只在服务端使用，不会出现在响应里，错误信息先经 `vault.RedactError`；没存密钥的 provider 直接 400，不会去问上游；密钥要经明文 HTTP 发往别的机器时也是 400，同样不发请求（见“凭据不经明文 HTTP 发往别的机器”）；厂商拒绝或没有列表接口返回 502，面板退回自带清单。请求用 `DefaultHTTPClient`（不跟随跨源重定向）。上下文窗口只在厂商报了才有，配置里写了的以配置为准。结果不落盘，也不写回 `providers.json`。
 
-- **工具不能越出工作区**：涉及路径的工具用 `tools.ResolveInside`，它跟着沿途的链接查到最终位置（`tools.ResolveLinks`）。别换成 `filepath.EvalSymlinks`：它不认 Windows 目录联接，目标不存在时直接报错。只按写法判断的 `ResolveInsideByName` 仅限不打开链接目标的场合。
+- **工具不能越出工作区**：涉及路径的工具用 `tools.ResolveWorkspacePath`。它按会话的目录找到路径属于哪一个，再交给 `ResolveInside`；后者跟着沿途的链接查到最终位置（`tools.ResolveLinks`）。别换成 `filepath.EvalSymlinks`：它不认 Windows 目录联接，目标不存在时直接报错。只按写法判断的 `ResolveInsideByName` 仅限不打开链接目标的场合。
+- **一个会话可以有几个目录，但还没有入口能建**（`types.WorkspaceRoot`，设计见 `docs/superpowers/specs/` 里的 multi-root-workspace）：
+  - 目录列表是唯一的来源，`Cwd()` 只是其中第一个；挂载之后不再变。名字由 `types.NameRoots` 取一次，随会话保存，不重算。
+  - 只有一个目录时，提示词、工具 schema、工具结果和会话文件都不提它的名字，和没有多目录功能时一样；`roots` 有两个以上目录才写。改这几处时别让单目录会话跟着变。
+  - 有几个目录时，路径的第一段是目录名（`api/src/main.go`）。先切出第一段，剩下的原样交给 `ResolveInside`：先 `Clean` 的话，`api/../web/x` 就从一个目录走进了另一个。名字不认识就报错并列出可用的，不猜，也不回退到第一个目录。
+  - 快照还只认一个目录，所以 `server` 的 `refuseSeveralFolders` 拒绝打开、恢复和 Fork 已保存的多目录会话。快照和 `/workspace/*` 路由改用 `ResolveWorkspacePath` 之前，不要去掉它，也不要让任何入口建出多目录会话。
 - **文件工具不整个读大文件**：`read_file` / `edit_file` 用 `tools.readFileHead` 限量读，打开前先拒绝非普通文件（打开 FIFO 会一直等）。
 - **工作区模式与单向升级**：`WorkspaceMode`（`none` / `general` / `coding`）定义在 `internal/types`：`none` 仅保留非工作区内置工具，`general` 挂载 `CreateWorkspacePack`（5 个沙盒路径工具）并加载目录 `AGENTS.md` 与 `Skills`，`coding` 再叠加 `CreateExecPack`（`run_command`）。空闲时 `Session.ConfigureWorkspace` 与 `POST /sessions/:id/workspace`（及 TUI `/workspace`）只允许单向挂载或升级（`none -> general|coding`、`general -> coding`）并发 `EventWorkspaceChanged`；`store` 在 `cwd` 为空时不调 `filepath.Abs("")` 避免回落到进程目录。CLI 支持 `--workspace-mode` / `--no-workspace`；`POST /workspace/open` 仅对工作区内通过 `tools.ResolveInside` 与符号链接目标双检的普通 HTML 文件放行，其余 `POST /workspace/*` 路由维持 404。
 - **工作区跟着会话走**：恢复会话时用它保存的目录和模式，与程序在哪里启动无关。能改什么只由 `server.ResumeWorkspace` 决定：给 `none` 会话挂目录、在原目录已不存在时指向新位置、`general -> coding`；其余一律报错，不悄悄换目录。面板、TUI 和 `--web` 经 `SessionManager.Open` 用它，`--prompt` 直接调用；三种启动方式先经 `cmd/albiagent` 的 `chooseStart` 选会话和目录，别在各个入口里另写。改动由 `SessionStore.Resume` 追加进会话文件，没有变化就不写。

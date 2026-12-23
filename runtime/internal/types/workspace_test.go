@@ -1,0 +1,58 @@
+package types
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestNameRootsGivesEachFolderANameOfItsOwn(t *testing.T) {
+	for _, tc := range []struct{ paths, names []string }{
+		{[]string{"/w/api", "/w/web"}, []string{"api", "web"}},
+		{[]string{"/a/api", "/b/API", "/c/api"}, []string{"api", "API-2", "api-3"}},
+		{[]string{"/a/api", "/b/api", "/c/api-2"}, []string{"api", "api-2", "api-2-2"}},
+		{[]string{"/a/api", "/c/api-2", "/b/api"}, []string{"api", "api-2", "api-3"}},
+		{[]string{"/w/a\nb\x7f", "/w/项目"}, []string{"a_b_", "项目"}},
+	} {
+		roots := NameRoots(tc.paths)
+		var names, paths []string
+		for _, r := range roots {
+			names, paths = append(names, r.Name), append(paths, r.Path)
+		}
+		if !slices.Equal(names, tc.names) || !slices.Equal(paths, tc.paths) {
+			t.Errorf("%q: got %+v, want the names %q", tc.paths, roots, tc.names)
+		}
+		if err := CheckRoots(roots); err != nil {
+			t.Errorf("%q: %v", tc.paths, err)
+		}
+	}
+	if got := SingleRoot("/w/api"); !slices.Equal(got, []WorkspaceRoot{{Name: "api", Path: "/w/api"}}) {
+		t.Errorf("one folder: %+v", got)
+	}
+	if got := SingleRoot(" "); got != nil {
+		t.Errorf("no folder: %+v", got)
+	}
+}
+
+// A name is the first part of a path the model writes, so it must be one part and mean one folder.
+func TestCheckRootsRefusesNamesThatAreNotOneFolder(t *testing.T) {
+	ok := WorkspaceRoot{Name: "api", Path: "/w/api"}
+	for what, bad := range map[string]WorkspaceRoot{
+		"no name":         {Path: "/w/web"},
+		"no path":         {Name: "web"},
+		"same name":       {Name: "API", Path: "/w/web"},
+		"same path":       {Name: "web", Path: "/w/api"},
+		"slash":           {Name: "a/b", Path: "/w/web"},
+		"backslash":       {Name: `a\b`, Path: "/w/web"},
+		"dot":             {Name: ".", Path: "/w/web"},
+		"dots":            {Name: "..", Path: "/w/web"},
+		"a line break":    {Name: "a\nb", Path: "/w/web"},
+		"a C1 control":    {Name: "a\u0085b", Path: "/w/web"},
+		"a blank in it":   {Name: " ", Path: "/w/web"},
+		"not quite UTF-8": {Name: "a\xff", Path: "/w/web"},
+	} {
+		if err := CheckRoots([]WorkspaceRoot{ok, bad}); err == nil || strings.Contains(err.Error(), "/w/") {
+			t.Errorf("%s: got %v, want an error without the path", what, err)
+		}
+	}
+}

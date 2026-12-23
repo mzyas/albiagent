@@ -74,7 +74,7 @@ func TestDesktopBindingsRequireReadyContext(t *testing.T) {
 
 func recordTestSession(t *testing.T, ss *store.SessionStore, providerID, model, cwd string, mode types.WorkspaceMode, at int64) {
 	t.Helper()
-	rec := ss.Record(providerID, model, cwd, store.RecordingOptions{WorkspaceMode: mode})
+	rec := ss.Record(providerID, model, types.SingleRoot(cwd), store.RecordingOptions{WorkspaceMode: mode})
 	rec.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{

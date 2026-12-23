@@ -27,17 +27,8 @@ type recordingTask struct {
 }
 
 type metaDiskFile struct {
-	V             int                 `json:"v"`
-	ID            string              `json:"id"`
-	CreatedAt     int64               `json:"createdAt"`
-	UpdatedAt     int64               `json:"updatedAt"`
-	Cwd           string              `json:"cwd"`
-	WorkspaceMode types.WorkspaceMode `json:"workspaceMode,omitempty"`
-	ForkedFrom    *types.ForkOrigin   `json:"forkedFrom,omitempty"`
-	Title         string              `json:"title"`
-	Provider      string              `json:"provider"`
-	Model         string              `json:"model"`
-	MessageCount  int                 `json:"messageCount"`
+	V int `json:"v"`
+	SessionMeta
 }
 
 // Recording persists a live session asynchronously via a dedicated ordered writer goroutine.
@@ -130,28 +121,19 @@ func (r *Recording) UpdateTitle(rawTitle string) string {
 
 // UpdateWorkspace records a workspace attachment, move or upgrade in memory and (once written) in JSONL + metadata.
 // It does nothing when the session is already saved with that workspace.
-func (r *Recording) UpdateWorkspace(cwd string, mode types.WorkspaceMode) {
-	normCwd := ""
-	if cwd != "" {
-		absCwd, err := filepath.Abs(cwd)
-		if err != nil {
-			absCwd = filepath.Clean(cwd)
-		}
-		normCwd = absCwd
-	}
-	resolvedMode, err := types.ResolveWorkspaceMode(mode, normCwd)
-	if err != nil {
+func (r *Recording) UpdateWorkspace(roots []types.WorkspaceRoot, mode types.WorkspaceMode) {
+	ws := saveWorkspace(roots, mode)
+	if _, err := types.ResolveWorkspaceMode(mode, ws.Cwd); err != nil {
 		return
 	}
 	at := time.Now().UnixMilli()
 
 	r.mu.Lock()
-	if r.stopped || (fsutil.SameDir(r.meta.Cwd, normCwd) && r.meta.WorkspaceMode == resolvedMode) {
+	if r.stopped || (types.SameRoots(r.meta.Workspace(), roots) && r.meta.WorkspaceMode == ws.WorkspaceMode) {
 		r.mu.Unlock()
 		return
 	}
-	r.meta.Cwd = normCwd
-	r.meta.WorkspaceMode = resolvedMode
+	r.meta.SavedWorkspace = ws
 	r.meta.UpdatedAt = at
 	written := r.headerWritten
 	r.mu.Unlock()
@@ -159,12 +141,7 @@ func (r *Recording) UpdateWorkspace(cwd string, mode types.WorkspaceMode) {
 	if !written {
 		return
 	}
-	line, err := EncodeRecord(WorkspaceRecord{
-		Type:          "workspace",
-		At:            at,
-		Cwd:           normCwd,
-		WorkspaceMode: resolvedMode,
-	})
+	line, err := EncodeRecord(WorkspaceRecord{Type: "workspace", At: at, SavedWorkspace: ws})
 	if err != nil {
 		r.reportErr(err)
 		return
@@ -357,13 +334,12 @@ func (r *Recording) ensureHeader() error {
 		return err
 	}
 	headerLine, err := EncodeRecord(HeaderRecord{
-		Type:          "session",
-		V:             FormatVersion,
-		ID:            meta.ID,
-		CreatedAt:     meta.CreatedAt,
-		Cwd:           meta.Cwd,
-		WorkspaceMode: meta.WorkspaceMode,
-		ForkedFrom:    meta.ForkedFrom,
+		Type:           "session",
+		V:              FormatVersion,
+		ID:             meta.ID,
+		CreatedAt:      meta.CreatedAt,
+		SavedWorkspace: meta.SavedWorkspace,
+		ForkedFrom:     meta.ForkedFrom,
 	})
 	if err != nil {
 		return err
@@ -441,20 +417,7 @@ func (r *Recording) writeMeta(meta SessionMeta) error {
 }
 
 func writeMetaDisk(path string, meta SessionMeta) error {
-	disk := metaDiskFile{
-		V:             FormatVersion,
-		ID:            meta.ID,
-		CreatedAt:     meta.CreatedAt,
-		UpdatedAt:     meta.UpdatedAt,
-		Cwd:           meta.Cwd,
-		WorkspaceMode: meta.WorkspaceMode,
-		ForkedFrom:    meta.ForkedFrom,
-		Title:         meta.Title,
-		Provider:      meta.Provider,
-		Model:         meta.Model,
-		MessageCount:  meta.MessageCount,
-	}
-	encoded, err := fsutil.MarshalJSONIndentNoEscape(disk, "", "  ")
+	encoded, err := fsutil.MarshalJSONIndentNoEscape(metaDiskFile{V: FormatVersion, SessionMeta: meta}, "", "  ")
 	if err != nil {
 		return err
 	}

@@ -97,6 +97,7 @@ type PluginInfo struct {
 type PluginHost interface {
 	SessionID() string
 	Cwd() string
+	Roots() []types.WorkspaceRoot
 	WorkspaceMode() types.WorkspaceMode
 	MountPack(pack *CapabilityPack) error
 	UnmountPack(ctx context.Context, packID string) error
@@ -149,6 +150,10 @@ func (h *sessionPluginHost) SessionID() string {
 
 func (h *sessionPluginHost) Cwd() string {
 	return h.s.Cwd()
+}
+
+func (h *sessionPluginHost) Roots() []types.WorkspaceRoot {
+	return h.s.Roots()
 }
 
 func (h *sessionPluginHost) WorkspaceMode() types.WorkspaceMode {

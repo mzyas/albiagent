@@ -85,16 +85,19 @@ func stripQuotes(s string) string {
 	return s
 }
 
-// DefaultWorkspaceSkillRoots returns ordered skill roots: workspace .albiagent/skills,
-// .agents/skills, and optional user skills dir.
-func DefaultWorkspaceSkillRoots(cwd, userSkillsDir string) []SkillRoot {
-	root, err := filepath.Abs(cwd)
-	if err != nil {
-		root = filepath.Clean(cwd)
-	}
-	out := []SkillRoot{
-		{Dir: filepath.Join(root, ".albiagent", "skills"), Source: "workspace", Base: root},
-		{Dir: filepath.Join(root, ".agents", "skills"), Source: "workspace", Base: root},
+// DefaultWorkspaceSkillRoots returns ordered skill roots: .albiagent/skills and .agents/skills of each workspace
+// folder, and optional user skills dir.
+func DefaultWorkspaceSkillRoots(roots []types.WorkspaceRoot, userSkillsDir string) []SkillRoot {
+	var out []SkillRoot
+	for _, root := range roots {
+		base, err := filepath.Abs(root.Path)
+		if err != nil {
+			base = filepath.Clean(root.Path)
+		}
+		out = append(out,
+			SkillRoot{Dir: filepath.Join(base, ".albiagent", "skills"), Source: "workspace", Base: base},
+			SkillRoot{Dir: filepath.Join(base, ".agents", "skills"), Source: "workspace", Base: base},
+		)
 	}
 	if strings.TrimSpace(userSkillsDir) != "" {
 		uDir, err := filepath.Abs(userSkillsDir)

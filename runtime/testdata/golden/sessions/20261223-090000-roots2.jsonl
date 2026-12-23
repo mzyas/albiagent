@@ -1,0 +1,6 @@
+{"type":"session","v":2,"id":"20261223-090000-roots2","createdAt":1798016400000,"cwd":"","workspaceMode":"none"}
+{"type":"message","at":1798016400100,"id":"n1","parentId":null,"message":{"id":"n1","role":"user","content":[{"type":"text","text":"Compare the two READMEs"}]}}
+{"type":"workspace","at":1798016401000,"cwd":"/tmp/albiagent-golden-a/api","workspaceMode":"general","roots":[{"name":"api","path":"/tmp/albiagent-golden-a/api"},{"name":"API-2","path":"/tmp/albiagent-golden-b/API"}]}
+{"type":"message","at":1798016402000,"id":"n2","parentId":"n1","message":{"id":"n2","role":"assistant","content":[{"type":"tool_call","id":"c1","name":"read_file","input":{"path":"API-2/README.md"}}],"meta":{"provider":"openai","model":"gpt-5","stopReason":"tool_use","at":1798016402000}}}
+{"type":"message","at":1798016402100,"id":"n3","parentId":"n2","message":{"id":"n3","role":"user","content":[{"type":"tool_result","callId":"c1","content":"about api"}]}}
+{"type":"workspace","at":1798016403000,"cwd":"/tmp/albiagent-golden-a/api","workspaceMode":"coding","roots":[{"name":"api","path":"/tmp/albiagent-golden-a/api"},{"name":"API-2","path":"/tmp/albiagent-golden-b/API"}]}

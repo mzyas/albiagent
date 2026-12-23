@@ -188,14 +188,14 @@ func TestSessionsCommandListFilterDelete(t *testing.T) {
 	_ = os.MkdirAll(work2, 0o700)
 	ss := store.NewSessionStore(filepath.Join(root, "sessions"))
 
-	r1 := ss.Record("anthropic", "m", work1, store.RecordingOptions{})
+	r1 := ss.Record("anthropic", "m", types.SingleRoot(work1), store.RecordingOptions{})
 	r1.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{ID: "a", At: 1763807445000, Message: types.Message{ID: "a", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "first workspace task"}}}},
 	})
 	r1.Stop()
 
-	r2 := ss.Record("openai", "m", work2, store.RecordingOptions{})
+	r2 := ss.Record("openai", "m", types.SingleRoot(work2), store.RecordingOptions{})
 	r2.RecordEvent(types.HistoryEvent{
 		Type: types.HistoryEventMessage,
 		Node: &types.HistoryNode{ID: "b", At: 1763807455000, Message: types.Message{ID: "b", Role: "user", Content: []types.ContentPart{{Type: "text", Text: "second workspace task"}}}},

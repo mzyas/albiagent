@@ -158,7 +158,9 @@ type KernelEvent struct {
 	CanRetry *bool
 
 	// workspace_changed
-	Cwd           string
+	Cwd string
+	// Roots is for listeners in this process; the panel is not told of several folders yet.
+	Roots         []types.WorkspaceRoot
 	WorkspaceMode types.WorkspaceMode
 	Instructions  []types.InstructionInfo
 	Skills        []types.SkillInfo

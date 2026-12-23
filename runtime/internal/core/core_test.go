@@ -470,11 +470,11 @@ func TestArtifactOffloadCompactionClearBranchAndRetry(t *testing.T) {
 
 func TestLoadInstructionsRejectsSymlinksAndDirs(t *testing.T) {
 	dir := t.TempDir()
-	if got := LoadInstructions(dir); len(got) != 0 {
+	if got := LoadInstructions(types.SingleRoot(dir)); len(got) != 0 {
 		t.Fatalf("expected empty instructions when missing")
 	}
 	_ = os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("Follow rules."), 0o600)
-	got := LoadInstructions(dir)
+	got := LoadInstructions(types.SingleRoot(dir))
 	if len(got) != 1 || got[0].Path != "AGENTS.md" || got[0].Truncated {
 		t.Fatalf("unexpected LoadInstructions result: %+v", got)
 	}
@@ -544,7 +544,7 @@ func TestBaseSystemPromptAndConfigureWorkspaceLifecycle(t *testing.T) {
 	if _, err := NewSession(SessionOptions{
 		Providers:     reg,
 		Provider:      "scripted",
-		Cwd:           t.TempDir(),
+		Roots:         types.SingleRoot(t.TempDir()),
 		WorkspaceMode: types.WorkspaceModeNone,
 	}); err == nil {
 		t.Fatalf("expected error for WorkspaceModeNone with non-empty Cwd")
@@ -595,7 +595,7 @@ func TestBaseSystemPromptAndConfigureWorkspaceLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: writer\ndescription: Draft markdown.\n---\nBody"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	skills := DiscoverSkills(DefaultWorkspaceSkillRoots(wsDir, ""))
+	skills := DiscoverSkills(DefaultWorkspaceSkillRoots(types.SingleRoot(wsDir), ""))
 	wsPack := &CapabilityPack{
 		ID:     "workspace",
 		Prompt: "GENERAL_WORKSPACE_PROMPT",
@@ -609,7 +609,7 @@ func TestBaseSystemPromptAndConfigureWorkspaceLifecycle(t *testing.T) {
 		}},
 	}
 	err = sess.ConfigureWorkspace(ctx, WorkspaceUpdate{
-		Cwd:           wsDir,
+		Roots:         types.SingleRoot(wsDir),
 		Mode:          types.WorkspaceModeGeneral,
 		Packs:         []*CapabilityPack{wsPack},
 		Instructions:  []InstructionFile{{Path: "AGENTS.md", Content: "Follow house style.", Bytes: 19}},
@@ -625,7 +625,7 @@ func TestBaseSystemPromptAndConfigureWorkspaceLifecycle(t *testing.T) {
 
 	// Idempotent call succeeds without emitting a duplicate event.
 	beforeCount := len(events)
-	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Cwd: wsDir, Mode: types.WorkspaceModeGeneral}); err != nil {
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Roots: types.SingleRoot(wsDir), Mode: types.WorkspaceModeGeneral}); err != nil {
 		t.Fatalf("expected idempotent ConfigureWorkspace to succeed, got %v", err)
 	}
 	if len(events) != beforeCount {
@@ -633,7 +633,7 @@ func TestBaseSystemPromptAndConfigureWorkspaceLifecycle(t *testing.T) {
 	}
 
 	// Changing directory on an active session is rejected.
-	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Cwd: t.TempDir(), Mode: types.WorkspaceModeCoding}); err == nil {
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Roots: types.SingleRoot(t.TempDir()), Mode: types.WorkspaceModeCoding}); err == nil {
 		t.Fatalf("expected error changing workspace directory")
 	}
 
@@ -679,7 +679,7 @@ func TestBaseSystemPromptAndConfigureWorkspaceLifecycle(t *testing.T) {
 	}
 
 	// Downgrade coding -> general is rejected.
-	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Cwd: wsDir, Mode: types.WorkspaceModeGeneral}); err == nil {
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Roots: types.SingleRoot(wsDir), Mode: types.WorkspaceModeGeneral}); err == nil {
 		t.Fatalf("expected downgrade rejection")
 	}
 
@@ -740,8 +740,8 @@ func TestConfigureWorkspaceRejectsWhileRunningAndRollsBackConflict(t *testing.T)
 
 	wsDir := t.TempDir()
 	err = sess.ConfigureWorkspace(ctx, WorkspaceUpdate{
-		Cwd:  wsDir,
-		Mode: types.WorkspaceModeGeneral,
+		Roots: types.SingleRoot(wsDir),
+		Mode:  types.WorkspaceModeGeneral,
 	})
 	if !errors.Is(err, ErrTurnRunning) {
 		close(gate)
@@ -772,7 +772,7 @@ func TestConfigureWorkspaceRejectsWhileRunningAndRollsBackConflict(t *testing.T)
 		}},
 	}
 	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{
-		Cwd:   wsDir,
+		Roots: types.SingleRoot(wsDir),
 		Mode:  types.WorkspaceModeGeneral,
 		Packs: []*CapabilityPack{goodPack, badPack},
 	}); err == nil {

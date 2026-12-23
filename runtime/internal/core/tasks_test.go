@@ -474,7 +474,7 @@ func TestSpawnSubagentSecretIsolationCoherentSkillsAndDisposeOrder(t *testing.T)
 		Provider:  "parent",
 		Tools:     []*Tool{localRead, mcpRead},
 		Skills:    skills,
-		Cwd:       root,
+		Roots:     types.SingleRoot(root),
 	})
 	if err != nil {
 		t.Fatal(err)

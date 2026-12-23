@@ -9,6 +9,7 @@ import (
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
 	"github.com/mzyas/albiagent/runtime/internal/provider"
+	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
 const corsOrigin = "http://wails.localhost"
@@ -20,7 +21,7 @@ func startCORSServer(t *testing.T, origins []string) (base, token string) {
 	sess, err := core.NewSession(core.SessionOptions{
 		Providers: makeServerScriptedRegistry(provider.NewScriptedProvider(nil)),
 		Provider:  "scripted",
-		Cwd:       t.TempDir(),
+		Roots:     types.SingleRoot(t.TempDir()),
 	})
 	if err != nil {
 		t.Fatal(err)

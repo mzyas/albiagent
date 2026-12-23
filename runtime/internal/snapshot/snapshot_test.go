@@ -244,8 +244,8 @@ func TestFileBackupBackendAndSnapshotPluginNonGit(t *testing.T) {
 		SessionID:   "nongit-1",
 		Providers:   provider.NewRegistry().Register("scripted", func() types.Provider { return sp }),
 		Provider:    "scripted",
-		Cwd:         wsDir,
-		Packs:       []*core.CapabilityPack{tools.CreateCodingPack(tools.CodingOptions{Cwd: wsDir})},
+		Roots:       types.SingleRoot(wsDir),
+		Packs:       []*core.CapabilityPack{tools.CreateCodingPack(tools.CodingOptions{Roots: types.SingleRoot(wsDir)})},
 		Plugins:     []core.Plugin{NewPlugin(mgr)},
 		AutoApprove: []core.Risk{core.RiskRead, core.RiskWrite, core.RiskExec},
 	})

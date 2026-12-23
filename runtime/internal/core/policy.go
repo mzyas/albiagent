@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
 // Risk classifies the side-effect level of a tool.
@@ -41,6 +43,7 @@ type PolicyRequest struct {
 	Risk         Risk
 	Capabilities []ToolCapability
 	Cwd          string
+	Roots        []types.WorkspaceRoot
 }
 
 // PolicyAction is the outcome of an ApprovalPolicy check.

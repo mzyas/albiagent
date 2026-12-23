@@ -1,0 +1,22 @@
+{
+  "v": 2,
+  "id": "20261223-090000-roots2",
+  "createdAt": 1798016400000,
+  "updatedAt": 1798016403000,
+  "cwd": "/tmp/albiagent-golden-a/api",
+  "workspaceMode": "coding",
+  "roots": [
+    {
+      "name": "api",
+      "path": "/tmp/albiagent-golden-a/api"
+    },
+    {
+      "name": "API-2",
+      "path": "/tmp/albiagent-golden-b/API"
+    }
+  ],
+  "title": "Compare the two READMEs",
+  "provider": "openai",
+  "model": "gpt-5",
+  "messageCount": 3
+}

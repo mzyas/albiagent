@@ -15,6 +15,7 @@ type BeforeModelCallContext struct {
 	Messages []types.Message
 	Tools    []types.ToolSpec
 	Cwd      string
+	Roots    []types.WorkspaceRoot
 }
 
 // BeforeModelCallResult optionally overrides system, messages, or tools for a single step.
@@ -32,6 +33,7 @@ type BeforeToolCallContext struct {
 	Risk         Risk
 	Capabilities []ToolCapability
 	Cwd          string
+	Roots        []types.WorkspaceRoot
 }
 
 // BeforeToolCallResult blocks a call or rewrites its input (re-validated against schema).
@@ -51,6 +53,7 @@ type AfterToolCallContext struct {
 	Output       types.ToolOutput
 	IsError      bool
 	Cwd          string
+	Roots        []types.WorkspaceRoot
 }
 
 // AfterToolCallResult rewrites tool output, sets error/stopTurn flags, or emits a notice.
@@ -67,6 +70,7 @@ type BeforeTurnContext struct {
 	UserNodeID    string
 	Text          string
 	Cwd           string
+	Roots         []types.WorkspaceRoot
 	WorkspaceMode types.WorkspaceMode
 }
 
@@ -86,6 +90,7 @@ type AfterTurnContext struct {
 	Status             string // "completed" | "aborted" | "error"
 	HadSideEffectTools bool
 	Cwd                string
+	Roots              []types.WorkspaceRoot
 	WorkspaceMode      types.WorkspaceMode
 }
 
@@ -95,6 +100,7 @@ type BeforeCompactContext struct {
 	MessageCount int
 	Instructions string
 	Cwd          string
+	Roots        []types.WorkspaceRoot
 }
 
 // BeforeCompactResult optionally vetoes manual or automatic compaction.
@@ -108,6 +114,7 @@ type BeforeForkContext struct {
 	SourceSessionID string
 	TargetNodeID    *string
 	Cwd             string
+	Roots           []types.WorkspaceRoot
 	WorkspaceMode   types.WorkspaceMode
 }
 
@@ -131,6 +138,7 @@ type BeforeRollbackContext struct {
 	Mode          types.RollbackMode
 	Scope         types.RollbackScope
 	Cwd           string
+	Roots         []types.WorkspaceRoot
 	WorkspaceMode types.WorkspaceMode
 }
 

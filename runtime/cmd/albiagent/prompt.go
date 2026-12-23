@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -341,17 +340,10 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 	artifacts := store.NewFileArtifactStore(fsutil.DefaultArtifactsDir(configDir))
 	activeTools := pio.Tools
 
+	roots := types.SingleRoot(cwd)
 	var packs []*core.CapabilityPack
 	if activeTools == nil {
-		switch wsMode {
-		case types.WorkspaceModeGeneral:
-			packs = append(packs, tools.CreateWorkspacePack(tools.CodingOptions{Cwd: cwd}))
-		case types.WorkspaceModeCoding:
-			packs = append(packs,
-				tools.CreateWorkspacePack(tools.CodingOptions{Cwd: cwd}),
-				tools.CreateExecPack(tools.CodingOptions{Cwd: cwd}),
-			)
-		}
+		packs = tools.WorkspacePacks(wsMode, tools.CodingOptions{Roots: roots})
 	}
 	if !hasToolNamed(activeTools, "read_artifact") {
 		packs = append(packs, core.CreateArtifactPack(artifacts))
@@ -360,24 +352,12 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		packs = append(packs, core.CreateSubagentPack())
 	}
 
-	var instructions []core.InstructionFile
-	if cwd != "" {
-		instructions = core.LoadInstructions(cwd)
-	}
+	instructions := core.LoadInstructions(roots)
 	skillsDir := pio.SkillsDir
 	if skillsDir == "" {
 		skillsDir = fsutil.DefaultSkillsDir(configDir)
 	}
-	var skills []core.SkillEntry
-	if cwd != "" {
-		skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(cwd, skillsDir))
-	} else if strings.TrimSpace(skillsDir) != "" {
-		uDir, err := filepath.Abs(skillsDir)
-		if err != nil {
-			uDir = filepath.Clean(skillsDir)
-		}
-		skills = core.DiscoverSkills([]core.SkillRoot{{Dir: uDir, Source: "user"}})
-	}
+	skills := core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(roots, skillsDir))
 
 	secrets, err := vault.NewSecretResolver(vstore)
 	if err != nil {
@@ -425,7 +405,7 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 		Model:         modelID,
 		Tools:         activeTools,
 		Packs:         packs,
-		Cwd:           cwd,
+		Roots:         roots,
 		WorkspaceMode: wsMode,
 		Instructions:  instructions,
 		AutoApprove:   autoApprove,
@@ -459,12 +439,12 @@ func RunPromptCommand(ctx context.Context, args rootCLIArgs, pio PromptIO) int {
 			},
 		}
 		if resumed != nil {
-			rec, err = ss.Resume(sess.ProviderID(), sess.Model(), cwd, resumed.Meta, len(sess.History()), recOpts)
+			rec, err = ss.Resume(sess.ProviderID(), sess.Model(), roots, resumed.Meta, len(sess.History()), recOpts)
 			if err != nil {
 				return fail(err.Error(), 1)
 			}
 		} else {
-			rec = ss.Record(sess.ProviderID(), sess.Model(), cwd, recOpts)
+			rec = ss.Record(sess.ProviderID(), sess.Model(), roots, recOpts)
 		}
 		offHist := sess.OnHistoryEvent(func(ev types.HistoryEvent) {
 			rec.RecordEvent(ev, len(sess.History()))
