@@ -46,7 +46,7 @@
   .primary {
     background: var(--al-surface-cta-bg);
     border-color: transparent;
-    color: var(--al-fg-on-accent);
+    color: var(--al-fg-on-cta);
     box-shadow: var(--al-shadow-cta);
     font-weight: 500;
   }

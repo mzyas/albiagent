@@ -823,6 +823,8 @@
     border-radius: 6px;
     text-align: left;
     font: 12.5px var(--al-font-mono);
+    /* A row that is a button: its text is content, so not the ghost button's muted colour. */
+    color: inherit;
   }
   .file-row:hover:not(:disabled) {
     background: var(--al-bg-sunken);
@@ -1164,6 +1166,9 @@
     background: none;
     border-color: transparent;
     text-align: left;
+    /* Two lines of content, not a button label. */
+    color: inherit;
+    line-height: var(--al-leading-body);
   }
   .session-meta {
     display: flex;
@@ -1290,6 +1295,7 @@
     border-radius: 6px;
     text-align: left;
     font: 12.5px var(--al-font-mono);
+    color: inherit;
   }
   .link-row:hover:not(:disabled) {
     background: var(--al-bg-sunken);
