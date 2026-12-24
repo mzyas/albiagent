@@ -152,9 +152,8 @@ export function SettingsVault(props: { status: SecretsStatus }) {
                   <span class="service-row-name">{row.name}</span>
                   <span class="service-row-hint">{row.hint}</span>
                   <Button
-                    variant="ghost"
+                    variant="danger"
                     size="sm"
-                    class="danger"
                     disabled={!usable()}
                     onClick={() => void removeService(row.scope, row.name)}
                   >

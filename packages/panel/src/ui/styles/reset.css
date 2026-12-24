@@ -29,13 +29,14 @@
     outline: 2px solid var(--al-accent-working);
     outline-offset: 2px;
   }
+}
 
-  @media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-      transition-duration: 0ms;
-    }
+/* Unlayered, so it beats the transitions that any layer declares. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms;
   }
 }
 

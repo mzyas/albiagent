@@ -26,6 +26,7 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
 
 ## 不变量
 
+- **层叠顺序看第一次出现**：顺序只在 `index.html` 的 `<style>` 里声明一次，它排在构建注入的样式前面，所以与导入顺序无关；新加一层要先写进那里。少了它，`primitives` 会排到 `reset` 下面，组件的文字颜色和字号全部失效。用 `Button` 做成的列表行（会话、文件、目录）要在 `features.css` 里自己写 `color`，不然就是 `ghost` 的灰色。`test/layers.test.ts` 在内存里构建一次面板，检查层级顺序和“减弱动态效果”那条规则仍然生效。
 - **不用 `innerHTML`**。用户输入、模型输出都是文本节点。Markdown 由 `marked` 的 lexer 产出 token，再由 `Markdown.tsx` 直接渲染成元素；原始 HTML 当文本显示，链接只放行 `http(s)` 和 `mailto`（`safeHref`），图片不加载（远程 URL 可能外泄数据）。
 - 审批卡固定在输入框上方，不随对话滚走。`Enter` 允许、`Esc` 拒绝；用户正在输入时不抢焦点，输入框、下拉框和对话框里的 `Esc` 不触发拒绝。
 - 运行中输入的消息通过内核队列托管：`Enter` 发送 `steer`（中途转向）、`Ctrl/Cmd+Enter` 发送 `insert`（步边界非抢占插入，不跳过剩余工具）、`Alt+Enter` 发送 `follow_up`（当前结束后顺序执行），队列真理源在内核并通过 `queue_changed` 与 `snapshot.queues` 同步；未发出的草稿仍按会话各存各的（`composerMemory.ts`）。
@@ -57,7 +58,7 @@ GUI 面板：Vite + SolidJS，构建成**单个** `dist/index.html`（脚本和�
 
 ## 测试
 
-`test/*.test.ts`：`node --conditions=browser --test`（要这个条件 Solid 才给浏览器版本，默认的服务端版本不跑 effect），直接运行 TypeScript（Node 的类型剥离，需要 22.18 或更新；所以只能用可擦除语法，相对导入写 `.ts` 后缀）。只测 `state/chat.ts`、`state/activity.ts`、`state/phase.ts`、`lib/` 与 `desktop.ts`/`api.ts` 里的纯函数，以及不碰 DOM 的 effect（`state/homeTab.ts`、`state/contextBreakdown.ts`）、`state/folders.ts` 和 `state/sessions.ts`，不依赖 DOM，也不需要先 build。组件靠在浏览器里手动验证：`pnpm build` 后在 `runtime/` 下 `go run ./cmd/albiagent --web`，或用 Go 测试里的 `ScriptedProvider` 起一个服务看界面。
+`test/*.test.ts`：`node --conditions=browser --test`（要这个条件 Solid 才给浏览器版本，默认的服务端版本不跑 effect），直接运行 TypeScript（Node 的类型剥离，需要 22.18 或更新；所以只能用可擦除语法，相对导入写 `.ts` 后缀）。只测 `state/chat.ts`、`state/activity.ts`、`state/phase.ts`、`lib/` 与 `desktop.ts`/`api.ts` 里的纯函数，以及不碰 DOM 的 effect（`state/homeTab.ts`、`state/contextBreakdown.ts`）、`state/folders.ts` 和 `state/sessions.ts`，不依赖 DOM，也不需要先 build（`layers.test.ts` 要看打包后的样式，它自己构建、不写盘）。组件靠在浏览器里手动验证：`pnpm build` 后在 `runtime/` 下 `go run ./cmd/albiagent --web`，或用 Go 测试里的 `ScriptedProvider` 起一个服务看界面。
 
 ## 说明
 

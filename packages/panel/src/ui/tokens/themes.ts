@@ -17,6 +17,8 @@ export interface SemanticTheme {
     readonly primary: string;
     readonly muted: string;
     readonly onAccent: string;
+    /** The label on `surface.ctaBg`, which can be far lighter than an accent. */
+    readonly onCta: string;
     readonly onAttention: string;
   };
   readonly border: {
@@ -73,6 +75,7 @@ export const lightTheme = {
     primary: "#18181b",
     muted: "#646975",
     onAccent: "#ffffff",
+    onCta: "#ffffff",
     onAttention: "#ffffff",
   },
   border: {
@@ -129,6 +132,7 @@ export const darkTheme = {
     primary: "#f1f5f9",
     muted: "#94a3b8",
     onAccent: "#ffffff",
+    onCta: "#ffffff",
     onAttention: "#141413",
   },
   border: {
@@ -186,6 +190,7 @@ export const acrylicTheme = {
     primary: "#0f172a",
     muted: "#5b687a",
     onAccent: "#ffffff",
+    onCta: "#ffffff",
     onAttention: "#ffffff",
   },
   border: {
@@ -243,6 +248,7 @@ export const candyTheme = {
     primary: "#231f4e",
     muted: "#6f6b8e",
     onAccent: "#ffffff",
+    onCta: "#231f4e",
     onAttention: "#ffffff",
   },
   border: {

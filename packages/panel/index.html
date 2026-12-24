@@ -8,6 +8,11 @@
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'"
     />
     <title>Albiagent</title>
+    <!-- A cascade layer takes its place from where its name first appears, so the order is declared
+         here, ahead of every stylesheet the build injects. -->
+    <style>
+      @layer reset, tokens, primitives, features;
+    </style>
   </head>
   <body>
     <div id="root"></div>
