@@ -1,12 +1,11 @@
 <!-- Source of appicon.png (1024x1024), which Wails turns into the .ico. After a change, render the PNG again.
-     The same pair as packages/panel/src/components/Logo.tsx: a solid disc for the larger star and an open ring for its
-     companion. The tile is filled here, so the icon reads on a light and on a dark taskbar, and the pair is drawn
-     larger, so it survives at 16 px. Gold and blue are the colours of the two stars of Albireo. -->
+     The same pair as packages/panel/src/components/Logo.tsx: two four-point stars, the smaller close at the upper right.
+     The tile is filled here, so the icon reads on a light and on a dark taskbar, and the frame is dropped. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 24 24">
   <title>Albiagent</title>
   <rect x="0.75" y="0.75" width="22.5" height="22.5" rx="5.4" fill="#0d1017" />
-  <g transform="translate(12 12) scale(1.5) translate(-11.76 -11.75)">
-    <circle cx="9.82" cy="13.96" r="3.02" fill="#f5c451" />
-    <circle cx="14.86" cy="9.35" r="1.8" fill="none" stroke="#60a5fa" stroke-width="1.08" />
+  <g transform="translate(12 12) scale(0.95) translate(-12 -12)" fill="#f1f5f9">
+    <path d="M11.53 4.59Q12.13 11.8 16.49 12.78Q12.13 13.76 11.53 20.96Q10.93 13.76 6.57 12.78Q10.93 11.8 11.53 4.59Z" />
+    <path d="M15.05 3.04Q15.34 6.5 17.43 6.97Q15.34 7.44 15.05 10.91Q14.76 7.44 12.66 6.97Q14.76 6.5 15.05 3.04Z" />
   </g>
 </svg>
