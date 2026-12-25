@@ -22,6 +22,11 @@ export interface PopoverProps {
   children: JSX.Element;
 }
 
+/** Whether any popover is open, which then takes Escape for itself. */
+export function popoverOpen(): boolean {
+  return document.querySelector("[popover]:popover-open") !== null;
+}
+
 export function Popover(props: PopoverProps) {
   let triggerEl: HTMLElement | undefined;
   let panel!: HTMLDivElement;
@@ -46,8 +51,14 @@ export function Popover(props: PopoverProps) {
     if (props.open) {
       if (!panel.matches(":popover-open")) panel.showPopover();
       updatePosition();
+      // Content that arrives after opening changes the size, and a panel above its trigger has to move up.
+      const observer = new ResizeObserver(updatePosition);
+      observer.observe(panel);
       window.addEventListener("resize", updatePosition);
-      onCleanup(() => window.removeEventListener("resize", updatePosition));
+      onCleanup(() => {
+        observer.disconnect();
+        window.removeEventListener("resize", updatePosition);
+      });
     } else if (panel.matches(":popover-open")) {
       panel.hidePopover();
     }

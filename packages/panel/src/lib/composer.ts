@@ -34,7 +34,22 @@ export function applyCompletion(text: string, trigger: Trigger, replacement: str
   return { text: next, caret: trigger.start + replacement.length + 1 };
 }
 
+/** The text with an `@` of its own word at the caret, which opens the file menu there. */
+export function insertMention(text: string, caret: number): { text: string; caret: number } {
+  const before = text.slice(0, caret);
+  const after = text.slice(caret);
+  const start = before === "" || /\s$/.test(before) ? before : `${before} `;
+  const next = `${start}@`;
+  return { text: next + (after === "" || /^\s/.test(after) ? "" : " ") + after, caret: next.length };
+}
+
 /** How a file is written into a message; a path with spaces is quoted. */
 export function formatMention(path: string): string {
   return /\s/.test(path) ? `@"${path}"` : `@${path}`;
+}
+
+/** A draft with a message that could not be sent put after whatever has been typed since. */
+export function appendLost(draft: string, lost: string): string {
+  const typed = draft.trim();
+  return typed ? `${typed}\n${lost}` : lost;
 }

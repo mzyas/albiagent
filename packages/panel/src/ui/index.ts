@@ -11,7 +11,7 @@ export { Checkbox, Field, Select, Switch, TextInput } from "./primitives/Field.t
 export type { ComboboxKeyOptions, ListboxProps } from "./primitives/Listbox.tsx";
 export { handleComboboxKeyDown, Listbox } from "./primitives/Listbox.tsx";
 export type { PopoverProps, PopoverTriggerProps } from "./primitives/Popover.tsx";
-export { Popover } from "./primitives/Popover.tsx";
+export { Popover, popoverOpen } from "./primitives/Popover.tsx";
 export type { SplitPaneProps } from "./primitives/SplitPane.tsx";
 export { SplitPane } from "./primitives/SplitPane.tsx";
 export type { TabItem, TabsProps } from "./primitives/Tabs.tsx";

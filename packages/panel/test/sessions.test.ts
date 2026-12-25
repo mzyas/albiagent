@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   chooseActive,
   formatAgo,
+  formatAgoShort,
   groupByWorkspace,
   orderWorkspaceSessions,
   sessionTitle,
@@ -61,6 +62,16 @@ test("formatAgo uses the fewest words and falls back to a date", () => {
   assert.equal(formatAgo(now - 3 * 3_600_000, now), "3 h ago");
   assert.equal(formatAgo(now - 2 * 86_400_000, now), "2 d ago");
   assert.doesNotMatch(formatAgo(now - 30 * 86_400_000, now), /ago/);
+});
+
+test("formatAgoShort fits a session row: a number and a unit, then the date", () => {
+  const now = Date.UTC(2026, 10, 22, 12, 0, 0);
+  assert.equal(formatAgoShort(now - 5_000, now), "now");
+  assert.equal(formatAgoShort(now - 12 * 60_000, now), "12m");
+  assert.equal(formatAgoShort(now - 3 * 3_600_000, now), "3h");
+  assert.equal(formatAgoShort(now - 2 * 86_400_000, now), "2d");
+  const old = now - 30 * 86_400_000;
+  assert.equal(formatAgoShort(old, now), formatAgo(old, now));
 });
 
 test("workspaceKey treats one folder written two ways as one, and keeps Unix case", () => {

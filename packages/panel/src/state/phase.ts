@@ -1,4 +1,4 @@
-// What the agent is doing right now, in one word: the top bar's phase indicator. No DOM, no Solid.
+// What the agent is doing right now, in one word: the status line under the conversation. No DOM, no Solid.
 //
 // `phaseInput` reads the facts out of the chat and activity state; `pickPhase` decides which of them the user
 // should be told about when several hold at once (a tool waits for approval while another runs, a summary

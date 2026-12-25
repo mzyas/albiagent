@@ -84,7 +84,8 @@
     border: 1px solid transparent;
     border-radius: var(--al-radius-md);
     color: var(--al-fg-muted);
-    padding: var(--al-space-1) 10px;
+    padding: var(--al-space-1);
+    font-size: var(--al-text-sm);
     line-height: var(--al-leading-tight);
   }
 
@@ -104,6 +105,11 @@
     display: flex;
     align-items: center;
     gap: 2px;
+  }
+
+  /* Narrow too, so that the tabs and the trailing buttons share the line of a narrow pane. */
+  .trailing > button {
+    padding-inline: var(--al-space-1);
   }
 
   .panel {

@@ -4,17 +4,36 @@ export function sessionTitle(s: Pick<SessionSummary, "title">): string {
   return s.title || "New session";
 }
 
+/** How long ago, as a count of the largest unit that fits; null from two weeks on, where the date says more. */
+function elapsed(ms: number, now: number): { count: number; unit: "m" | "h" | "d" } | "now" | null {
+  const seconds = Math.max(0, Math.round((now - ms) / 1000));
+  if (seconds < 60) return "now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return { count: minutes, unit: "m" };
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return { count: hours, unit: "h" };
+  const days = Math.round(hours / 24);
+  return days < 14 ? { count: days, unit: "d" } : null;
+}
+
+const UNIT_WORDS = { m: "min", h: "h", d: "d" } as const;
+
+// One formatter: building it costs far more than using it, and the sidebar asks once for every old session.
+const SHORT_DATE = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const shortDate = (ms: number) => (Number.isFinite(ms) ? SHORT_DATE.format(ms) : "");
+
 /** How long ago, in the fewest words: "just now", "5 min ago", "3 h ago", "2 d ago", then the date. */
 export function formatAgo(ms: number, now = Date.now()): string {
-  const seconds = Math.max(0, Math.round((now - ms) / 1000));
-  if (seconds < 60) return "just now";
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.round(hours / 24);
-  if (days < 14) return `${days} d ago`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const ago = elapsed(ms, now);
+  if (ago === "now") return "just now";
+  return ago ? `${ago.count} ${UNIT_WORDS[ago.unit]} ago` : shortDate(ms);
+}
+
+/** The same in the width a session row has: "now", "5m", "3h", "2d", then the date. */
+export function formatAgoShort(ms: number, now = Date.now()): string {
+  const ago = elapsed(ms, now);
+  if (ago === "now") return ago;
+  return ago ? `${ago.count}${ago.unit}` : shortDate(ms);
 }
 
 /** The same folder written two ways (slashes, a trailing one, the case of a Windows drive path) is one key. */

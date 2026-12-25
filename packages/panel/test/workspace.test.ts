@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { COMMANDS, matchCommands, parseCommand, resolveModelArgs } from "../src/lib/commands.ts";
-import { activeTrigger, applyCompletion, formatMention } from "../src/lib/composer.ts";
+import { activeTrigger, appendLost, applyCompletion, formatMention, insertMention } from "../src/lib/composer.ts";
 import { parseDiff } from "../src/lib/diff.ts";
 import {
   changeCount,
@@ -281,6 +281,8 @@ test("several folders are named by the first and the number of others, and all p
   assert.equal(foldersLabel(roots), "api +2");
   assert.equal(foldersTitle(roots.slice(0, 1), "(Coding mode)"), "/work/api (Coding mode)");
   assert.equal(foldersTitle(roots, "(Coding mode)"), "/work/api\n/work/web\n/srv/docs\n(Coding mode)");
+  assert.equal(foldersTitle(roots.slice(0, 1)), "/work/api");
+  assert.equal(foldersTitle(roots), "/work/api\n/work/web\n/srv/docs");
 });
 
 test("typedFolders leaves out what was not filled in", () => {
@@ -303,4 +305,18 @@ test("a folder path is split before its last folder, and a root is all name", ()
   assert.deepEqual(splitFolder("D:\\work\\api"), { dir: "D:\\work\\", name: "api" });
   assert.deepEqual(splitFolder("/home/me"), { dir: "/home/", name: "me" });
   for (const root of ["C:\\", "/", ""]) assert.deepEqual(splitFolder(root), { dir: "", name: root });
+});
+
+test("appendLost puts an unsent message after what has been typed since", () => {
+  assert.equal(appendLost("", "run the tests"), "run the tests");
+  assert.equal(appendLost("  ", "run the tests"), "run the tests");
+  assert.equal(appendLost("and lint", "run the tests"), "and lint\nrun the tests");
+});
+
+test("insertMention starts a mention at the caret, as a word of its own", () => {
+  assert.deepEqual(insertMention("", 0), { text: "@", caret: 1 });
+  assert.deepEqual(insertMention("look at ", 8), { text: "look at @", caret: 9 });
+  assert.deepEqual(insertMention("look", 4), { text: "look @", caret: 6 });
+  assert.deepEqual(insertMention("seenow", 3), { text: "see @ now", caret: 5 });
+  assert.deepEqual(insertMention("see now", 3), { text: "see @ now", caret: 5 });
 });

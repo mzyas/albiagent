@@ -3,7 +3,6 @@ export interface SemanticTheme {
     readonly canvas: string;
     readonly surface: string;
     readonly sunken: string;
-    readonly topbar: string;
     readonly sidebar: string;
     readonly pane: string;
     readonly composer: string;
@@ -61,7 +60,6 @@ export const lightTheme = {
     canvas: "#ffffff",
     surface: "#ffffff",
     sunken: "#f4f5f8",
-    topbar: "#ffffff",
     sidebar: "#f2f3f6",
     pane: "#f7f8fa",
     composer: "#f3f4f7",
@@ -118,7 +116,6 @@ export const darkTheme = {
     canvas: "#0d1017",
     surface: "#171b26",
     sunken: "rgb(255 255 255 / 0.07)",
-    topbar: "rgb(23 27 38 / 0.78)",
     sidebar: "rgb(23 27 38 / 0.74)",
     pane: "rgb(23 27 38 / 0.74)",
     composer: "rgb(27 32 45 / 0.86)",
@@ -176,7 +173,6 @@ export const acrylicTheme = {
     canvas: "#edf2fb",
     surface: "#ffffff",
     sunken: "rgb(255 255 255 / 0.62)",
-    topbar: "rgb(255 255 255 / 0.74)",
     sidebar: "rgb(255 255 255 / 0.72)",
     pane: "rgb(255 255 255 / 0.72)",
     composer: "rgb(255 255 255 / 0.86)",
@@ -234,7 +230,6 @@ export const candyTheme = {
     canvas: "#f8f7fc",
     surface: "#ffffff",
     sunken: "#f4f2fc",
-    topbar: "rgb(255 255 255 / 0.96)",
     sidebar: "rgb(255 255 255 / 0.96)",
     pane: "rgb(255 255 255 / 0.96)",
     composer: "#ffffff",

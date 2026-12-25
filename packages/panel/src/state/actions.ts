@@ -1,4 +1,6 @@
-import { postCommand } from "../api.ts";
+import { commandSender, postCommand } from "../api.ts";
+import { errorMessage } from "../lib/format.ts";
+import { insertNow } from "../lib/send.ts";
 import { activeId, forkSession } from "./sessions.ts";
 import { pushLocalError, setChat } from "./store.ts";
 
@@ -33,10 +35,6 @@ export function switchModel(provider: string, model: string): void {
   void run({ type: "switch", provider, ...(model ? { model } : {}) });
 }
 
-export function steerMessage(text: string): void {
-  void run({ type: "steer", text });
-}
-
 export function insertMessage(text: string): void {
   void run({ type: "insert", text });
 }
@@ -63,6 +61,21 @@ export function branchSession(targetId: string | null): void {
 
 export function cancelQueuedMessage(id: string): void {
   void run({ type: "cancel_queued", id });
+}
+
+/** Moves a queued follow-up to the next step (see `insertNow`); `restore` gets the text back if that fails. */
+export function insertQueuedNow(item: { id: string; text: string }, restore: (text: string) => void): void {
+  // Both commands go to the session showing now, even if another one is showing by the time of the second.
+  const send = commandSender();
+  const failed = (err: unknown) => {
+    pushLocalError(errorMessage(err));
+    return false;
+  };
+  void insertNow(item, {
+    cancel: (id) => send<{ removed?: boolean }>({ type: "cancel_queued", id }).then((r) => r.removed === true, failed),
+    insert: (text) => send({ type: "insert", text }).then(() => true, failed),
+    restore,
+  });
 }
 
 export function cancelTask(id: string): void {

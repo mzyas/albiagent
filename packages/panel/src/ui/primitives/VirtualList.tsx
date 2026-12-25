@@ -22,7 +22,6 @@ export interface VirtualListProps<T> {
   items: readonly T[];
   estimateSize: number;
   overscan?: number;
-  gap?: number;
   resetKey?: unknown;
   stickToBottom?: Accessor<boolean>;
   onStickChange?: (stuck: boolean) => void;
@@ -263,7 +262,6 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
                   <div
                     data-vindex={idx}
                     class={styles.row}
-                    style={props.gap ? { "padding-bottom": `${props.gap}px` } : undefined}
                     ref={(el) => {
                       rowObserver.observe(el);
                       onCleanup(() => rowObserver.unobserve(el));

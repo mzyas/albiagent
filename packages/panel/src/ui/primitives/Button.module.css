@@ -56,6 +56,11 @@
     filter: brightness(1.07);
   }
 
+  /* A raised fill for a lesser action on a tinted card or bar. No hover of its own: `.btn`'s outranks it. */
+  .surface {
+    background: var(--al-bg-surface);
+  }
+
   .stop {
     background: var(--al-bg-stop-bg);
     border-color: transparent;

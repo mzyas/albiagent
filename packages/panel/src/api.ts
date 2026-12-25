@@ -49,10 +49,16 @@ export async function api<T>(
   return data as T;
 }
 
+/** A sender of commands to the session showing now that stays with it, for commands that belong together. */
+export function commandSender(): <T>(cmd: Command) => Promise<T> {
+  const to = session;
+  return <T>(cmd: Command) => api<T>("/command", to ? { ...cmd, session: to } : cmd);
+}
+
 /** Sends a command to the kernel. Resolves to an error message, or null on success. */
 export async function postCommand(cmd: Command): Promise<string | null> {
   try {
-    await api("/command", session ? { ...cmd, session } : cmd);
+    await commandSender()(cmd);
     return null;
   } catch (err) {
     return errorMessage(err);

@@ -4,7 +4,7 @@ import test from "node:test";
 import { contextBar } from "../src/lib/context.ts";
 import { formatDuration, formatTokens, truncate } from "../src/lib/format.ts";
 import { decodeEntities, safeHref } from "../src/lib/markdown.ts";
-import { approvalBody, toolSummary } from "../src/lib/tools.ts";
+import { approvalBody, editCounts, groupSummary, toolSummary } from "../src/lib/tools.ts";
 import {
   activeModelContextWindow,
   addProviderBlock,
@@ -620,4 +620,34 @@ test("noneEffortNote: says when none does not turn thinking off", () => {
     thinkingEffortNote(view, "gemini-3.8-flash", "none"),
     noneEffortNote("google-generative-ai", "gemini-3.8-flash", "none"),
   );
+});
+
+test("editCounts counts the lines an edit adds and removes, not the context around them", () => {
+  const edit = (old_string: string, new_string: string, more = {}) =>
+    editCounts("edit_file", { path: "a.ts", old_string, new_string, ...more });
+  assert.deepEqual(edit("a\nb\nc", "a\nB\nc"), { added: 1, removed: 1 });
+  assert.deepEqual(edit("a\nb", "a\nb\nc\nd"), { added: 2, removed: 0 });
+  assert.deepEqual(edit("a\nb\nc", "b"), { added: 0, removed: 2 });
+  // Two changes with an unchanged line between them: that line is not counted.
+  assert.deepEqual(edit("a\nkeep\nb", "A\nkeep\nB"), { added: 2, removed: 2 });
+  // How often it applies is only known from the result.
+  assert.equal(edit("a", "b", { replace_all: true }), null);
+  // Lines at both ends may match the same line of the other side; each is counted once.
+  assert.deepEqual(edit("a\nb\na", "a"), { added: 0, removed: 2 });
+  assert.deepEqual(edit("x\ny\nz", "x\nq\nz"), { added: 1, removed: 1 });
+  assert.equal(editCounts("write_file", { path: "a.ts", contents: "x" }), null);
+  assert.equal(editCounts("edit_file", { path: "a.ts" }), null);
+});
+
+test("groupSummary names the files of a block of reads, and the tools of a mixed one", () => {
+  const read = (path: string) => ({ name: "read_file", input: { path } });
+  assert.deepEqual(groupSummary([read("src/a.ts"), read("src/ui/b.ts")]), {
+    title: "Read 2 files",
+    detail: "a.ts · b.ts",
+  });
+  assert.deepEqual(groupSummary([read("src/a.ts"), read("src/a.ts")]), { title: "Read 1 file", detail: "a.ts" });
+  assert.deepEqual(groupSummary([read("a.ts"), { name: "grep", input: { pattern: "x" } }, read("b.ts")]), {
+    title: "3 read-only calls",
+    detail: "read_file · grep",
+  });
 });
