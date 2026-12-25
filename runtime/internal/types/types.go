@@ -35,9 +35,9 @@ const (
 const (
 	AnthropicDefaultModel         = "claude-opus-5-5"
 	AnthropicDefaultBaseURL       = "https://api.anthropic.com"
-	OpenAIDefaultModel            = "gpt-5"
+	OpenAIDefaultModel            = "gpt-6.2-sol"
 	OpenAIDefaultBaseURL          = "https://api.openai.com/v1"
-	OpenAIResponsesDefaultModel   = "gpt-5"
+	OpenAIResponsesDefaultModel   = OpenAIDefaultModel
 	OpenAIResponsesDefaultBaseURL = "https://api.openai.com/v1"
 	GoogleDefaultModel            = "gemini-2.5-pro"
 	GoogleDefaultBaseURL          = "https://generativelanguage.googleapis.com/v1beta"
