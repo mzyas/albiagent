@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/mzyas/albiagent/runtime/internal/types"
+	"github.com/mzyas/albiagent/runtime/internal/vault"
 )
 
 func TestResolveAnthropicThinkingEffortFollowsModelDocs(t *testing.T) {
@@ -110,6 +111,25 @@ func TestResolveOpenAIThinkingEffortFollowsModelPages(t *testing.T) {
 	for _, c := range cases {
 		if got := resolveOpenAIThinkingEffort("", c.effort, c.model); got != c.want {
 			t.Errorf("%s %s: got %q, want %q", c.model, c.effort, got, c.want)
+		}
+	}
+}
+
+// The models that the built-in openai provider suggests need a row from their model page: the rules for a whole GPT
+// version let "none" through, and some GPT-6 models refuse a request that has it.
+func TestBuiltinOpenAIModelsHaveKnownEfforts(t *testing.T) {
+	cfg := vault.OpenProviderConfig(vault.ProviderConfigStoreOptions{Dir: t.TempDir()})
+	def, ok := cfg.Get("openai")
+	if !ok {
+		t.Fatal("no built-in openai provider")
+	}
+	ids := []string{def.DefaultModel, types.OpenAIResponsesDefaultModel}
+	for _, m := range def.Models {
+		ids = append(ids, m.ID)
+	}
+	for _, id := range ids {
+		if _, ok := lookupOpenAIModelEfforts(id); !ok {
+			t.Errorf("%s has no row in openAIKnownModelEfforts", id)
 		}
 	}
 }

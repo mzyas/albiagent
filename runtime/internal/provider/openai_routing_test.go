@@ -81,6 +81,7 @@ func TestOpenAIToolTurnsUseResponsesFromGPT54(t *testing.T) {
 		{"new model with tools", "", "gpt-5.6-sol", true, responses},
 		{"first affected version", "", "gpt-5.4-mini", true, responses},
 		{"GPT-6", "", "gpt-6-astra", true, responses},
+		{"built-in default", "", types.OpenAIDefaultModel, true, responses},
 		{"no tools", "", "gpt-5.6-sol", false, chat},
 		{"older model", "", "gpt-5.2", true, chat},
 		{"not a GPT-5 model", "", "gpt-4o", true, chat},

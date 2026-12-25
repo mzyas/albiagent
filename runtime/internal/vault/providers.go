@@ -335,7 +335,7 @@ func builtinDefaults() map[string]ResolvedProviderDefinition {
 			Auth:         types.AuthModeAPIKey,
 			Builtin:      true,
 			Compat:       defaultOpenAICompat(),
-			Models:       modelList(types.OpenAIDefaultModel, "gpt-5-mini", "gpt-5-nano"),
+			Models:       modelList(types.OpenAIDefaultModel, "gpt-6.1-terra", "gpt-6-luna"),
 		},
 	}
 }
