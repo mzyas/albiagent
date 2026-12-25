@@ -1,4 +1,4 @@
-// What the session has asked the model, request by request: the data behind the Activity tab and the top bar's
+// What the session has asked the model, request by request: the data behind the Activity tab and the status line's
 // phase. Pure, like `chat.ts`: `applyActivity` mutates the state it is given, so the UI runs it inside a store's
 // `produce` and the tests run it on a plain object.
 //

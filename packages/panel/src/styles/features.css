@@ -7,7 +7,7 @@
     height: 100%;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     gap: var(--al-surface-gap);
     padding: var(--al-surface-gap);
     background-color: var(--al-bg-canvas);
@@ -16,35 +16,60 @@
     --settings-fab-inset: 16px;
   }
 
-  .topbar {
+  /* The header line and the conversation under it: together the first row of the split pane's middle. */
+  .conversation-column {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+  }
+  .conv-header {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: var(--al-layout-topbar);
-    padding: 6px var(--al-space-4);
-    background: var(--al-bg-topbar);
-    border: 1px solid var(--al-border-panel);
-    border-radius: var(--al-surface-radius);
-    box-shadow: var(--al-shadow-panel);
-    -webkit-backdrop-filter: blur(var(--al-surface-blur));
-    backdrop-filter: blur(var(--al-surface-blur));
+    min-width: 0;
+    min-height: var(--al-layout-header);
+    padding: 0 var(--al-space-2) 0 var(--al-space-4);
   }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: var(--al-space-2);
+  .conv-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--al-text-base);
     font-weight: 600;
-    letter-spacing: 0.02em;
   }
-  /* The run-phase pill and the workspace chip, in the room the rest of the bar leaves them. Its width, in the pill's
-     ems, decides what the pill shows (see the run-phase section). */
-  .topbar-status {
-    container: topbar-status / inline-size;
-    flex: 1;
+  /* The folders give way before the title does. */
+  .conv-folder {
+    flex: 0 10 auto;
     display: flex;
     align-items: center;
-    gap: inherit;
-    font-size: var(--al-text-sm);
+    gap: 5px;
+    min-width: 0;
+    color: var(--al-fg-muted);
+    font: var(--al-text-sm) var(--al-font-mono);
+  }
+  .conv-folder span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pane-toggle {
+    flex: none;
+    min-height: 26px;
+  }
+  .icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   .spacer {
     flex: 1;
@@ -62,32 +87,26 @@
     border: 0;
   }
 
-  /* Keeps its width in a crowded top bar, so the provider's name is not cut to a letter or two: the run-phase pill
-     gives way instead. Only a long name is cut short, at this share of the bar. */
+  /* The model under the message box; a long name is cut, and the provider is in the button's title. */
   .switcher {
     position: relative;
-    flex-shrink: 0;
-    max-width: 40%;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
   }
   .chip {
     display: flex;
-    gap: var(--al-space-2);
+    gap: var(--al-space-1);
     align-items: center;
     max-width: 100%;
-  }
-  /* The provider's name keeps its width (a long one is cut at the switcher's); the model's takes what is left. */
-  .chip-provider {
-    flex-shrink: 0;
-    max-width: 100%;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-height: 26px;
+    padding: 2px 6px;
+    font-size: var(--al-text-sm);
   }
   .chip-model {
     color: var(--al-fg-muted);
     font-family: var(--al-font-mono);
-    font-size: 12.5px;
+    font-size: var(--al-text-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -165,11 +184,16 @@
     justify-items: center;
   }
 
-  /* One entry of the conversation: it carries the entrance (`data-enter`) and lets what is inside align itself. */
+  /* One entry of the conversation: it carries the entrance (`data-enter`) and lets what is inside align itself.
+     The space between entries is its own and not the list's, so that tool rows can do without. */
   .item {
     display: flex;
     flex-direction: column;
     min-width: 0;
+    padding-bottom: 10px;
+  }
+  .item[data-tight="true"] {
+    padding-bottom: 0;
   }
   .msg {
     overflow-wrap: anywhere;
@@ -179,16 +203,17 @@
     max-width: 85%;
     white-space: pre-wrap;
     background: var(--al-bg-user-bubble);
-    padding: var(--al-space-2) 14px;
-    border-radius: 16px 16px 6px 16px;
+    padding: 7px var(--al-space-3);
+    border-radius: 14px;
   }
   .msg.user[data-insert="true"] {
     background: var(--al-bg-insert-bubble);
   }
+  /* A user message's actions sit beside its bubble, so they take no line of their own while hidden. */
   .msg-row.user {
     align-self: flex-end;
     display: flex;
-    flex-direction: column;
+    flex-direction: row-reverse;
     align-items: flex-end;
     gap: 4px;
     max-width: 85%;
@@ -205,6 +230,8 @@
     flex: none;
   }
   .msg-row .edit {
+    min-height: 22px;
+    padding: 3px 5px;
     font-size: var(--al-text-sm);
   }
   .msg-row.assistant .msg-actions {
@@ -377,7 +404,7 @@
   .code {
     margin: 0 0 0.75em;
     border: 0;
-    border-radius: 12px;
+    border-radius: 10px;
     overflow: hidden;
     background: var(--al-bg-sunken);
   }
@@ -399,9 +426,37 @@
 
   /* ---- tool calls ---- */
 
+  /* A line each, with no box: a turn's calls read as one list. */
+  .tool,
+  .tool-group {
+    border-radius: 6px;
+    background: none;
+  }
+  .tool > summary,
+  .tool-group > summary {
+    align-items: center;
+    gap: var(--al-space-2);
+    min-height: 24px;
+    padding: 2px var(--al-space-1);
+    border-radius: 6px;
+    color: var(--al-fg-muted);
+    white-space: nowrap;
+  }
+  .tool > summary:hover,
+  .tool-group > summary:hover {
+    background: var(--al-bg-sunken);
+  }
+  .tool-counts {
+    flex: none;
+    font: var(--al-text-sm) var(--al-font-mono);
+  }
   .tool-name {
+    flex: none;
     font-family: var(--al-font-mono);
     color: var(--al-accent-working);
+  }
+  :is(.tool-read, .tool-group > summary) .tool-name {
+    color: var(--al-fg-primary);
   }
   .tool-arg {
     flex: 1;
@@ -413,8 +468,13 @@
     color: var(--al-fg-muted);
   }
   .tool-phase {
+    flex: none;
     font-size: var(--al-text-sm);
     color: var(--al-fg-muted);
+  }
+  [data-phase="done"] .tool-phase,
+  .tool-phase[data-phase="done"] {
+    color: var(--al-status-success);
   }
   [data-phase="running"] .tool-phase,
   .tool-phase[data-phase="running"] {
@@ -431,7 +491,7 @@
     color: var(--al-status-danger);
   }
   .tool-body {
-    padding: 0 10px var(--al-space-2);
+    padding: var(--al-space-1) 0 var(--al-space-2) 18px;
   }
   .tool-body pre {
     margin: 2px 0 var(--al-space-2);
@@ -443,13 +503,7 @@
     color: var(--al-fg-muted);
   }
   .tool-group-body {
-    display: grid;
-    gap: 6px;
-    padding: 0 var(--al-space-2) var(--al-space-2);
-  }
-  .tool-group-body .tool {
-    border-color: transparent;
-    background: var(--al-bg-sunken);
+    padding-left: var(--al-space-3);
   }
 
   /* ---- dock: approval + composer ---- */
@@ -473,21 +527,23 @@
 
   .approval {
     margin-bottom: var(--al-space-2);
-    padding: 12px var(--al-space-3);
+    padding: 9px 10px;
     border: 1px solid var(--al-border-attention);
     background: var(--al-accent-attention-soft);
-    border-radius: 16px;
+    border-radius: 12px;
     box-shadow: var(--al-shadow-attention);
     -webkit-backdrop-filter: blur(var(--al-surface-blur));
     backdrop-filter: blur(var(--al-surface-blur));
     display: grid;
-    gap: 8px;
+    gap: 6px;
   }
   .approval header {
     display: flex;
     flex-wrap: wrap;
     gap: var(--al-space-1) 10px;
     align-items: center;
+    padding-inline: 2px;
+    font-size: var(--al-text-base);
   }
   .approval code {
     font-family: var(--al-font-mono);
@@ -501,6 +557,9 @@
     font-size: var(--al-text-sm);
     color: var(--al-accent-attention-fg);
   }
+  .approval header .approval-reason {
+    margin-left: auto;
+  }
   .approval-code {
     margin: 0;
     max-height: 200px;
@@ -508,15 +567,19 @@
     padding: var(--al-space-2) 10px;
     background: var(--al-bg-surface);
     border: 0;
-    border-radius: 10px;
-    font: var(--al-text-base) / var(--al-leading-normal) var(--al-font-mono);
+    border-radius: 8px;
+    font: var(--al-text-sm) / var(--al-leading-normal) var(--al-font-mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   .approval-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--al-space-2);
+    gap: 6px;
+  }
+  .approval-actions > button {
+    min-height: 26px;
+    padding-inline: 10px;
   }
 
   .queue {
@@ -530,9 +593,10 @@
     display: flex;
     align-items: center;
     gap: var(--al-space-2);
-    padding: 3px var(--al-space-1) 3px var(--al-space-3);
+    min-height: 30px;
+    padding: 2px var(--al-space-1) 2px var(--al-space-2);
     background: var(--al-bg-sunken);
-    border-radius: var(--al-radius-md);
+    border-radius: 10px;
     font-size: var(--al-text-base);
   }
   .queued-text {
@@ -543,6 +607,10 @@
     white-space: nowrap;
   }
   .queued-tag {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: var(--al-radius-full);
+    background: var(--al-bg-surface);
     font-size: var(--al-text-xs);
     color: var(--al-fg-muted);
   }
@@ -550,8 +618,13 @@
     color: var(--al-accent-working);
   }
   .queued-tag-insert {
+    background: var(--al-accent-working-soft);
     color: var(--al-accent-working-fg, var(--al-accent-working));
     font-weight: 600;
+  }
+  .queue-now {
+    flex: none;
+    color: var(--al-accent-working);
   }
 
   /* ---- background task tray ---- */
@@ -612,22 +685,15 @@
   .task-error {
     color: var(--al-status-danger);
   }
-  .composer-actions,
-  .composer-controls {
-    display: flex;
-    gap: var(--al-space-1);
-    align-items: center;
-    flex: none;
-  }
-
+  /* The text on top, one row of controls under it. */
   .composer {
     display: flex;
-    align-items: flex-end;
-    gap: var(--al-space-2);
-    padding: var(--al-space-2);
+    flex-direction: column;
+    gap: var(--al-space-1);
+    padding: var(--al-space-2) var(--al-space-2) 6px;
     background: var(--al-bg-composer);
     border: 1px solid var(--al-border-panel);
-    border-radius: 18px;
+    border-radius: 14px;
     box-shadow: var(--al-shadow-panel);
     -webkit-backdrop-filter: blur(var(--al-surface-blur));
     backdrop-filter: blur(var(--al-surface-blur));
@@ -637,35 +703,107 @@
     border-color: var(--al-accent-working);
   }
   .composer textarea {
-    flex: 1;
+    width: 100%;
     border: 0;
     background: none;
     resize: none;
     max-height: 220px;
-    padding: 6px var(--al-space-2);
+    padding: 2px 6px;
   }
   .composer textarea:focus-visible {
     outline: none;
   }
-  /* While the agent runs, its four controls take a row of their own when the box would be left too narrow beside
-     them, with Stop still on the right. The box's height is measured again when its width changes. */
-  .composer[data-running="true"] {
-    flex-wrap: wrap;
-  }
-  .composer[data-running="true"] textarea {
-    flex: 1 1 16rem;
-    min-width: 0;
-  }
-  .composer-controls {
-    margin-left: auto;
-  }
-  .footnote {
+  .composer-bar {
     display: flex;
-    justify-content: space-between;
-    gap: var(--al-space-3);
-    margin: 6px var(--al-space-1) 0;
+    align-items: center;
+    gap: var(--al-space-1);
+    min-width: 0;
+    min-height: 28px;
     font-size: var(--al-text-sm);
+  }
+  .composer-mention {
+    flex: none;
+    width: 28px;
+    min-height: 28px;
+    padding: 0;
+    font-size: var(--al-text-lg);
+  }
+  .mode-chip {
+    flex: none;
+    padding: 3px 6px;
     color: var(--al-fg-muted);
+    font-size: var(--al-text-sm);
+    white-space: nowrap;
+  }
+  .composer-usage {
+    flex: 0 100 auto;
+    min-width: 0;
+    margin-right: var(--al-space-1);
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--al-fg-muted);
+    font: var(--al-text-xs) var(--al-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .send-mode-chip {
+    flex: none;
+    min-height: 26px;
+    white-space: nowrap;
+  }
+  .composer-main {
+    flex: none;
+    width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border-radius: 9px;
+    font-size: var(--al-text-lg);
+  }
+  .composer-main:disabled {
+    background: var(--al-bg-active);
+    color: var(--al-fg-muted);
+    box-shadow: none;
+    opacity: 1;
+  }
+  .send-mode-panel {
+    width: min(300px, calc(100vw - 24px));
+    padding: var(--al-space-1);
+    gap: 2px;
+  }
+  .send-mode-option {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    justify-items: start;
+    gap: 0 var(--al-space-2);
+    padding: 5px 10px;
+    color: var(--al-fg-primary);
+    text-align: left;
+    line-height: var(--al-leading-body);
+  }
+  .send-mode-option[aria-pressed="true"] {
+    background: var(--al-bg-sunken);
+  }
+  .send-mode-name {
+    grid-column: 1;
+    font-size: var(--al-text-base);
+    font-weight: 500;
+  }
+  .send-mode-desc {
+    grid-column: 1;
+    grid-row: 2;
+    color: var(--al-fg-muted);
+    font-size: var(--al-text-xs);
+  }
+  .send-mode-check {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+    color: var(--al-accent-working);
+  }
+  .send-mode-hint {
+    margin: 2px 0 0;
+    padding: var(--al-space-1) 10px 2px;
+    color: var(--al-fg-muted);
+    font-size: var(--al-text-xs);
   }
 
   /* ---- keys dialog ---- */
@@ -719,30 +857,8 @@
     color: var(--al-status-danger);
   }
 
-  /* ---- workspace chip ---- */
+  /* ---- fields and option pills, in the dialogs and the Files tab ---- */
 
-  /* Both give way, down to a few letters, before the run-phase pill beside them. A flex item gives way in proportion
-     to its factor times its width, so the factor is large enough that the pill loses less than a layout unit
-     (1/64px): any loss at all would end its phase with an ellipsis. */
-  .workspace-chip,
-  .workspace-chip-btn {
-    flex-shrink: 10000;
-    min-width: 5.5em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font: 12.5px var(--al-font-mono);
-  }
-  .workspace-chip {
-    max-width: 220px;
-    color: var(--al-fg-muted);
-  }
-  .workspace-chip-btn {
-    /* Override `.btn`'s centered inline-flex so shrinking truncates cleanly from the right with an ellipsis. */
-    display: block;
-    max-width: 240px;
-    text-align: left;
-  }
   .mode-field {
     display: grid;
     gap: var(--al-space-1);
@@ -1020,7 +1136,6 @@
 
   .sidebar-toggle {
     position: relative;
-    font-size: var(--al-text-lg);
     padding: 2px var(--al-space-2);
   }
   .sidebar-toggle-alert {
@@ -1042,18 +1157,32 @@
     backdrop-filter: blur(var(--al-surface-blur));
     overflow: hidden;
   }
-  .sidebar-head {
+  .sidebar-brand {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 12px var(--al-space-3) 8px;
+    gap: var(--al-space-2);
+    min-height: 34px;
+    padding: 6px var(--al-space-2) 2px 10px;
+    font-size: var(--al-text-lg);
+    font-weight: 600;
   }
-  .sidebar-head h2 {
-    margin: 0;
-    font-size: var(--al-text-sm);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--al-fg-muted);
+  .sidebar-brand span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sidebar-new {
+    flex: none;
+    justify-content: flex-start;
+    gap: var(--al-space-2);
+    min-height: 30px;
+    margin: 2px var(--al-space-2) 0;
+    padding: 3px var(--al-space-2);
+    color: var(--al-accent-working);
+    font-size: var(--al-text-base);
+    font-weight: 500;
   }
   .sidebar-body {
     flex: 1;
@@ -1069,9 +1198,9 @@
     width: 100%;
     justify-content: flex-start;
     gap: 8px;
-    min-height: 36px;
-    padding: 6px 10px;
-    border-radius: 10px;
+    min-height: 30px;
+    padding: 3px 10px;
+    border-radius: 8px;
     font-weight: 500;
     color: var(--al-fg-primary);
   }
@@ -1083,6 +1212,16 @@
     font-size: var(--al-text-xs);
     color: var(--al-fg-muted);
     font-weight: 400;
+  }
+  .settings-footer-meta[data-ready="true"]::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: var(--al-status-success);
+    vertical-align: 1px;
   }
   /* The Settings button that floats in the bottom left corner while the sidebar is closed, on a wide window only
      (see App). The dock keeps clear of it. */
@@ -1115,7 +1254,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font: 600 var(--al-text-sm) var(--al-font-mono);
+    font: 600 var(--al-text-xs) var(--al-font-mono);
     color: var(--al-fg-muted);
   }
   .session {
@@ -1123,7 +1262,8 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    border-radius: 10px;
+    min-height: 28px;
+    border-radius: 7px;
     transition: background-color var(--al-motion-fast);
   }
   .session[data-depth="1"] {
@@ -1143,64 +1283,86 @@
     background: var(--al-bg-sunken);
   }
   .session-title {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13.5px;
+    font-size: var(--al-text-base);
   }
   .session[data-active="true"] {
     background: var(--al-bg-active);
   }
   .session[data-active="true"] .session-title {
-    font-weight: 600;
+    font-weight: 500;
   }
   .session-main {
     flex: 1;
     min-width: 0;
-    min-height: 0;
-    display: grid;
-    justify-content: stretch;
-    align-items: start;
-    gap: 1px;
-    padding: 6px var(--al-space-2);
+    min-height: 28px;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 0 var(--al-space-2) 0 6px;
     background: none;
     border-color: transparent;
     text-align: left;
-    /* Two lines of content, not a button label. */
+    /* A row's text, not a ghost button's label. */
     color: inherit;
     line-height: var(--al-leading-body);
   }
-  .session-meta {
-    display: flex;
+  /* A slot of one width whatever is in it, so the titles line up. */
+  .session-state {
+    flex: none;
+    display: inline-flex;
+    justify-content: center;
     align-items: center;
-    gap: 6px;
-    font-size: var(--al-text-sm);
-    color: var(--al-fg-muted);
+    width: 12px;
   }
-  .session-meta [data-waiting="true"] {
+  .session-idle {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--al-fg-muted);
+    opacity: 0.4;
+  }
+  .session-waiting {
+    min-width: 12px;
+    height: 12px;
+    padding: 0;
+    font-size: 9px;
+  }
+  .session-time {
+    flex: none;
+    color: var(--al-fg-muted);
+    font-size: var(--al-text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .session-time[data-waiting="true"] {
     color: var(--al-accent-attention-fg);
   }
+  /* The menu button takes the time's place on the row in use. It keeps a place in the tab order while folded. */
   .session-more {
     flex: none;
-    align-self: center;
-    min-height: 26px;
-    min-width: 26px;
-    margin-right: 4px;
-    padding: 2px;
+    width: 0;
+    min-width: 0;
+    min-height: 22px;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
     border-radius: 6px;
     opacity: 0;
-    transition:
-      opacity var(--al-motion-fast),
-      background-color var(--al-motion-fast);
   }
-  .session:hover .session-more,
-  .session:focus-within .session-more,
-  .session[data-active="true"] .session-more,
-  .session[data-menu-open="true"] .session-more {
+  .session:is(:hover, :focus-within, [data-active="true"], [data-menu-open="true"]) .session-more {
+    width: 22px;
+    margin-right: var(--al-space-1);
     opacity: 1;
+  }
+  .session:is(:hover, :focus-within, [data-active="true"], [data-menu-open="true"]) .session-time {
+    display: none;
   }
   @media (hover: none) {
     .session-more {
+      width: 22px;
       opacity: 1;
     }
   }
@@ -1237,13 +1399,13 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 4px 6px;
+    padding: 1px 4px;
   }
   .session-rename-input {
     flex: 1;
     min-width: 0;
     width: 100%;
-    padding: 4px 8px;
+    padding: 1px 6px;
     border-radius: 6px;
     border: 1px solid var(--al-accent-working);
     background: var(--al-bg-surface);
@@ -1481,8 +1643,9 @@
     gap: 8px;
   }
   /* Only while open: any author `display` beats the browser's `display: none` for a closed popover, and the
-     closed panel would then sit beside the top bar, visible and widening the page. */
-  .switcher-panel:popover-open {
+     closed panel would then sit beside its button, visible and widening the page. */
+  .switcher-panel:popover-open,
+  .send-mode-panel:popover-open {
     display: grid;
   }
   .provider-tabs {
@@ -1836,10 +1999,7 @@
   /* Static looks here; every animation is in the `no-preference` block below, so nothing moves for a user who
      asked for reduced motion. */
 
-  .topbar {
-    position: relative;
-  }
-  .topbar[data-offline="true"]::after {
+  .conv-header[data-offline="true"]::after {
     content: "";
     position: absolute;
     left: 0;
@@ -1866,24 +2026,29 @@
     --phase-color: var(--al-fg-muted);
   }
 
+  .run-phase-line {
+    margin-bottom: var(--al-space-1);
+  }
   .run-phase {
     position: relative;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 26px;
-    padding: 2px 10px 2px 8px;
+    max-width: 100%;
+    padding: var(--al-space-1) var(--al-space-2);
     overflow: hidden; /* clips the sweep */
     border: 0;
-    border-radius: var(--al-radius-full);
-    background: color-mix(in srgb, var(--phase-color) 13%, transparent);
-    color: var(--al-fg-primary);
+    border-radius: var(--al-radius-sm);
+    background: none;
+    color: var(--al-fg-muted);
     font: inherit;
+    font-size: var(--al-text-sm);
     white-space: nowrap;
     cursor: pointer;
   }
   .run-phase:hover {
-    background: color-mix(in srgb, var(--phase-color) 22%, transparent);
+    background: var(--al-bg-sunken);
+    color: var(--al-fg-primary);
   }
   .run-phase-dot {
     flex: none;
@@ -1892,22 +2057,20 @@
     border-radius: 50%;
     background: var(--phase-color);
   }
-  .run-phase-step {
-    flex: none;
-    color: var(--al-fg-muted);
-    font-variant-numeric: tabular-nums;
-  }
   .run-phase-label {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .run-phase-step,
   .run-phase-time {
     flex: none;
-    min-width: 4ch;
-    text-align: right;
-    color: var(--al-fg-muted);
-    font: var(--al-text-xs) var(--al-font-mono);
     font-variant-numeric: tabular-nums;
+  }
+  .run-phase-step::before,
+  .run-phase-time::before {
+    content: "·";
+    margin-right: 6px;
   }
   .run-phase:is([data-phase="waiting"], [data-phase="compacting"])::after {
     content: "";
@@ -1920,75 +2083,10 @@
     background: linear-gradient(
       90deg,
       transparent,
-      color-mix(in srgb, var(--phase-color) 26%, transparent),
+      color-mix(in srgb, var(--phase-color) 18%, transparent),
       transparent
     );
     transform: translateX(-110%);
-  }
-  /* The pill drops its time, then its step, when the longest pill with them would not fit beside the workspace chip
-     at its narrowest ("Step 12 · Waiting for model · 8m 30s" and "Step 12 · Needs your answer" in Edge on Windows,
-     plus an em or so for wider fonts). The phase goes last, with an ellipsis; below its own horizontal padding it
-     hides instead of bleeding into the model switcher. Range syntax avoids a 1px gap on fractional DPI scaling. */
-  @media (width > 560px) {
-    @container topbar-status (width < 27em) {
-      .run-phase-time {
-        display: none;
-      }
-    }
-    @container topbar-status (width < 23.5em) {
-      .run-phase-step {
-        display: none;
-      }
-    }
-  }
-  /* The same, without the chip: the bar hides it at this width (below). */
-  @media (width <= 560px) {
-    @container topbar-status (width < 20em) {
-      .run-phase-time {
-        display: none;
-      }
-    }
-    @container topbar-status (width < 17em) {
-      .run-phase-step {
-        display: none;
-      }
-    }
-  }
-  @container topbar-status (width < 1.6em) {
-    .run-phase {
-      display: none;
-    }
-  }
-
-  /* The rest of the bar makes room on a narrower window: the brand's name goes, the bar closes up, the workspace
-     chip and the model name go, and on a phone the logo too. */
-  @media (max-width: 766px) {
-    .brand span {
-      display: none;
-    }
-  }
-  @media (max-width: 616px) {
-    .topbar {
-      gap: 6px;
-    }
-  }
-  @media (max-width: 560px) {
-    .chip-model,
-    .workspace-chip,
-    .workspace-chip-btn {
-      display: none;
-    }
-    .topbar {
-      padding-inline: var(--al-space-3);
-    }
-  }
-  @media (max-width: 440px) {
-    .brand {
-      display: none;
-    }
-    .topbar {
-      padding-inline: var(--al-space-2);
-    }
   }
 
   .activity-now {
@@ -2206,7 +2304,6 @@
   /* Feedback on a tool that just finished, and on a copied reply. */
   .tool[data-settled="done"] > summary .tool-phase {
     display: inline-block;
-    color: var(--al-status-success);
   }
   .msg-row .edit[data-copied="true"] {
     color: var(--al-status-success);
@@ -2220,7 +2317,7 @@
       animation: al-fade-in var(--al-motion-normal) var(--al-easing-standard);
     }
 
-    .topbar[data-offline="true"]::after {
+    .conv-header[data-offline="true"]::after {
       animation: al-scan 1.4s linear infinite;
     }
     .run-phase {
@@ -2382,7 +2479,8 @@
     .model-effort-row {
       grid-template-columns: 1fr;
     }
-    .footnote span:first-child {
+    .composer-usage,
+    .conv-folder {
       display: none;
     }
   }

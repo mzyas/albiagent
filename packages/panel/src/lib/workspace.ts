@@ -11,15 +11,15 @@ export function pathInFolder(path: string, folder: string): string {
   return path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : path;
 }
 
-/** What the top bar calls a session's folders: "api", or "api +2" when there are two more. */
+/** What the header calls a session's folders: "api", or "api +2" when there are two more. */
 export function foldersLabel(roots: readonly WorkspaceRoot[]): string {
   const first = roots[0]?.name ?? "";
   return roots.length > 1 ? `${first} +${roots.length - 1}` : first;
 }
 
-/** A tooltip with the paths of a session's folders, one on each line, and a note. */
-export function foldersTitle(roots: readonly WorkspaceRoot[], note: string): string {
-  return [...roots.map((r) => r.path), note].join(roots.length > 1 ? "\n" : " ");
+/** A tooltip with the paths of a session's folders, one on each line, and a note if there is one. */
+export function foldersTitle(roots: readonly WorkspaceRoot[], note?: string): string {
+  return [...roots.map((r) => r.path), ...(note ? [note] : [])].join(roots.length > 1 ? "\n" : " ");
 }
 
 /** The folders filled in, out of the ones a dialog has a field for. */

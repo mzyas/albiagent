@@ -1,6 +1,7 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import {
   formatAgo,
+  formatAgoShort,
   groupByWorkspace,
   orderWorkspaceSessions,
   sessionTitle,
@@ -13,6 +14,8 @@ import { activeId, removeSession, renameSession, selectSession, sessionError, se
 import { chat } from "../state/store.ts";
 import { isNarrow, openSettings, setNewSessionOpen, setSidebarOpen } from "../state/ui.ts";
 import { Badge, Button, Dot, Popover } from "../ui/index.ts";
+import { PanelIcon } from "./Icons.tsx";
+import { Logo } from "./Logo.tsx";
 import { SettingsIcon } from "./SettingsIcon.tsx";
 
 function SessionRow(props: { session: SessionSummary; depth: 0 | 1 }) {
@@ -98,24 +101,30 @@ function SessionRow(props: { session: SessionSummary; depth: 0 | 1 }) {
           variant="ghost"
           class="session-main"
           aria-current={active() ? "true" : undefined}
+          title={`${sessionTitle(props.session)}\n${status()}`}
           onClick={() => {
             void selectSession(props.session.id);
             // On a narrow screen the sidebar covers the conversation, so it gets out of the way.
             if (isNarrow()) setSidebarOpen(false);
           }}
         >
-          <span class="session-title">{sessionTitle(props.session)}</span>
-          <span class="session-meta">
-            <Show when={props.session.status === "running" && props.session.pending === 0}>
-              <Dot tone="working" pulse />
-            </Show>
-            <Show when={props.session.pending > 0}>
-              <Badge variant="solid" tone="attention" aria-hidden="true">
-                !
-              </Badge>
-            </Show>
-            <span data-waiting={props.session.pending > 0}>{status()}</span>
+          <span class="session-state" aria-hidden="true">
+            <Switch fallback={<span class="session-idle" />}>
+              <Match when={props.session.pending > 0}>
+                <Badge variant="solid" tone="attention" class="session-waiting">
+                  !
+                </Badge>
+              </Match>
+              <Match when={props.session.status === "running"}>
+                <Dot tone="working" pulse />
+              </Match>
+            </Switch>
           </span>
+          <span class="session-title">{sessionTitle(props.session)}</span>
+          <span class="session-time" data-waiting={props.session.pending > 0} aria-hidden="true">
+            {formatAgoShort(props.session.updatedAt)}
+          </span>
+          <span class="visually-hidden">, {status()}</span>
         </Button>
 
         <Show
@@ -220,19 +229,30 @@ export function Sidebar() {
     if (!s) return "";
     if (s.state === "locked") return "Locked";
     if (s.state === "uninitialized") return "Setup";
-    return "Ready";
+    return "encrypted";
   };
 
   return (
     <aside class="sidebar" aria-label="Sessions">
-      <div class="sidebar-head">
-        <h2>Sessions</h2>
-        <Show when={sessions()?.canCreate}>
-          <Button variant="primary" size="sm" onClick={() => setNewSessionOpen(true)}>
-            New
-          </Button>
-        </Show>
+      <div class="sidebar-brand">
+        <Logo size={22} />
+        <span>Albiagent</span>
+        <Button
+          variant="ghost"
+          iconOnly
+          class="sidebar-toggle"
+          aria-label="Hide the sessions"
+          title="Hide the sessions"
+          onClick={() => setSidebarOpen(false)}
+        >
+          <PanelIcon side="left" />
+        </Button>
       </div>
+      <Show when={sessions()?.canCreate}>
+        <Button variant="ghost" class="sidebar-new" onClick={() => setNewSessionOpen(true)}>
+          <span aria-hidden="true">+</span> New session
+        </Button>
+      </Show>
       <div class="sidebar-body">
         <Show when={sessionError()}>
           {(message) => (
@@ -274,7 +294,13 @@ export function Sidebar() {
           <Show
             when={vaultAlert().needed}
             fallback={
-              <Show when={vaultSummary()}>{(label) => <span class="settings-footer-meta">{label()}</span>}</Show>
+              <Show when={vaultSummary()}>
+                {(label) => (
+                  <span class="settings-footer-meta" data-ready={vault()?.state === "unlocked" ? "true" : undefined}>
+                    {label()}
+                  </span>
+                )}
+              </Show>
             }
           >
             <Badge variant="solid" tone="attention" class="settings-footer-meta" aria-hidden="true">

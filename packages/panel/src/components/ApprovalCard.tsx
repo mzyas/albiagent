@@ -4,7 +4,7 @@ import { approvalBody } from "../lib/tools.ts";
 import { answerApproval } from "../state/actions.ts";
 import { chat } from "../state/store.ts";
 import { composerBusy } from "../state/ui.ts";
-import { Badge, Button } from "../ui/index.ts";
+import { Badge, Button, popoverOpen } from "../ui/index.ts";
 
 /** The pending approval, pinned above the message box so it can't scroll out of sight. */
 export function ApprovalCard() {
@@ -27,12 +27,7 @@ export function ApprovalCard() {
       if (e.key !== "Escape" || e.defaultPrevented || !current) return;
       const target = e.target instanceof Element ? e.target : null;
       // Escape belongs to dialogs, open popovers, and text fields first.
-      if (
-        target?.closest("dialog[open]") ||
-        target?.closest("[popover]:popover-open") ||
-        document.querySelector("[popover]:popover-open") !== null ||
-        target?.matches("input, textarea, select")
-      ) {
+      if (target?.closest("dialog[open]") || popoverOpen() || target?.matches("input, textarea, select")) {
         return;
       }
       answerApproval(current.id, false);
@@ -55,12 +50,12 @@ export function ApprovalCard() {
                 {r.risk}
               </Badge>
               <Show when={chat.pending.length > 1}>
-                <span class="more">+{chat.pending.length - 1} more waiting</span>
+                <span class="more">+{chat.pending.length - 1} waiting</span>
+              </Show>
+              <Show when={r.reason}>
+                <span class="approval-reason">{r.reason}</span>
               </Show>
             </header>
-            <Show when={r.reason}>
-              <p class="approval-reason">{r.reason}</p>
-            </Show>
             <Show when={body()} fallback={<pre class="approval-code">{toJson(r.input)}</pre>}>
               {(b) => (
                 <>
@@ -76,17 +71,25 @@ export function ApprovalCard() {
               </p>
             </Show>
             <div class="approval-actions">
-              <Button variant="primary" shortcut="Enter" ref={allow} onClick={() => answerApproval(r.id, true)}>
-                Allow
+              <Button variant="surface" size="sm" shortcut="Esc" onClick={() => answerApproval(r.id, false)}>
+                Deny
               </Button>
               <Button
+                variant="surface"
+                size="sm"
                 title="Remember this approval for the rest of the current session"
                 onClick={() => answerApproval(r.id, true, "session")}
               >
                 Allow for session
               </Button>
-              <Button variant="ghost" shortcut="Esc" onClick={() => answerApproval(r.id, false)}>
-                Deny
+              <Button
+                variant="primary"
+                size="sm"
+                shortcut="Enter"
+                ref={allow}
+                onClick={() => answerApproval(r.id, true)}
+              >
+                Allow
               </Button>
             </div>
           </section>

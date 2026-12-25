@@ -9,6 +9,7 @@ import { chat } from "../state/store.ts";
 import { openRollbackDialog } from "../state/timeline.ts";
 import { requestComposerText, setStickToBottom, stickToBottom } from "../state/ui.ts";
 import { Badge, Button, Disclosure, VirtualList, type VirtualListHandle } from "../ui/index.ts";
+import { CheckIcon, CopyIcon, EditIcon, ForkIcon, RollbackIcon } from "./Icons.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ToolRun } from "./ToolRun.tsx";
 import { Welcome } from "./Welcome.tsx";
@@ -34,22 +35,24 @@ function UserMessage(props: { item: Of<"user">; editable: boolean }) {
             <Button
               variant="ghost"
               class="edit"
+              aria-label="Edit"
               title="Put this message back in the box to change it. Sending it adds a new message; the earlier turn stays."
               onClick={() => requestComposerText(props.item.text)}
             >
-              Edit
+              <EditIcon />
             </Button>
           </Show>
           <Show when={canFork()}>
             <Button
               variant="ghost"
               class="edit"
+              aria-label="Fork"
               title="Fork an independent new session up to this message."
               onClick={() => {
                 if (props.item.nodeId) void forkActiveSession(props.item.nodeId);
               }}
             >
-              Fork
+              <ForkIcon />
             </Button>
           </Show>
           <Show when={canRollback()}>
@@ -57,6 +60,7 @@ function UserMessage(props: { item: Of<"user">; editable: boolean }) {
               variant="ghost"
               class="edit"
               disabled={chat.status === "running"}
+              aria-label="Rollback"
               title="Roll back conversation and workspace files to before this message."
               onClick={() => {
                 if (!props.item.nodeId) return;
@@ -68,7 +72,7 @@ function UserMessage(props: { item: Of<"user">; editable: boolean }) {
                 });
               }}
             >
-              Rollback
+              <RollbackIcon />
             </Button>
           </Show>
         </div>
@@ -140,23 +144,27 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
             <Button
               variant="ghost"
               class="edit"
-              title="Copy response text"
+              aria-label={copied() ? "Copied" : "Copy"}
+              title={copied() ? "Copied" : "Copy response text"}
               data-copied={copied() ? "true" : undefined}
               onClick={copyText}
             >
-              {copied() ? "Copied" : "Copy"}
+              <Show when={copied()} fallback={<CopyIcon />}>
+                <CheckIcon />
+              </Show>
             </Button>
           </Show>
           <Show when={canFork()}>
             <Button
               variant="ghost"
               class="edit"
+              aria-label="Fork"
               title="Fork an independent new session after this reply."
               onClick={() => {
                 if (props.item.nodeId) void forkActiveSession(props.item.nodeId);
               }}
             >
-              Fork
+              <ForkIcon />
             </Button>
           </Show>
           <Show when={canAct()}>
@@ -164,6 +172,7 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
               variant="ghost"
               class="edit"
               disabled={chat.status === "running"}
+              aria-label="Rollback"
               title="Roll back conversation and workspace files to right after this reply."
               onClick={() => {
                 if (!props.item.nodeId) return;
@@ -174,7 +183,7 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
                 });
               }}
             >
-              Rollback
+              <RollbackIcon />
             </Button>
           </Show>
         </div>
@@ -183,13 +192,13 @@ function AssistantMessage(props: { item: Of<"assistant"> }) {
   );
 }
 
-function ItemView(props: { item: Item; editable: boolean }) {
+function ItemView(props: { item: Item; editable: boolean; tight: boolean }) {
   // Whether the item slides in is decided once, when its row is created. The mark sits on an element of its own:
   // what is inside may change its animation (a tool that finishes) or be replaced (calls that fold into a group),
   // and either would play an entrance that is set there again.
   const enter = takeEntrance(unwrap(props.item));
   return (
-    <div class="item" data-enter={enter ? "true" : undefined}>
+    <div class="item" data-enter={enter ? "true" : undefined} data-tight={props.tight ? "true" : undefined}>
       <Switch>
         <Match when={props.item.kind === "user" && props.item}>
           {(i) => <UserMessage item={i() as Of<"user">} editable={props.editable} />}
@@ -232,7 +241,6 @@ export function Conversation() {
         items={chat.items}
         estimateSize={88}
         overscan={8}
-        gap={12}
         resetKey={activeId()}
         stickToBottom={stickToBottom}
         onStickChange={setStickToBottom}
@@ -254,7 +262,14 @@ export function Conversation() {
           </Show>
         }
       >
-        {(item, i) => <ItemView item={item} editable={i() === lastUser() && chat.status === "idle"} />}
+        {(item, i) => (
+          <ItemView
+            item={item}
+            editable={i() === lastUser() && chat.status === "idle"}
+            // Tool rows in a row read as one list; everything else has air around it.
+            tight={item.kind === "tools" && chat.items[i() + 1]?.kind === "tools"}
+          />
+        )}
       </VirtualList>
       <Show when={overflowing() && !stickToBottom()}>
         <Button

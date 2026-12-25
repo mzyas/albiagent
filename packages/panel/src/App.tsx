@@ -2,14 +2,15 @@ import { createEffect, Show } from "solid-js";
 import { ApprovalCard } from "./components/ApprovalCard.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Conversation } from "./components/Conversation.tsx";
+import { ConversationHeader } from "./components/ConversationHeader.tsx";
 import { NewSessionDialog } from "./components/NewSessionDialog.tsx";
 import { RollbackDialog } from "./components/RollbackDialog.tsx";
+import { RunPhase } from "./components/RunPhase.tsx";
 import { SettingsDialog } from "./components/SettingsDialog.tsx";
 import { SettingsIcon } from "./components/SettingsIcon.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { SidePane } from "./components/SidePane.tsx";
 import { TaskTray } from "./components/TaskTray.tsx";
-import { TopBar } from "./components/TopBar.tsx";
 import { WorkspaceDialog } from "./components/WorkspaceDialog.tsx";
 import { waitingCount } from "./lib/sessions.ts";
 import { followHomeTab } from "./state/homeTab.ts";
@@ -45,12 +46,11 @@ export function App() {
   followHomeTab(chat, setPaneTab);
   const vaultAlert = () => vaultAttention(chat.provider);
   // The floating Settings button, while the sidebar with its own is closed. Not on a narrow window, where it would
-  // lie over the composer: the sessions button carries the alert there (see TopBar).
+  // lie over the composer: the sessions button carries the alert there (see ConversationHeader).
   const settingsFab = () => !sidebarOpen() && !isNarrow();
 
   return (
     <div class="app" data-settings-fab={settingsFab() ? "true" : undefined}>
-      <TopBar />
       <SplitPane
         leftOpen={sidebarOpen()}
         left={<Sidebar />}
@@ -62,8 +62,12 @@ export function App() {
         rightWide={paneWide()}
         onRightResize={setPaneWidth}
       >
-        <Conversation />
+        <div class="conversation-column">
+          <ConversationHeader />
+          <Conversation />
+        </div>
         <div class="dock">
+          <RunPhase />
           <TaskTray />
           <ApprovalCard />
           <Composer />

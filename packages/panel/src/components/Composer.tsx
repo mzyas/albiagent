@@ -1,7 +1,15 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { matchCommands, parseCommand } from "../lib/commands.ts";
-import { activeTrigger, applyCompletion, formatMention, type Trigger } from "../lib/composer.ts";
+import {
+  activeTrigger,
+  appendLost,
+  applyCompletion,
+  formatMention,
+  insertMention,
+  type Trigger,
+} from "../lib/composer.ts";
 import { formatTokens } from "../lib/format.ts";
+import { keyAction, mainButton, otherMode, type SendMode } from "../lib/send.ts";
 import { splitPath } from "../lib/workspace.ts";
 import type { QueuedInput } from "../protocol.ts";
 import {
@@ -9,16 +17,19 @@ import {
   cancelQueuedMessage,
   followUpMessage,
   insertMessage,
+  insertQueuedNow,
   sendMessage,
-  steerMessage,
 } from "../state/actions.ts";
 import { runSlashCommand } from "../state/commands.ts";
 import { recall, remember } from "../state/composerMemory.ts";
 import { activeId } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
-import { composerRequest, registerComposer, setStickToBottom } from "../state/ui.ts";
+import { composerRequest, registerComposer, sendMode, setStickToBottom } from "../state/ui.ts";
 import { fetchFiles } from "../state/workspace.ts";
-import { Button, handleComboboxKeyDown, Listbox } from "../ui/index.ts";
+import { Button, handleComboboxKeyDown, Listbox, popoverOpen } from "../ui/index.ts";
+import { ModeChip } from "./ModeChip.tsx";
+import { ModelSwitcher } from "./ModelSwitcher.tsx";
+import { SEND_MODES, SendModeMenu } from "./SendModeMenu.tsx";
 
 const MAX_HEIGHT = 220;
 /** Narrower than this (its own padding is 16) the box has not been laid out. */
@@ -27,8 +38,8 @@ const MENU_ITEMS = 8;
 
 const QUEUE_META: Record<QueuedInput["kind"], { label: string; cls: string }> = {
   steer: { label: "steer", cls: "queued-tag queued-tag-steer" },
-  insert: { label: "insert", cls: "queued-tag queued-tag-insert" },
-  follow_up: { label: "follow-up", cls: "queued-tag" },
+  insert: { label: "next step", cls: "queued-tag queued-tag-insert" },
+  follow_up: { label: "queued", cls: "queued-tag" },
 };
 
 interface MenuItem {
@@ -124,13 +135,7 @@ export function Composer() {
   // "Edit" on the last message puts its text back here.
   createEffect(
     on(composerRequest, (request) => {
-      if (!request) return;
-      setText(request.text);
-      input.value = request.text;
-      resize();
-      input.focus();
-      input.setSelectionRange(request.text.length, request.text.length);
-      setCaret(request.text.length);
+      if (request) write(request.text);
     }),
   );
 
@@ -145,17 +150,22 @@ export function Composer() {
     input.style.height = `${Math.min(input.scrollHeight, MAX_HEIGHT)}px`;
   }
 
+  /** Puts `next` in the box, with the caret at `at`, and the focus on it. */
+  function write(next: string, at = next.length) {
+    setText(next);
+    input.value = next;
+    input.setSelectionRange(at, at);
+    setCaret(at);
+    resize();
+    input.focus();
+  }
+
   function accept(index: number) {
     const t = trigger();
     const item = items()[index];
     if (!t || !item) return;
     const done = applyCompletion(text(), t, item.value);
-    setText(done.text);
-    input.value = done.text;
-    input.setSelectionRange(done.caret, done.caret);
-    setCaret(done.caret);
-    resize();
-    input.focus();
+    write(done.text, done.caret);
   }
 
   function clear() {
@@ -165,7 +175,7 @@ export function Composer() {
     resize();
   }
 
-  function submit(kind: "steer" | "insert" | "follow_up" = "steer") {
+  function submit(how: "message" | SendMode) {
     const value = text().trim();
     if (!value) return;
     clear();
@@ -175,13 +185,26 @@ export function Composer() {
       return;
     }
     setStickToBottom(true);
-    if (chat.status === "running") {
-      if (kind === "follow_up") followUpMessage(value);
-      else if (kind === "insert") insertMessage(value);
-      else steerMessage(value);
-    } else {
-      void sendMessage(value);
-    }
+    if (how === "follow_up") followUpMessage(value);
+    else if (how === "insert") insertMessage(value);
+    else void sendMessage(value);
+  }
+
+  function mention() {
+    const done = insertMention(text(), input.selectionStart);
+    write(done.text, done.caret);
+    setDismissed("");
+  }
+
+  /** Puts a message that could not be inserted back where it was queued: this box, or that session's draft. */
+  function restore(from: string | null, lost: string) {
+    if (from === activeId()) write(appendLost(text(), lost));
+    else if (from) remember(from, { text: appendLost(recall(from).text, lost) });
+  }
+
+  function insertQueued(item: QueuedInput) {
+    const from = activeId();
+    insertQueuedNow(item, (lost) => restore(from, lost));
   }
 
   // Each session keeps its own half-written draft; active queues live in the kernel.
@@ -200,6 +223,18 @@ export function Composer() {
   const hasText = () => text().trim() !== "";
   const isRunning = () => chat.status === "running";
   const usage = () => chat.usage;
+  const button = () => mainButton(isRunning(), hasText());
+
+  const buttonLabel = () => {
+    if (button() === "stop") return "Stop";
+    return isRunning() ? SEND_MODES[sendMode()].label : "Send";
+  };
+  const buttonTitle = () => {
+    if (button() === "stop") return "Stop (Esc)";
+    if (!isRunning()) return "Send (Enter) · Shift+Enter for a new line · / for commands";
+    const usual = SEND_MODES[sendMode()];
+    return `${usual.label}: ${usual.desc} (Enter) · ${SEND_MODES[otherMode(sendMode())].label} (Ctrl/Cmd+Enter)`;
+  };
 
   function onKeyDown(e: KeyboardEvent) {
     // Enter completes a half-typed file or command; one typed out in full is left alone, so Enter sends.
@@ -219,13 +254,14 @@ export function Composer() {
       return;
     }
     // keyCode 229 is a key press that belongs to an IME (Safari reports it after composition ends).
-    const composing = e.isComposing || e.keyCode === 229;
-    if (e.key !== "Enter" || e.shiftKey || composing) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    // An open popover (the model list, the preset menu) takes Escape for itself.
+    if (e.key === "Escape" && popoverOpen()) return;
+    const action = keyAction(e, isRunning(), hasText(), sendMode());
+    if (action === null) return;
     e.preventDefault();
-    if (hasText()) {
-      const kind = e.ctrlKey || e.metaKey ? "insert" : e.altKey ? "follow_up" : "steer";
-      submit(kind);
-    }
+    if (action === "stop") abortTurn();
+    else if (action !== "none") submit(action);
   }
 
   return (
@@ -235,8 +271,20 @@ export function Composer() {
           <For each={queuedItems()}>
             {(q) => (
               <li>
-                <span class="queued-text">{q.text}</span>
                 <span class={QUEUE_META[q.kind].cls}>{QUEUE_META[q.kind].label}</span>
+                <span class="queued-text" title={q.text}>
+                  {q.text}
+                </span>
+                <Show when={q.kind === "follow_up"}>
+                  <Button
+                    variant="ghost"
+                    class="queue-now"
+                    title="Goes in after the current step's tools finish"
+                    onClick={() => insertQueued(q)}
+                  >
+                    Insert now
+                  </Button>
+                </Show>
                 <Button variant="ghost" aria-label="Remove queued message" onClick={() => cancelQueuedMessage(q.id)}>
                   ×
                 </Button>
@@ -264,14 +312,8 @@ export function Composer() {
             )}
           />
         </Show>
-        <form
-          class="composer"
-          data-running={isRunning() ? "true" : undefined}
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (hasText()) submit("steer");
-          }}
-        >
+        {/* Not a form: the model picker inside has one of its own, whose submit would reach this one. */}
+        <div class="composer">
           <textarea
             ref={input}
             rows={1}
@@ -280,8 +322,8 @@ export function Composer() {
             aria-controls="composer-menu"
             aria-autocomplete="list"
             aria-activedescendant={menuOpen() ? `composer-opt-${selected()}` : undefined}
-            // Short enough for one line on a narrow window: the keys are in the footnote and the buttons' titles.
-            placeholder={isRunning() ? "Steer, insert or queue…" : "Message Albiagent…"}
+            // Short enough for one line on a narrow window: the keys are in the buttons' titles.
+            placeholder={isRunning() ? SEND_MODES[sendMode()].placeholder : "Message Albiagent…"}
             aria-label="Message"
             value={text()}
             onInput={(e) => {
@@ -293,66 +335,55 @@ export function Composer() {
             onClick={(e) => setCaret(e.currentTarget.selectionStart)}
             onKeyDown={onKeyDown}
           />
-          <Show
-            when={isRunning()}
-            fallback={
-              <Button type="submit" variant="primary" disabled={!hasText() || !chat.connected}>
-                Send
+          <div class="composer-bar">
+            <Show when={chat.cwd}>
+              <Button
+                variant="ghost"
+                class="composer-mention"
+                aria-label="Mention a file"
+                title="Mention a file (@)"
+                onClick={mention}
+              >
+                +
               </Button>
-            }
-          >
-            <div class="composer-controls">
-              <div class="composer-actions">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={!hasText() || !chat.connected}
-                  title="Queue follow-up message after this turn finishes (Alt+Enter)"
-                  onClick={() => submit("follow_up")}
-                >
-                  Queue
-                </Button>
-                <Button
-                  type="button"
-                  variant="default"
-                  size="sm"
-                  disabled={!hasText() || !chat.connected}
-                  title="Insert guidance at next step without skipping remaining tools (Ctrl/Cmd+Enter)"
-                  onClick={() => submit("insert")}
-                >
-                  Insert
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={!hasText() || !chat.connected}
-                  title="Steer immediately at the next tool boundary (Enter)"
-                >
-                  Steer
-                </Button>
-              </div>
-              <Button type="button" variant="stop" title="Stop the current turn" onClick={abortTurn}>
-                Stop
-              </Button>
-            </div>
-          </Show>
-        </form>
+            </Show>
+            <ModeChip />
+            <span class="spacer" />
+            <Show when={usage().input + usage().output > 0}>
+              <span
+                class="composer-usage"
+                title={`Tokens used in this conversation${usage().cacheRead > 0 ? ` · cached ${formatTokens(usage().cacheRead)}` : ""}`}
+              >
+                ↑ {formatTokens(usage().input)} ↓ {formatTokens(usage().output)}
+              </span>
+            </Show>
+            <ModelSwitcher />
+            <Show when={isRunning()}>
+              <SendModeMenu onPick={() => input.focus()} />
+            </Show>
+            {/* One element in both states, so that the second click of a double-click is seen as one. */}
+            <Button
+              class="composer-main"
+              variant={button() === "stop" ? "stop" : "primary"}
+              disabled={button() === "send" && (!hasText() || !chat.connected)}
+              aria-label={buttonLabel()}
+              title={buttonTitle()}
+              onClick={(e) => {
+                // The first click of a double-click sent the message; the second must not stop the turn.
+                if (button() === "stop" && e.detail < 2) {
+                  abortTurn();
+                  return;
+                }
+                // This button turns into Stop: with the focus left on it, the next Enter would stop the turn.
+                input.focus();
+                if (button() === "send") submit(isRunning() ? sendMode() : "message");
+              }}
+            >
+              {button() === "stop" ? "■" : "↑"}
+            </Button>
+          </div>
+        </div>
       </div>
-      <p class="footnote">
-        <span>
-          {isRunning()
-            ? "Enter steer · Ctrl+Enter insert · Alt+Enter queue · Shift+Enter newline"
-            : "Enter to send · Shift+Enter for a new line · @ for files · / for commands"}
-        </span>
-        <Show when={usage().input + usage().output > 0}>
-          <span title="Tokens used in this conversation">
-            ↑ {formatTokens(usage().input)} ↓ {formatTokens(usage().output)}
-            <Show when={usage().cacheRead > 0}> · cached {formatTokens(usage().cacheRead)}</Show>
-          </span>
-        </Show>
-      </p>
     </div>
   );
 }

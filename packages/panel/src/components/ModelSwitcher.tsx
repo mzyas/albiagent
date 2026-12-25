@@ -9,7 +9,7 @@ import { ADD_PROVIDER_TARGET, openSettings, setSwitcherOpen, switcherOpen } from
 import { Button, Dot, Popover, TextInput } from "../ui/index.ts";
 import { ProviderTabs } from "./ProviderTabs.tsx";
 
-/** The provider · model chip in the top bar, with horizontal provider tabs and a clickable model list. */
+/** The model chip under the message box, with horizontal provider tabs and a clickable model list. */
 export function ModelSwitcher() {
   const open = switcherOpen;
   const setOpen = setSwitcherOpen;
@@ -84,12 +84,18 @@ export function ModelSwitcher() {
         open={open()}
         onOpenChange={setOpen}
         align="end"
-        side="bottom"
+        side="top"
         label="Switch model"
         class="switcher-panel"
         trigger={(triggerProps) => (
-          <Button {...triggerProps} class="chip" disabled={!chat.ready}>
-            <Show when={chat.ready} fallback={<span class="chip-provider">…</span>}>
+          <Button
+            {...triggerProps}
+            variant="ghost"
+            class="chip"
+            disabled={!chat.ready}
+            title={chat.provider ? `${chat.provider} · ${chat.model || "No model"}` : "Switch model"}
+          >
+            <Show when={chat.ready} fallback={<span class="chip-empty">…</span>}>
               <Show
                 when={chat.provider}
                 fallback={
@@ -99,10 +105,10 @@ export function ModelSwitcher() {
                   </>
                 }
               >
-                <span class="chip-provider">{chat.provider}</span>
                 <span class="chip-model">{chat.model || "No model"}</span>
               </Show>
             </Show>
+            <span aria-hidden="true">▾</span>
           </Button>
         )}
       >

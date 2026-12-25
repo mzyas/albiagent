@@ -131,7 +131,6 @@ export type SecretsResponse = SecretsStatus | { enabled: false };
 /** What the page asks of the session it shows; the `session` field is added when it is sent. */
 export type Command =
   | { type: "send"; text: string }
-  | { type: "steer"; text: string }
   | { type: "insert"; text: string; source?: string }
   | { type: "follow_up"; text: string }
   | { type: "cancel_queued"; id: string }

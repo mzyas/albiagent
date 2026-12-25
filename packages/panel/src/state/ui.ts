@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { parseSendMode, type SendMode } from "../lib/send.ts";
 import { clampWidth } from "../ui/primitives/navigation.ts";
 
 /** 0 while the page has not been laid out yet (it says nothing then, so it counts as a wide screen). */
@@ -45,6 +46,30 @@ export function setThemePreference(pref: ThemePreference): void {
     localStorage.setItem(THEME_PREF, pref);
   } catch {
     // Storage can be blocked; theme resets to system default on reload.
+  }
+}
+
+// ---- how a message typed while a turn runs is sent ----------------------------------------------
+
+const SEND_PREF = "albiagent.send";
+
+function readSendPref(): SendMode {
+  try {
+    return parseSendMode(localStorage.getItem(SEND_PREF));
+  } catch {
+    return parseSendMode(null);
+  }
+}
+
+const [sendModeSignal, setSendModeSignal] = createSignal<SendMode>(readSendPref());
+export const sendMode = sendModeSignal;
+
+export function setSendMode(mode: SendMode): void {
+  setSendModeSignal(mode);
+  try {
+    localStorage.setItem(SEND_PREF, mode);
+  } catch {
+    // Storage can be blocked; the preset goes back to Queue on reload.
   }
 }
 
@@ -109,7 +134,7 @@ function writeWidthPref(key: string, value: number): void {
   }
 }
 
-const [sidebarWidthSignal, setSidebarWidthSignal] = createSignal(readWidthPref(SIDEBAR_WIDTH_PREF, 260, 200, 420));
+const [sidebarWidthSignal, setSidebarWidthSignal] = createSignal(readWidthPref(SIDEBAR_WIDTH_PREF, 240, 200, 420));
 export const sidebarWidth = sidebarWidthSignal;
 export function setSidebarWidth(width: number): void {
   const clamped = clampWidth(width, 200, 420);
@@ -180,7 +205,7 @@ const narrow = isNarrow;
 
 export const paneOpen = open;
 export const paneWide = wide;
-const [paneWidthSignal, setPaneWidthSignal] = createSignal(readWidthPref(PANE_WIDTH_PREF, 380, 280, 680));
+const [paneWidthSignal, setPaneWidthSignal] = createSignal(readWidthPref(PANE_WIDTH_PREF, 360, 280, 680));
 export const paneWidth = paneWidthSignal;
 export const [paneTab, setPaneTab] = createSignal<PaneTab>("changes");
 

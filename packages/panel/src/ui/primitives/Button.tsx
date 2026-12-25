@@ -2,7 +2,7 @@ import { type JSX, Show, splitProps } from "solid-js";
 import { Kbd } from "./Badge.tsx";
 import styles from "./Button.module.css";
 
-export type ButtonVariant = "default" | "primary" | "ghost" | "danger" | "stop" | "link";
+export type ButtonVariant = "default" | "primary" | "surface" | "ghost" | "danger" | "stop" | "link";
 export type ButtonSize = "sm" | "md";
 
 export interface ButtonProps extends JSX.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -15,6 +15,7 @@ export interface ButtonProps extends JSX.ButtonHTMLAttributes<HTMLButtonElement>
 const VARIANT_CLASS: Record<ButtonVariant, string | undefined> = {
   default: undefined,
   primary: styles.primary,
+  surface: styles.surface,
   ghost: styles.ghost,
   danger: styles.danger,
   stop: styles.stop,

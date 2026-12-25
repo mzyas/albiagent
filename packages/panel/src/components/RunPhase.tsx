@@ -19,15 +19,15 @@ import { openPane } from "../state/ui.ts";
 const ANNOUNCE_DELAY_MS = 100;
 
 /**
- * The top bar's word for what the agent is doing, with the step and how long the request in flight has taken.
- * Hidden while idle. Opens the Activity tab. What a screen reader should hear of it is said by a status element
- * beside it that is always there.
+ * The line at the end of the conversation that says what the agent is doing, with the step and how long the
+ * request in flight has taken. Hidden while idle. Opens the Activity tab. What a screen reader should hear of it
+ * is said by a status element beside it that is always there.
  */
 export function RunPhase() {
   // The memo keeps streamed text from asking for a frame per token: the phase changes a few times a step.
   const phase = createMemo(() => derivePhase(chat, activity), undefined, { equals: samePhase });
   // One reading of the phase and of the session: kept synchronous so announcements still fire in background tabs
-  // and never coalesce past a session switch; the pill itself is paced to animation frames below.
+  // and never coalesce past a session switch; the line itself is paced to animation frames below.
   const moment = createMemo(
     () => ({ ...phase(), session: chatSession(), ready: chat.ready, canRetry: chat.canRetry }),
     undefined,
@@ -75,27 +75,30 @@ export function RunPhase() {
   return (
     <>
       <Show when={busy()}>
-        <button
-          type="button"
-          class="run-phase"
-          data-phase={view().phase}
-          title={`${label()}: open the Activity tab for every request`}
-          onClick={() => openPane("activity")}
-        >
-          <span class="run-phase-dot" aria-hidden="true" />
-          <Show when={view().step !== undefined}>
-            <span class="run-phase-step">Step {(view().step ?? 0) + 1}</span>
-          </Show>
-          {/* Keyed: a new label is a new element, so its entrance plays on every change of phase. */}
-          <Show when={label()} keyed>
-            {(text) => <span class="run-phase-label">{text}</span>}
-          </Show>
-          <Show when={elapsed() !== undefined}>
-            <span class="run-phase-time" aria-hidden="true">
-              {formatDuration(elapsed() ?? 0)}
-            </span>
-          </Show>
-        </button>
+        {/* The line takes the column's place in the dock; only the words in it are the button. */}
+        <div class="run-phase-line">
+          <button
+            type="button"
+            class="run-phase"
+            data-phase={view().phase}
+            title={`${label()}: open the Activity tab for every request`}
+            onClick={() => openPane("activity")}
+          >
+            <span class="run-phase-dot" aria-hidden="true" />
+            {/* Keyed: a new label is a new element, so its entrance plays on every change of phase. */}
+            <Show when={label()} keyed>
+              {(text) => <span class="run-phase-label">{text}</span>}
+            </Show>
+            <Show when={view().step !== undefined}>
+              <span class="run-phase-step">step {(view().step ?? 0) + 1}</span>
+            </Show>
+            <Show when={elapsed() !== undefined}>
+              <span class="run-phase-time" aria-hidden="true">
+                {formatDuration(elapsed() ?? 0)}
+              </span>
+            </Show>
+          </button>
+        </div>
       </Show>
       <span class="visually-hidden" role="status">
         {said()}

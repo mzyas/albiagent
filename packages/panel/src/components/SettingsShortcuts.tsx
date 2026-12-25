@@ -3,13 +3,12 @@ import { COMMANDS } from "../lib/commands.ts";
 import { Kbd } from "../ui/index.ts";
 
 const COMPOSER_SHORTCUTS: readonly { keys: string; desc: string }[] = [
-  { keys: "Enter", desc: "Send message (idle) or Steer at next step (running)" },
-  { keys: "Ctrl/Cmd + Enter", desc: "Insert guidance mid-turn without skipping tools" },
-  { keys: "Alt + Enter", desc: "Queue follow-up message after the current turn" },
+  { keys: "Enter", desc: "Send; while a turn runs, Queue or Insert as chosen beside the send button" },
+  { keys: "Ctrl/Cmd + Enter", desc: "While a turn runs, send the other way once" },
   { keys: "Shift + Enter", desc: "Insert a new line" },
   { keys: "@", desc: "Search and reference workspace files" },
   { keys: "/", desc: "Open slash command menu" },
-  { keys: "Esc", desc: "Close active dialog/popover or deny pending approval" },
+  { keys: "Esc", desc: "Close a menu or dialog; in the message box, stop the turn; elsewhere, deny the approval" },
 ];
 
 export function SettingsShortcuts() {

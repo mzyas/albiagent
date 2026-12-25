@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { toJson } from "../lib/format.ts";
-import { toolSummary } from "../lib/tools.ts";
+import { editCounts, groupSummary, toolSummary } from "../lib/tools.ts";
 import type { ToolCall } from "../state/chat.ts";
 import { chat } from "../state/store.ts";
 import { Disclosure } from "../ui/index.ts";
@@ -13,7 +13,7 @@ function phaseOf(call: ToolCall): Phase {
 }
 
 const PHASE_LABEL: Record<Phase, string> = {
-  waiting: "waiting for approval",
+  waiting: "waiting",
   running: "running",
   done: "done",
   failed: "failed",
@@ -33,6 +33,16 @@ function phaseLabel(call: ToolCall, phase: Phase): string {
 /** How long the "just finished" mark stays on a row: as long as its animation. */
 const SETTLED_MS = 900;
 
+/** A finished call needs no word: a tick, which a screen reader hears as "done". */
+function Done() {
+  return (
+    <>
+      <span aria-hidden="true">✓</span>
+      <span class="visually-hidden">done</span>
+    </>
+  );
+}
+
 function ToolRow(props: { call: ToolCall }) {
   const phase = createMemo(() => phaseOf(props.call));
   // A row that finishes while it is on screen gets a moment of feedback. Rows that mount already finished
@@ -48,10 +58,11 @@ function ToolRow(props: { call: ToolCall }) {
     }
     return now;
   });
+  const counts = createMemo(() => editCounts(props.call.name, props.call.input));
   return (
     <Disclosure
       variant="card"
-      class="tool"
+      class={props.call.risk === "read" ? "tool tool-read" : "tool"}
       data-phase={phase()}
       data-settled={settled()}
       unmountOnClose
@@ -60,7 +71,18 @@ function ToolRow(props: { call: ToolCall }) {
         <>
           <span class="tool-name">{props.call.name}</span>
           <span class="tool-arg">{toolSummary(props.call.input)}</span>
-          <span class="tool-phase">{phaseLabel(props.call, phase())}</span>
+          <Show when={phase() !== "failed" ? counts() : undefined}>
+            {(c) => (
+              <span class="tool-counts">
+                <span class="plus">+{c().added}</span> <span class="minus">−{c().removed}</span>
+              </span>
+            )}
+          </Show>
+          <span class="tool-phase">
+            <Show when={phase() === "done"} fallback={phaseLabel(props.call, phase())}>
+              <Done />
+            </Show>
+          </span>
         </>
       }
     >
@@ -88,10 +110,12 @@ function ToolRow(props: { call: ToolCall }) {
   );
 }
 
-/** A block of tool calls: one call is a row; several read-only calls fold into one summary. */
+/** A block of tool calls: one call is a row; several read-only calls fold into one line. */
 export function ToolRun(props: { calls: ToolCall[] }) {
   const failed = createMemo(() => props.calls.filter((c) => c.result?.isError).length);
   const active = createMemo(() => props.calls.filter((c) => !c.result).length);
+  const folded = createMemo(() => groupSummary(props.calls));
+  const phase = (): Phase => (failed() > 0 ? "failed" : active() > 0 ? "running" : "done");
   return (
     <Show when={props.calls.length > 1} fallback={<ToolRow call={props.calls[0] as ToolCall} />}>
       <Disclosure
@@ -101,10 +125,12 @@ export function ToolRun(props: { calls: ToolCall[] }) {
         bodyClass="tool-group-body"
         summary={
           <>
-            <span class="tool-name">Read-only</span>
-            <span class="tool-arg">{props.calls.length} calls</span>
-            <span class="tool-phase" data-phase={failed() > 0 ? "failed" : active() > 0 ? "running" : "done"}>
-              {failed() > 0 ? `${failed()} failed` : active() > 0 ? "running" : "done"}
+            <span class="tool-name">{folded().title}</span>
+            <span class="tool-arg">{folded().detail}</span>
+            <span class="tool-phase" data-phase={phase()}>
+              <Show when={phase() === "done"} fallback={phase() === "failed" ? `${failed()} failed` : "running"}>
+                <Done />
+              </Show>
             </span>
           </>
         }
