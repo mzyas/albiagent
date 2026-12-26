@@ -123,6 +123,11 @@ Section
     IntOp $0 $0 + $3
     IntFmt $0 "0x%08X" $0
     WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
+
+    # Explorer caches icons by path, and an upgrade installs to the same path, so it would go on showing the icon of the
+    # version before. SHCNE_ASSOCCHANGED makes it read them again; SHCNE_UPDATEITEM for the installed files does not.
+    # The flag is SHCNF_FLUSH: return once the notification is delivered, as the installer may exit right after this.
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
 SectionEnd
 
 Section "uninstall"

@@ -44,6 +44,7 @@ pwsh runtime/desktop/package.ps1 -Version 1.2.0    # 要装 NSIS；没有就加 
 - **版本号有两份**：exe 的文件属性和安装包只能放数字（`1.2.0`），程序自己带完整的（`1.2.0-rc.1`，`-X main.version=…`，写进请求的 User-Agent）。
 - **`info.json` 里的 `FileVersion` 与 `fixed.product_version` 不能删**：Wails 的模板缺这两项——少了 `FileVersion`，.NET 和 PowerShell 会把产品名、公司这些文字全读成空的；少了 `fixed.product_version`，固定版本信息里的产品版本会一直是 `0.0.0.0`。
 - **安装包按用户装，不要管理员权限**：装到 `%LOCALAPPDATA%\Programs`，注册在 HKCU。升级时装到上次的位置（`InstallLocation`）；安装和卸载都会同时检查 Wails 单实例互斥量（与 `main.go` 的 `UniqueId` 对应）和目标 exe 文件锁，任一路径有 Albiagent 运行都先要求关掉。卸载信息与 `EstimatedSize` 直接在 `project.nsi` 里按装入的文件单独计算，不用 `wails.writeUninstaller` 对整个 `$INSTDIR` 做递归统计。
+- **装完要让资源管理器刷新图标**：它按路径缓存图标，升级又装回同一个路径，不通知就一直显示旧版的图标。`project.nsi` 在安装的最后发 `SHCNE_ASSOCCHANGED`；只对装入的文件发 `SHCNE_UPDATEITEM` 不起作用（试过）。
 - **卸载只删自己装的文件**：不用 Wails 模板里的 `RMDir /r $INSTDIR`，目录是用户选的，里面可能有别的东西。只有 `$INSTDIR` 与注册表 `InstallLocation` 一致（或无记录）时才清理快捷方式、注册表项与 WebView2 目录（对 WebView2 子进程退出延迟做短暂重试）；升级换过目录遗留的旧卸载器只清自身目录。`%APPDATA%\albiagent`（vault、会话）和命令行共用，卸载时保留。
 - **找不到 `makensis` 时 Wails 只警告，退出码仍是 0**：所以脚本一开始就检查它。GitHub 的 `windows-latest` 镜像没有 NSIS，工作流因此用 `windows-2022`。
 - **升级 Wails 时**：除了上面不变量里的来源和脚本注入位置，还要核对 `single_instance.go` 的互斥量命名规则，并把 `project.nsi` 和 `info.json` 同新版模板比一遍（Wails 模块的 `pkg/buildassets/build/windows/`），再打开打出来的程序看一眼。
