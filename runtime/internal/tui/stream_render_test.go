@@ -7,20 +7,24 @@ import (
 	"testing"
 )
 
+func liveLines(items []*ChatItem, width int, style Style) []string {
+	return itemBlock(items[0], width, frameInfo{style: style}).lines
+}
+
 func liveAnswer(text string) []*ChatItem {
 	return []*ChatItem{{Kind: ItemAssistant, Live: true, Text: text}}
 }
 
 // Re-rendering the whole answer on every frame made a long one stall the terminal.
-func TestFormatLiveItemsRendersTheFinishedLinesOnce(t *testing.T) {
+func TestLiveAnswerRendersTheFinishedLinesOnce(t *testing.T) {
 	style := CreateStyle(true)
 	items := liveAnswer(strings.Repeat("- item\n", 2000))
-	FormatLiveItems(items, 80, style)
+	liveLines(items, 80, style)
 
 	items[0].Text += "- last"
 	var lines []string
 	// Rendering all 2000 lines again takes tens of thousands of allocations.
-	if allocs := testing.AllocsPerRun(5, func() { lines = FormatLiveItems(items, 80, style) }); allocs > 200 {
+	if allocs := testing.AllocsPerRun(5, func() { lines = liveLines(items, 80, style) }); allocs > 200 {
 		t.Fatalf("a frame with one unfinished line made %.0f allocations", allocs)
 	}
 	want := []string{style.Blue("•") + " item", style.Blue("•") + " last"}
@@ -36,8 +40,8 @@ func TestStreamingAnswerLooksLikeOneRenderedInOneGo(t *testing.T) {
 		"````\n```\nstill fenced\n````\n\n")
 	check := func(items []*ChatItem, width int, when string) {
 		t.Helper()
-		got := FormatLiveItems(items, width, style)
-		want := FormatLiveItems(liveAnswer(items[0].Text), width, style)
+		got := liveLines(items, width, style)
+		want := liveLines(liveAnswer(items[0].Text), width, style)
 		if !slices.Equal(got, want) {
 			t.Fatalf("%s:\n got %q\nwant %q", when, got, want)
 		}
@@ -50,7 +54,7 @@ func TestStreamingAnswerLooksLikeOneRenderedInOneGo(t *testing.T) {
 		}
 		// The terminal is resized, the colors are turned off, and later the item is given other text.
 		check(items, 17, "after a resize")
-		if got, want := FormatLiveItems(items, 17, CreateStyle(false)), FormatLiveItems(liveAnswer(items[0].Text), 17, CreateStyle(false)); !slices.Equal(got, want) {
+		if got, want := liveLines(items, 17, CreateStyle(false)), liveLines(liveAnswer(items[0].Text), 17, CreateStyle(false)); !slices.Equal(got, want) {
 			t.Fatalf("after a change of style:\n got %q\nwant %q", got, want)
 		}
 		items[0].Text = "something else\nentirely\n"
@@ -58,20 +62,17 @@ func TestStreamingAnswerLooksLikeOneRenderedInOneGo(t *testing.T) {
 	}
 }
 
-// The renderer measured every live line before dropping those above the screen.
-func TestRenderMeasuresOnlyTheRowsItShows(t *testing.T) {
-	term := NewMemoryTerminalIO(MemoryTerminalOptions{Columns: 80, Rows: 24})
-	renderer := NewScreenRenderer(term)
-	live := make([]string, 5000)
-	for i := range live {
-		live[i] = fmt.Sprintf("line %d", i)
+// Only what is in sight may cost anything on each frame, however long the conversation is.
+func TestDrawingALongConversationCostsWhatIsInSight(t *testing.T) {
+	app := &TuiApp{state: NewChatState(), style: CreateStyle(true), follow: true}
+	app.state.Items = liveAnswer(strings.Repeat("- item\n", 5000) + "the end")
+	c := newCanvas(80, 24, app.style)
+	draw := func() { app.drawConversation(c, rect{0, 0, 80, 24}) }
+	draw()
+	if allocs := testing.AllocsPerRun(5, draw); allocs > 1500 {
+		t.Fatalf("a frame of a 5000 line answer on 24 rows made %.0f allocations", allocs)
 	}
-	frame := RenderFrame{LiveLines: live, Cursor: &CursorPos{Row: len(live) - 1}}
-	renderer.Render(frame)
-	if allocs := testing.AllocsPerRun(5, func() { renderer.Render(frame) }); allocs > 500 {
-		t.Fatalf("a frame of %d lines on a 24 row screen made %.0f allocations", len(live), allocs)
-	}
-	if got, want := renderer.prevLines[0], "… (4978 lines above)"; got != want {
-		t.Fatalf("first row = %q, want %q", got, want)
+	if last := StripSGR(c.lines()[23]); !strings.HasPrefix(last, "the end") {
+		t.Fatalf("last row = %q", last)
 	}
 }

@@ -212,6 +212,22 @@ type Composer struct {
 	historyIndex int
 	stashDraft   string
 	drafts       map[string]string
+
+	// The rows of the text as last laid out: every frame needs them more than once.
+	laid laidText
+}
+
+type laidText struct {
+	text          string
+	prefix, width int
+	rows          []visualRow
+}
+
+func (c *Composer) visualRows(prefixWidth, contentWidth int) []visualRow {
+	if l := &c.laid; l.rows == nil || l.text != c.text || l.prefix != prefixWidth || l.width != contentWidth {
+		*l = laidText{c.text, prefixWidth, contentWidth, buildVisualRows(c.text, prefixWidth, contentWidth)}
+	}
+	return c.laid.rows
 }
 
 // NewComposer creates an empty Composer.
@@ -400,7 +416,7 @@ func (c *Composer) DeleteToEnd() {
 
 func (c *Composer) MoveUp(width, prefixWidth int) {
 	contentWidth := max(2, width-prefixWidth-1)
-	rows := buildVisualRows(c.text, prefixWidth, contentWidth)
+	rows := c.visualRows(prefixWidth, contentWidth)
 	cur := findCursorInRows(rows, c.caret)
 	if cur.Row > 0 {
 		c.caret = closestOffsetInRow(rows[cur.Row-1], cur.Col)
@@ -411,7 +427,7 @@ func (c *Composer) MoveUp(width, prefixWidth int) {
 
 func (c *Composer) MoveDown(width, prefixWidth int) {
 	contentWidth := max(2, width-prefixWidth-1)
-	rows := buildVisualRows(c.text, prefixWidth, contentWidth)
+	rows := c.visualRows(prefixWidth, contentWidth)
 	cur := findCursorInRows(rows, c.caret)
 	if cur.Row < len(rows)-1 {
 		c.caret = closestOffsetInRow(rows[cur.Row+1], cur.Col)
@@ -486,7 +502,7 @@ func (c *Composer) Layout(width int, firstPrefix, contPrefix string, prefixWidth
 			Cursor: CursorPos{Row: 0, Col: prefixWidth},
 		}
 	}
-	rows := buildVisualRows(c.text, prefixWidth, contentWidth)
+	rows := c.visualRows(prefixWidth, contentWidth)
 	cur := findCursorInRows(rows, c.caret)
 	capRows := max(1, maxLines)
 	start := 0

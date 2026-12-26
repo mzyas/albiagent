@@ -152,43 +152,28 @@ func TestRunTuiStreamingApprovalFocusGuardCommandsAndCleanup(t *testing.T) {
 		t.Fatalf("missing paste-on or boot notice: %q", out)
 	}
 
-	// 1. Basic message send & scrollback commit
+	// 1. Basic message send
 	h.terminal.EmitData("hello world\r")
 	waitUntil(t, "first reply committed", func() bool {
 		return strings.Contains(h.terminal.Output(), "Hello from TUI")
 	})
 
-	// 2. Deny first write_file with 'n' when empty, then test Shift+Enter & focus guard on second
+	// 2. The keys answer a request while the message box is empty; what is typed into the box does not
+	screen := func() string { return screenOf(h.terminal.Output()) }
 	h.terminal.EmitData("create file\r")
-	waitUntil(t, "first approval banner visible", func() bool {
-		return strings.Contains(h.terminal.Output(), "denied.txt")
+	waitUntil(t, "first request", func() bool {
+		return strings.Contains(screen(), "needs you · write denied.txt") && strings.Contains(screen(), "[a] Allow")
 	})
-	h.terminal.EmitData("n")
-	waitUntil(t, "second approval banner visible", func() bool {
-		return strings.Contains(h.terminal.Output(), "note.txt")
+	h.terminal.EmitData("d")
+	waitUntil(t, "second request", func() bool { return strings.Contains(screen(), "needs you · write note.txt") })
+	h.terminal.EmitData("\x1b[Zxbc") // Shift+Tab: back to the message box
+	waitUntil(t, "the letters are for the message", func() bool {
+		return strings.Contains(screen(), "› xbc") && strings.Contains(screen(), "[^Y] Allow")
 	})
-
-	// Shift+Enter on empty composer must insert newline and NOT approve
-	h.terminal.EmitData("\x1b[13;2u")
-	waitUntil(t, "Shift+Enter kept approval pending", func() bool {
-		return strings.Contains(h.terminal.Output(), "[Ctrl+Y] Allow once")
-	})
+	h.terminal.EmitData("asd\x1b[13;2u")
+	waitUntil(t, "the message", func() bool { return strings.Contains(screen(), "› xbcasd") })
 	if h.managed.Session.PendingApprovals() != 1 {
-		t.Fatalf("expected 1 pending approval, got %d", h.managed.Session.PendingApprovals())
-	}
-	h.terminal.EmitData("\x7f")
-	waitUntil(t, "empty composer restored", func() bool {
-		return strings.Contains(h.terminal.Output(), "[y / Enter] Allow once")
-	})
-
-	// Non-empty composer keeps 'y' in editor rather than approving
-	h.terminal.EmitData("xbc")
-	waitUntil(t, "focus guard switched hint", func() bool {
-		return strings.Contains(h.terminal.Output(), "[Ctrl+Y] Allow once")
-	})
-	h.terminal.EmitData("y")
-	if h.managed.Session.PendingApprovals() != 1 {
-		t.Fatal("'y' typed into non-empty composer must not approve")
+		t.Fatal("letters typed into the message box must not answer the request")
 	}
 
 	// Ctrl+Y approves regardless of composer contents
@@ -200,7 +185,7 @@ func TestRunTuiStreamingApprovalFocusGuardCommandsAndCleanup(t *testing.T) {
 	if err != nil || string(data) != "hi" {
 		t.Fatalf("expected note.txt == 'hi', got %q err=%v", string(data), err)
 	}
-	h.terminal.EmitData("\x15") // Ctrl+U
+	h.terminal.EmitData("\x7f\x15") // the second line, then the first with Ctrl+U
 
 	// 3. @file completion via Tab
 	h.terminal.EmitData("check @READ")
@@ -229,7 +214,7 @@ func TestRunTuiStreamingApprovalFocusGuardCommandsAndCleanup(t *testing.T) {
 
 	h.terminal.EmitData("/clear\r")
 	waitUntil(t, "/clear reset", func() bool {
-		return strings.Contains(h.terminal.Output(), "conversation updated")
+		return strings.Contains(h.terminal.Output(), "Conversation updated.")
 	})
 
 	h.terminal.EmitData("/new\r")
@@ -477,7 +462,7 @@ func TestRunTuiSteerFollowUpCompletionEscAbortRetryAndDoubleCtrlC(t *testing.T) 
 // A session with several folders completes files of all of them, and /new starts another session in all of them.
 func TestSeveralFoldersInTheTerminal(t *testing.T) {
 	h := setupTuiHarness(t, nil, nil)
-	h.terminal.Resize(600, 40) // the paths are not to be wrapped
+	h.terminal.Resize(1200, 40) // the paths are not to be wrapped
 	docs := filepath.Join(h.root, "docs")
 	if err := os.Mkdir(docs, 0o755); err != nil {
 		t.Fatal(err)
@@ -509,13 +494,18 @@ func TestSeveralFoldersInTheTerminal(t *testing.T) {
 		t.Helper()
 		h.terminal.ClearWrites()
 		h.terminal.EmitData("\x15" + command + "\r")
-		waitUntil(t, command+": "+want, func() bool { return strings.Contains(h.terminal.Output(), want) })
+		// The welcome page has a column of its own, so the paths are wrapped there.
+		joined := func(text string) string { return strings.Join(strings.Fields(text), "") }
+		waitUntil(t, command+": "+want, func() bool { return strings.Contains(joined(screenOf(h.terminal.Output())), joined(want)) })
 	}
-	for _, want := range []string{"(" + folders + ")", " work +1 · general "} {
-		if out := h.terminal.Output(); !strings.Contains(out, want) {
-			t.Errorf("the terminal does not show %q:\n%s", want, out)
-		}
+	for width, want := range map[int]string{120: "work +1 · general", 1200: folders} {
+		h.terminal.Resize(width, 40)
+		waitUntil(t, "in the footer: "+want, func() bool {
+			rows := strings.Split(screenOf(h.terminal.Output()), "\n")
+			return strings.HasSuffix(rows[len(rows)-1], want)
+		})
 	}
+	h.terminal.Resize(1200, 40)
 	shows("/workspace", "Workspace: "+folders)
 	shows("/context", "Workspace: "+folders)
 	h.terminal.EmitData("/new\r")

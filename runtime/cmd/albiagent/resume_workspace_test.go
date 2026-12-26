@@ -134,9 +134,14 @@ var starters = map[string]starter{
 			Stderr: &stderr, WorkingDir: workingDir, ConfigDir: e.cfgDir, Terminal: term, DisableProtector: true,
 			OnReady: func(tui.TuiController) { term.EmitData("/exit\r") },
 		})
-		// The header names the mode and the folder, after the model.
-		_, after, _ := strings.Cut(term.Output(), "m1  (")
-		where, _, _ := strings.Cut(after, ")")
+		// The footer ends with the mode and the folders.
+		where := ""
+		for line := range strings.SplitSeq(term.Output(), "\x1b[") {
+			if _, _, footer := strings.Cut(line, "? help"); footer {
+				parts := strings.Split(strings.TrimSpace(line), "  ")
+				where = parts[len(parts)-1]
+			}
+		}
 		return where, code, stderr.String()
 	},
 }

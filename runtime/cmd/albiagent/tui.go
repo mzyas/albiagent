@@ -44,7 +44,7 @@ func defaultTuiIO(stderr io.Writer) TuiIO {
 	}
 }
 
-// RunTuiCommand starts the interactive primary-screen Go TUI over SessionManager and SecretManager.
+// RunTuiCommand starts the interactive full-screen Go TUI over SessionManager and SecretManager.
 func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 	fail := func(msg string, code int) int {
 		if tio.Stderr != nil {
@@ -182,6 +182,7 @@ func RunTuiCommand(ctx context.Context, args rootCLIArgs, tio TuiIO) int {
 		Secrets:          secretMgr,
 		InitialSessionID: managed.ID,
 		InitialNotices:   noticesCopy,
+		AutoApprove:      autoApprove,
 		Terminal:         tio.Terminal,
 		OnReady: func(c tui.TuiController) {
 			noteMu.Lock()

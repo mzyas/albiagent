@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
+	"github.com/mzyas/albiagent/runtime/internal/server"
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
@@ -15,7 +17,7 @@ const (
 	maxTaskProgressRunes = 500
 )
 
-// ApprovalRequest represents one pending tool approval banner in TUI state.
+// ApprovalRequest represents one tool call that waits for approval.
 type ApprovalRequest struct {
 	ID       string
 	Name     string
@@ -24,16 +26,17 @@ type ApprovalRequest struct {
 	Reason   string
 	ScopeKey string
 
-	body    *ApprovalBannerBody // laid out on first use
-	printed bool                // copied to scrollback because the approval box cannot show all of it
+	body *RequestBody // laid out on first use
+	// diff is what a write or an edit would change, once that has been worked out (see TuiApp.loadProposal).
+	diff   *fileDiff
+	status server.ChangeStatus // of the file, with diff
 }
 
 // ToolLiveState holds streaming progress for an in-flight tool execution.
 type ToolLiveState struct {
-	Text      string
-	Status    string
-	HasStatus bool
-	Progress  *float64
+	Text     string
+	Status   string
+	Progress *float64
 }
 
 // ToolResultState stores the terminal result of an executed tool call.
@@ -50,9 +53,12 @@ type ToolCall struct {
 	Risk   core.Risk
 	Live   *ToolLiveState
 	Result *ToolResultState
+
+	startedAt time.Time // zero when the call was not seen to start
+	target    *string   // ToolSummary of Input, kept: a write holds a whole file and a running call is drawn on every frame
 }
 
-// ChatItemKind discriminates items rendered in scrollback or the live zone.
+// ChatItemKind discriminates the items of the conversation.
 type ChatItemKind string
 
 const (
@@ -67,6 +73,8 @@ const (
 type ChatItem struct {
 	Kind      ChatItemKind
 	MsgKind   string
+	NodeID    string // of a user message
+	At        time.Time
 	Text      string
 	Reasoning string
 	Live      bool
@@ -75,8 +83,10 @@ type ChatItem struct {
 
 	// Buffers behind Text and Reasoning while a live assistant item streams (see appendStreamed).
 	textBuf, reasoningBuf *strings.Builder
-	// The rendered part of Text while it streams (see renderLiveText).
+	// The rendered part of Text while it streams (see itemBlock).
 	stream *streamingMarkdown
+	// The rows of an item that will not change any more (see itemRows).
+	settled *settledRows
 }
 
 // appendStreamed appends a streamed delta to *dst in amortized constant time. `*dst += delta`
@@ -104,30 +114,53 @@ type UsageTotals struct {
 
 // TuiChatState holds the reduced UI view derived from Snapshot and KernelEvents.
 type TuiChatState struct {
-	Ready          bool
-	Status         string // "idle" | "running"
-	Provider       string
-	Model          string
-	Providers      []string
-	Roots          []types.WorkspaceRoot
-	WorkspaceMode  types.WorkspaceMode
-	Instructions   []types.InstructionInfo
-	Skills         []types.SkillInfo
-	CanRetry       bool
-	Items          []*ChatItem
-	CommittedCount int
-	ResetPending   bool
-	Pending        []ApprovalRequest
-	Queues         core.QueuesSnapshot
-	Tasks          []types.BackgroundTaskState
-	Usage          UsageTotals
-	Context        int
+	Status        string // "idle" | "running"
+	Provider      string
+	Model         string
+	Providers     []string
+	Roots         []types.WorkspaceRoot
+	WorkspaceMode types.WorkspaceMode
+	Instructions  []types.InstructionInfo
+	Skills        []types.SkillInfo
+	CanRetry      bool
+	Items         []*ChatItem
+	Pending       []ApprovalRequest
+	Queues        core.QueuesSnapshot
+	Tasks         []types.BackgroundTaskState
+	Usage         UsageTotals
+	Context       int
+	Requests      []SentRequest // the latest ones, oldest first
+	Totals        *core.RequestTotals
 }
 
-// DrainedCommit returns newly finalized items ready to write into primary scrollback.
-type DrainedCommit struct {
-	ResetBanner bool
-	Items       []*ChatItem
+// SentRequest is one request the session sent the model, for the Activity tab.
+type SentRequest struct {
+	ID         string
+	Purpose    core.RequestPurpose
+	Step       int
+	At         int64 // Unix milliseconds
+	DurationMs int64
+	Outcome    core.RequestOutcome // "" while it is in flight
+	Usage      types.Usage
+}
+
+const maxListedRequests = 200
+
+func applyRequestEvent(s *TuiChatState, ev core.KernelEvent) {
+	switch ev.Type {
+	case core.EventRequestStart:
+		s.Requests = append(s.Requests, SentRequest{ID: ev.ID, Purpose: ev.Purpose, Step: ev.Step, At: ev.At})
+		if extra := len(s.Requests) - maxListedRequests; extra > 0 {
+			s.Requests = slices.Delete(s.Requests, 0, extra)
+		}
+	case core.EventRequestEnd:
+		if ev.Totals != nil {
+			s.Totals = ev.Totals
+		}
+		if i := slices.IndexFunc(s.Requests, func(r SentRequest) bool { return r.ID == ev.ID }); i >= 0 {
+			s.Requests[i].DurationMs, s.Requests[i].Outcome, s.Requests[i].Usage = ev.DurationMs, ev.Outcome, ev.Usage
+		}
+	}
 }
 
 // NewChatState creates an initialized idle TuiChatState.
@@ -219,20 +252,19 @@ func cloneRaw(raw json.RawMessage) json.RawMessage {
 
 // ApplySnapshot replaces TuiChatState from an atomic Session Snapshot.
 func ApplySnapshot(s *TuiChatState, snap core.Snapshot) {
-	hadReady := s.Ready
 	s.Items = nil
-	s.CommittedCount = 0
-	if hadReady {
-		s.ResetPending = true
-	}
 	s.Pending = nil
 	s.Queues = core.QueuesSnapshot{}
 	s.Tasks = nil
 	s.Usage = UsageTotals{}
 	s.Context = 0
+	s.Requests, s.Totals = nil, nil
 
 	for _, logged := range snap.Log {
 		ApplyEvent(s, logged.KernelEvent)
+	}
+	for _, logged := range snap.Requests {
+		applyRequestEvent(s, logged.KernelEvent)
 	}
 	if snap.Live != nil {
 		a := liveAssistant(s)
@@ -248,10 +280,9 @@ func ApplySnapshot(s *TuiChatState, snap core.Snapshot) {
 				prog = &v
 			}
 			call.Live = &ToolLiveState{
-				Text:      lt.Text,
-				Status:    lt.Status,
-				HasStatus: lt.Status != "",
-				Progress:  prog,
+				Text:     lt.Text,
+				Status:   lt.Status,
+				Progress: prog,
 			}
 		}
 	}
@@ -292,7 +323,6 @@ func ApplySnapshot(s *TuiChatState, snap core.Snapshot) {
 	s.Instructions = append([]types.InstructionInfo(nil), snap.Instructions...)
 	s.Skills = append([]types.SkillInfo(nil), snap.Skills...)
 	s.CanRetry = snap.CanRetry
-	s.Ready = true
 }
 
 // ApplyEvent updates TuiChatState for one emitted KernelEvent.
@@ -300,6 +330,7 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 	if core.IsRequestEvent(ev.Type) {
 		// Bookkeeping about model requests. request_end comes before the step's assistant_end, so it must not
 		// settle the answer that is streaming: assistant_end would then print it a second time.
+		applyRequestEvent(s, ev)
 		return
 	}
 	switch ev.Type {
@@ -324,7 +355,6 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 		}
 		if ev.Status != nil {
 			call.Live.Status = *ev.Status
-			call.Live.HasStatus = true
 		}
 		if ev.Progress != nil {
 			v := *ev.Progress
@@ -369,7 +399,6 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 		if ev.ResetReason == "compacted" {
 			s.Context = 0
 		}
-		s.ResetPending = true
 		return
 	case core.EventAssistantEnd:
 		last := lastChatItem(s)
@@ -395,7 +424,7 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 	closeLive(s)
 	switch ev.Type {
 	case core.EventUser:
-		s.Items = append(s.Items, &ChatItem{Kind: ItemUser, MsgKind: ev.Kind, Text: ev.Text})
+		s.Items = append(s.Items, &ChatItem{Kind: ItemUser, MsgKind: ev.Kind, NodeID: ev.NodeID, Text: ev.Text})
 	case core.EventToolCall:
 		call := &ToolCall{
 			ID:    ev.ID,
@@ -475,36 +504,4 @@ func AddLocalMessage(s *TuiChatState, kind ChatItemKind, text string) {
 		at--
 	}
 	s.Items = slices.Insert(s.Items, at, &ChatItem{Kind: kind, Text: text})
-}
-
-// DrainCommittedItems extracts finalized items safe to emit once into terminal scrollback.
-func DrainCommittedItems(s *TuiChatState) DrainedCommit {
-	resetBanner := s.ResetPending
-	s.ResetPending = false
-	var items []*ChatItem
-	for s.CommittedCount < len(s.Items) {
-		item := s.Items[s.CommittedCount]
-		isLast := s.CommittedCount == len(s.Items)-1
-		if item.Kind == ItemAssistant && item.Live {
-			break
-		}
-		if item.Kind == ItemTools {
-			unfinished := false
-			for _, c := range item.Calls {
-				if c.Result == nil {
-					unfinished = true
-					break
-				}
-			}
-			if unfinished {
-				break
-			}
-			if item.Merge && isLast && s.Status == "running" {
-				break
-			}
-		}
-		items = append(items, item)
-		s.CommittedCount++
-	}
-	return DrainedCommit{ResetBanner: resetBanner, Items: items}
 }

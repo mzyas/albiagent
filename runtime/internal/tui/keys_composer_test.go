@@ -230,11 +230,6 @@ func TestNoModelFormattingAndVaultAttention(t *testing.T) {
 		t.Fatalf("FormatProviderModel set: got %q", got)
 	}
 
-	bar := FormatStatusBar(StatusBarInfo{Status: "idle"}, 80, CreateStyle(false))
-	if !strings.Contains(bar[1], "No model") || strings.Contains(bar[1], " · ") {
-		t.Fatalf("expected No model badge without stray separator, got %q", bar[1])
-	}
-
 	ctxSummary := FormatContextSummary(NewChatState(), nil)
 	if !strings.Contains(ctxSummary, "Provider: No model") {
 		t.Fatalf("expected Provider: No model in context summary, got %q", ctxSummary)

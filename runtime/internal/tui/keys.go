@@ -9,15 +9,16 @@ import (
 	"unicode/utf8"
 )
 
-// KeyEventType distinguishes decoded key presses from bracketed paste blocks.
+// KeyEventType distinguishes decoded key presses, bracketed paste blocks and the mouse.
 type KeyEventType string
 
 const (
 	KeyEventKey   KeyEventType = "key"
 	KeyEventPaste KeyEventType = "paste"
+	KeyEventMouse KeyEventType = "mouse" // Name is "click", "wheelup" or "wheeldown"
 )
 
-// KeyEvent is one decoded terminal key press or bracketed paste payload.
+// KeyEvent is one decoded terminal key press, bracketed paste payload or mouse report.
 type KeyEvent struct {
 	Type  KeyEventType
 	Name  string
@@ -25,6 +26,7 @@ type KeyEvent struct {
 	Alt   bool
 	Shift bool
 	Text  string
+	X, Y  int // the cell of a mouse event, from 0
 }
 
 const (
@@ -103,7 +105,41 @@ func parseModParam(param string) (mods keyMods, release bool) {
 	return decodeModifiers(mod), eventType == "3"
 }
 
+// parseMouse reads an SGR mouse report: ESC [ < button ; column ; row, then M for a press or m for a release.
+func parseMouse(params string) *KeyEvent {
+	parts := strings.Split(params, ";")
+	if len(parts) != 3 {
+		return nil
+	}
+	var n [3]int
+	for i, part := range parts {
+		v, err := strconv.Atoi(part)
+		if err != nil {
+			return nil
+		}
+		n[i] = v
+	}
+	ev := &KeyEvent{Type: KeyEventMouse, X: n[1] - 1, Y: n[2] - 1}
+	switch n[0] &^ (4 | 8 | 16) { // without Shift, Alt and Ctrl
+	case 0:
+		ev.Name = "click"
+	case 64:
+		ev.Name = "wheelup"
+	case 65:
+		ev.Name = "wheeldown"
+	default:
+		return nil
+	}
+	return ev
+}
+
 func parseCSI(params string, final byte) *KeyEvent {
+	if report, ok := strings.CutPrefix(params, "<"); ok {
+		if final != 'M' {
+			return nil
+		}
+		return parseMouse(report)
+	}
 	var navName string
 	switch final {
 	case 'A':
