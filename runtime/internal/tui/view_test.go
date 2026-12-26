@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -475,4 +476,63 @@ func TestLoadDiffsShowsWhatGitWould(t *testing.T) {
 			}
 		}
 	}
+}
+
+// What a command says once it is done belongs to the session it was given in, whichever is open by then.
+func TestTheResultOfACommandStaysInItsSession(t *testing.T) {
+	h := setupTuiHarness(t, []provider.ScriptStep{{Text: "First answer."}, {Text: "Second answer."}}, nil)
+	var sessions []*server.ManagedSession
+	for _, text := range []string{"alpha question", "beta question"} {
+		ms, err := h.manager.Create(t.Context(), server.CreateSessionOptions{Folders: []string{h.cwd}, Provider: "scripted"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ms.Session.Send(t.Context(), text); err != nil {
+			t.Fatal(err)
+		}
+		sessions = append(sessions, ms)
+	}
+	alpha, beta := sessions[0], sessions[1]
+	r := h.run(t, 164, 41)
+	r.shows("alpha question", "beta question")
+	onLoop := func(do func()) {
+		t.Helper()
+		done := make(chan struct{})
+		r.app.q.push(uiMsg{kind: msgDo, do: func() { do(); close(done) }})
+		select {
+		case <-done:
+		case <-time.After(4 * time.Second):
+			t.Fatal("the loop is stuck")
+		}
+	}
+
+	onLoop(func() {
+		r.app.attachSession(alpha, true)
+		r.app.runSlashCommand(ParseCommand("/rollback"))
+		r.app.attachSession(beta, true) // before the result can be there
+	})
+	r.shows("Second answer.", "New message in “alpha question”")
+	if strings.Contains(r.screen(), "Rollback complete") {
+		t.Fatalf("the message is in another session:\n%s", r.screen())
+	}
+	onLoop(func() { r.app.attachSession(alpha, true) })
+	r.shows("Rollback complete")
+	if n := strings.Count(r.screen(), "Rollback complete"); n != 1 {
+		t.Fatalf("the message is there %d times:\n%s", n, r.screen())
+	}
+	r.app.tellError(alpha.ID, errors.New("this one is open"))
+	r.shows("this one is open")
+
+	// A deleted session leaves nothing behind, neither what waited for it nor what comes later.
+	r.app.tellError(beta.ID, errors.New("too late"))
+	r.shows("New message in “beta question”")
+	if err := h.manager.Delete(t.Context(), beta.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.app.tellError(beta.ID, errors.New("much too late"))
+	onLoop(func() {
+		if len(r.app.held) != 0 {
+			t.Errorf("still held: %+v", r.app.held)
+		}
+	})
 }

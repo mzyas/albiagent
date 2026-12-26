@@ -285,12 +285,20 @@ func countChanges(files []changedFile) (added, removed int) {
 
 const untitled = "new session"
 
-// title is what the session is called.
-func (a *TuiApp) title() string {
+// listedTitle is the title of a session in the list, "" if it has none.
+func (a *TuiApp) listedTitle(id string) string {
 	for _, s := range a.sessions.list {
-		if s.ID == a.active.ID && strings.TrimSpace(s.Title) != "" {
-			return SanitizeInlineText(s.Title)
+		if s.ID == id {
+			return strings.TrimSpace(SanitizeInlineText(s.Title))
 		}
+	}
+	return ""
+}
+
+// title is what the open session is called.
+func (a *TuiApp) title() string {
+	if listed := a.listedTitle(a.active.ID); listed != "" {
+		return listed
 	}
 	for _, item := range a.state.Items {
 		if item.Kind == ItemUser {

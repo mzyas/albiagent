@@ -147,6 +147,8 @@ type TuiApp struct {
 	renderPending  bool
 	closed         bool
 
+	held map[string][]ChatItem // messages for sessions that are not open, by session ID
+
 	working sync.WaitGroup // the goroutines of background
 	secrets vault.SecretsStatus
 
@@ -197,6 +199,7 @@ func NewTuiApp(opts TuiOptions) *TuiApp {
 		composer:    NewComposer(),
 		q:           q,
 		state:       NewChatState(),
+		held:        map[string][]ChatItem{},
 	}
 	app.keyParser = NewKeyParser(func(ev KeyEvent) {
 		q.push(uiMsg{kind: msgInput, keyEvent: ev})
@@ -334,6 +337,7 @@ func (a *TuiApp) processBatch(msgs []uiMsg) (flushNow, schedule bool) {
 			m.do()
 			schedule = true
 		case msgSessionRemoved:
+			delete(a.held, m.sessionID)
 			if a.active != nil && m.sessionID == a.active.ID {
 				if sessions := a.opts.Manager.Sessions(); len(sessions) > 0 {
 					a.attachSession(sessions[0], false)
@@ -451,6 +455,10 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, byUser bool) {
 
 	a.state = NewChatState()
 	ApplySnapshot(a.state, snap)
+	for _, item := range a.held[managed.ID] {
+		AddLocalMessage(a.state, item.Kind, item.Text)
+	}
+	delete(a.held, managed.ID)
 
 	a.follow, a.search, a.overlay, a.review = true, searchState{}, nil, nil
 	a.pendingID, a.autoFocus, a.turnStarted = "", false, time.Time{}
@@ -465,6 +473,25 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, byUser bool) {
 	a.loadSessions()
 	a.loadChanges()
 	a.loadTimeline()
+}
+
+// tell adds a message about the session with that ID to its conversation. If another session is open, the message waits
+// until the user comes back, and a hint says so.
+func (a *TuiApp) tell(sessionID string, kind ChatItemKind, text string) {
+	switch {
+	case a.active.ID == sessionID:
+		AddLocalMessage(a.state, kind, text)
+	case a.opts.Manager.Get(sessionID) != nil: // it was not deleted meanwhile
+		a.held[sessionID] = append(a.held[sessionID], ChatItem{Kind: kind, Text: text})
+		a.setHint("New message in “" + TruncateWidth(cmp.Or(a.listedTitle(sessionID), untitled), 40) + "”")
+	}
+}
+
+// tellError is tell for the error of something that ran off the loop, if there is one.
+func (a *TuiApp) tellError(sessionID string, err error) {
+	if err != nil {
+		a.q.push(uiMsg{kind: msgDo, do: func() { a.tell(sessionID, ItemNotice, err.Error()) }})
+	}
 }
 
 // showSession goes to a session that was opened or created, or says why there is none.
@@ -574,12 +601,8 @@ func (a *TuiApp) submitComposer() {
 		return
 	}
 
-	sess := a.active.Session
-	go func() {
-		if err := sess.Send(a.appCtx, trimmed); err != nil {
-			a.PushNotice(err.Error())
-		}
-	}()
+	ms := a.active
+	go func() { a.tellError(ms.ID, ms.Session.Send(a.appCtx, trimmed)) }()
 }
 
 // busyFor says that what has to wait for the end of the running turn, if there is one.
@@ -639,7 +662,7 @@ func (a *TuiApp) createSession() {
 }
 
 func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
-	sess := a.active.Session
+	sess, activeID := a.active.Session, a.active.ID
 	switch cmd.Name {
 	case "exit":
 		a.closed = true
@@ -657,11 +680,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			AddLocalMessage(a.state, ItemNotice, "Nothing to retry.")
 			return
 		}
-		go func() {
-			if err := sess.Retry(a.appCtx); err != nil {
-				a.PushNotice(err.Error())
-			}
-		}()
+		go func() { a.tellError(activeID, sess.Retry(a.appCtx)) }()
 	case "clear":
 		if a.busyFor("/clear") {
 			return
@@ -679,9 +698,9 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			return func() {
 				switch {
 				case err != nil:
-					AddLocalMessage(a.state, ItemNotice, err.Error())
+					a.tell(activeID, ItemNotice, err.Error())
 				case !res.Compacted:
-					AddLocalMessage(a.state, ItemNotice, cmp.Or(res.Summary, "Nothing to compact."))
+					a.tell(activeID, ItemNotice, cmp.Or(res.Summary, "Nothing to compact."))
 				}
 			}
 		})
@@ -721,7 +740,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			AddLocalMessage(a.state, ItemError, err.Error())
 		}
 	case "checkpoints":
-		res, err := a.opts.Manager.Checkpoints(a.active.ID)
+		res, err := a.opts.Manager.Checkpoints(activeID)
 		if err != nil {
 			AddLocalMessage(a.state, ItemError, err.Error())
 			return
@@ -741,9 +760,8 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			idCopy := cmd.Args[0]
 			targetID = &idCopy
 		}
-		sourceID := a.active.ID
 		a.background(func(ctx context.Context) func() {
-			forked, err := a.opts.Manager.Fork(ctx, sourceID, server.ForkSessionOptions{TargetNodeID: targetID})
+			forked, err := a.opts.Manager.Fork(ctx, activeID, server.ForkSessionOptions{TargetNodeID: targetID})
 			return func() {
 				a.showSession(forked, err)
 				if err == nil {
@@ -778,7 +796,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 		}
 		targetID := req.TargetID
 		if !req.ToRoot && targetID == nil {
-			cpRes, err := a.opts.Manager.Checkpoints(a.active.ID)
+			cpRes, err := a.opts.Manager.Checkpoints(activeID)
 			if err != nil {
 				AddLocalMessage(a.state, ItemError, err.Error())
 				return
@@ -789,7 +807,6 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 				return
 			}
 		}
-		activeID := a.active.ID
 		opts := server.RollbackSessionOptions{
 			TargetID: targetID,
 			Mode:     req.Mode,
@@ -799,9 +816,9 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			res, err := a.opts.Manager.Rollback(ctx, activeID, opts)
 			return func() {
 				if err != nil {
-					AddLocalMessage(a.state, ItemError, err.Error())
+					a.tell(activeID, ItemError, err.Error())
 				} else {
-					AddLocalMessage(a.state, ItemNotice, formatRollback(res))
+					a.tell(activeID, ItemNotice, formatRollback(res))
 				}
 			}
 		})
@@ -837,11 +854,9 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			}
 			folders = []string{abs}
 		}
-		activeID := a.active.ID
 		go func() {
-			if _, err := a.opts.Manager.UpdateWorkspace(a.appCtx, activeID, folders, mode); err != nil {
-				a.PushNotice(err.Error())
-			}
+			_, err := a.opts.Manager.UpdateWorkspace(a.appCtx, activeID, folders, mode)
+			a.tellError(activeID, err)
 		}()
 	}
 }
