@@ -221,8 +221,9 @@ func (a *TuiApp) loadTimeline() {
 // loadProposal works out what the write or edit in req would change. Until it has, and if it cannot, the request is shown
 // as the model sent it.
 func (a *TuiApp) loadProposal(req ApprovalRequest) {
+	ms := a.active
 	change, ok := parseFileChange(req.Name, req.Input)
-	ws := a.workspaces.Of(a.active.Session.Roots())
+	ws := a.workspaces.Of(ms.Session.Roots())
 	if !ok || ws == nil || change.Path == "" {
 		return
 	}
@@ -245,12 +246,13 @@ func (a *TuiApp) loadProposal(req ApprovalRequest) {
 		if added {
 			status = server.StatusAdded
 		}
-		return func() {
+		// A request of another session can have the same ID.
+		return a.whileActive(ms, func() {
 			i := slices.IndexFunc(a.state.Pending, func(p ApprovalRequest) bool { return p.ID == req.ID })
 			if i >= 0 {
 				a.state.Pending[i].diff, a.state.Pending[i].status = diff, status
 			}
-		}
+		})
 	})
 }
 
