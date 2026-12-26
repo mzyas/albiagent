@@ -101,8 +101,8 @@ const (
 	diffsLoadedOnce = 4
 )
 
-// loadChanges asks git what changed in the session's folders. The list of files comes first: a diff takes git longer, and
-// there is one to make for every file.
+// loadChanges asks git what changed in the session's folders. The list of files comes first: the
+// diffs take git longer.
 func (a *TuiApp) loadChanges() {
 	ms := a.active
 	ws := a.workspaces.Of(ms.Session.Roots())
@@ -146,21 +146,44 @@ func (a *TuiApp) loadChanges() {
 				a.changes = listed
 			})})
 		}
-		var each sync.WaitGroup
-		slots := make(chan struct{}, diffsLoadedOnce)
-		for i := range view.files[:min(len(view.files), maxDiffsLoaded)] {
-			f := &view.files[i]
-			each.Go(func() {
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				if d, err := ws.Diff(ctx, f.path, f.from); err == nil {
-					f.diff = parseDiff(f.path, d.Diff, d.Truncated)
-				}
-			})
-		}
-		each.Wait()
+		loadDiffs(ctx, ws, view.files[:min(len(view.files), maxDiffsLoaded)])
 		return a.whileActive(ms, func() { a.changes = view })
 	})
+}
+
+// loadDiffs fills in the diffs of files. Starting git is what takes long, so one run is for all the files it tracks and
+// none for the others. Only what neither gives, such as the diff of a file with a quote in its name, takes runs of its own.
+func loadDiffs(ctx context.Context, ws *server.Workspace, files []changedFile) {
+	var tracked []server.ChangedFile
+	for _, f := range files {
+		if f.status != server.StatusUntracked {
+			tracked = append(tracked, server.ChangedFile{Path: f.path, From: f.from})
+		}
+	}
+	diffs := ws.Diffs(ctx, tracked)
+	var each sync.WaitGroup
+	slots := make(chan struct{}, diffsLoadedOnce)
+	for i := range files {
+		f := &files[i]
+		if d, ok := diffs[f.path]; ok {
+			f.diff = parseDiff(f.path, d.Diff, d.Truncated)
+			continue
+		}
+		each.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if f.status == server.StatusUntracked {
+				if file, err := ws.Preview(ctx, f.path); err == nil {
+					f.diff = newFileDiff(f.path, file)
+					return
+				}
+			}
+			if d, err := ws.Diff(ctx, f.path, f.from); err == nil {
+				f.diff = parseDiff(f.path, d.Diff, d.Truncated)
+			}
+		})
+	}
+	each.Wait()
 }
 
 // loadTimeline updates what the next request holds, and the checkpoints if they are looked at or timelineStale is set:

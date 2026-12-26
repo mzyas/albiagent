@@ -554,6 +554,40 @@ func (w *Workspace) Diff(ctx context.Context, file, from string) (FileDiff, erro
 	return diff, nil
 }
 
+// Diffs is Diff for many files, which Changes listed: git runs a fixed number of times for each folder, not for each file.
+// Files that it could not tell apart, that git does not track, or that have no diff are left out: ask Diff for those.
+func (w *Workspace) Diffs(ctx context.Context, files []ChangedFile) map[string]FileDiff {
+	inFolder := make([][]ChangedFile, len(w.folders))
+	for _, file := range files {
+		i, rest, err := w.find(file.Path)
+		if err != nil {
+			continue
+		}
+		one := ChangedFile{Path: rest}
+		if file.From != "" {
+			var j int
+			if j, one.From, err = w.find(file.From); err != nil || j != i {
+				continue
+			}
+		}
+		inFolder[i] = append(inFolder[i], one)
+	}
+	found := make([]map[string]FileDiff, len(w.folders))
+	var wg sync.WaitGroup
+	for i, f := range w.folders {
+		wg.Go(func() { found[i] = f.diffs(ctx, inFolder[i]) })
+	}
+	wg.Wait()
+	out := make(map[string]FileDiff, len(files))
+	for i, diffs := range found {
+		for path, diff := range diffs {
+			diff.Path = w.shown(i, path)
+			out[diff.Path] = diff
+		}
+	}
+	return out
+}
+
 // Files returns paths matching query in any folder, ranked by closeness, clamped to [1, 200].
 func (w *Workspace) Files(ctx context.Context, query string, limit int) (FileList, error) {
 	lists, _, err := askAll(w, func(f *folderView) ([]string, error) { return f.allFiles(ctx) })
@@ -646,6 +680,99 @@ func (f *folderView) changes(ctx context.Context) (FolderChanges, error) {
 	return ParseStatus(res.stdout, prefix), nil
 }
 
+// diffBase is what a diff of the folder starts from: the last commit, or what is staged for the first one. prefix is the
+// path of the folder in its repository.
+func (f *folderView) diffBase(ctx context.Context) (base, prefix string, err error) {
+	prefix, inRepo, err := repoPrefix(ctx, f.dir)
+	if err != nil && !errors.Is(err, errGitMissing) {
+		return "", "", err
+	}
+	if !inRepo {
+		return "", "", &WorkspaceError{Code: WorkspaceErrNotFound, Message: "This workspace is not a git repository."}
+	}
+	head, err := runGit(ctx, f.dir, []string{"rev-parse", "--verify", "-q", "HEAD"}, 0, 1)
+	if err != nil {
+		return "", "", err
+	}
+	if head.code != 0 {
+		return "--cached", prefix, nil
+	}
+	return "HEAD", prefix, nil
+}
+
+// diffs is what Workspace.Diffs finds in the folder.
+func (f *folderView) diffs(ctx context.Context, files []ChangedFile) map[string]FileDiff {
+	if len(files) == 0 {
+		return nil
+	}
+	base, prefix, err := f.diffBase(ctx)
+	if err != nil {
+		return nil
+	}
+	args := append([]string{"diff"}, diffFlags...)
+	args = append(args, "--src-prefix=a/", "--dst-prefix=b/", base, "--") // the user can have configured others
+	named := len(args)
+	byHeader := make(map[string]string, len(files)) // the path of the file whose diff starts with that line
+	for _, file := range files {
+		path, err := f.relative(file.Path)
+		if err != nil {
+			continue
+		}
+		from := path
+		if file.From != "" {
+			if from, err = f.relative(file.From); err != nil {
+				continue
+			}
+			args = append(args, from)
+		}
+		args = append(args, path)
+		byHeader["diff --git a/"+prefix+from+" b/"+prefix+path] = path
+	}
+	if len(args) == named {
+		return nil // git would take no path for all of them
+	}
+	res, err := runGit(ctx, f.dir, args)
+	if err != nil {
+		return nil
+	}
+
+	texts := make(map[string]string, len(files))
+	for _, part := range splitDiff(res.stdout, len(res.stdout) >= gitMaxOutput) {
+		header, _, _ := strings.Cut(part, "\n")
+		if path, ok := byHeader[header]; ok {
+			texts[path] += part // a file that became a link has two
+		}
+	}
+	out := make(map[string]FileDiff, len(texts))
+	for path, text := range texts {
+		diff, truncated := truncateDiffText(text, MaxDiffChars)
+		out[path] = FileDiff{Path: path, Diff: diff, Truncated: truncated}
+	}
+	return out
+}
+
+// splitDiff takes the output of git diff apart, by file. If the output was cut off, the last part is left out. No line of
+// a file can be taken for the start of a part: all of them have a sign in front.
+func splitDiff(out string, cutOff bool) []string {
+	var parts []string
+	start := 0
+	for at := 0; ; {
+		nl := strings.IndexByte(out[at:], '\n')
+		if nl < 0 {
+			break
+		}
+		at += nl + 1
+		if strings.HasPrefix(out[at:], "diff --git ") || strings.HasPrefix(out[at:], "* Unmerged path ") {
+			parts = append(parts, out[start:at])
+			start = at
+		}
+	}
+	if !cutOff {
+		parts = append(parts, out[start:])
+	}
+	return parts
+}
+
 func (f *folderView) diff(ctx context.Context, file, from string) (FileDiff, error) {
 	target, err := f.relative(file)
 	if err != nil {
@@ -660,25 +787,13 @@ func (f *folderView) diff(ctx context.Context, file, from string) (FileDiff, err
 		paths = []string{fromRel, target}
 	}
 
-	_, inRepo, rerr := repoPrefix(ctx, f.dir)
-	if rerr != nil && !errors.Is(rerr, errGitMissing) {
-		return FileDiff{}, rerr
-	}
-	if !inRepo {
-		return FileDiff{}, &WorkspaceError{Code: WorkspaceErrNotFound, Message: "This workspace is not a git repository."}
-	}
-
-	headCheck, err := runGit(ctx, f.dir, []string{"rev-parse", "--verify", "-q", "HEAD"}, 0, 1)
+	base, _, err := f.diffBase(ctx)
 	if err != nil {
 		return FileDiff{}, err
 	}
-	baseRef := "--cached"
-	if headCheck.code == 0 {
-		baseRef = "HEAD"
-	}
 
 	args := append([]string{"diff"}, diffFlags...)
-	args = append(args, baseRef, "--")
+	args = append(args, base, "--")
 	args = append(args, paths...)
 	out, err := runGit(ctx, f.dir, args)
 	if err != nil {

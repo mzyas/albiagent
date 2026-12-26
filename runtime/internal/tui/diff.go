@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mzyas/albiagent/runtime/internal/server"
 	"github.com/mzyas/albiagent/runtime/internal/tools"
 )
 
@@ -66,7 +67,7 @@ func parseDiff(path, text string, truncated bool) *fileDiff {
 		}
 		if len(d.Hunks) == 0 {
 			if strings.HasPrefix(line, "Binary files") {
-				d.Note = "Binary file"
+				d.Note = noteBinary
 			}
 			continue // the file header
 		}
@@ -89,12 +90,27 @@ func parseDiff(path, text string, truncated bool) *fileDiff {
 		}
 	}
 	if truncated {
-		d.Note = "The diff is too long: the rest of it is not shown"
+		d.Note = noteTooLong
+	}
+	return d
+}
+
+// newFileDiff is the diff of a file that was not there before.
+func newFileDiff(path string, file server.FilePreview) *fileDiff {
+	d := compareTexts(path, "", file.Content)
+	switch {
+	case file.Binary:
+		d.Note = noteBinary
+	case file.Truncated:
+		d.Note = noteTooLong
 	}
 	return d
 }
 
 const (
+	noteBinary  = "Binary file"
+	noteTooLong = "The diff is too long: the rest of it is not shown"
+
 	diffContext = 3
 	// maxDiffCells bounds the table that lines up two texts. Past it what is between the common ends counts as replaced.
 	maxDiffCells = 1_000_000

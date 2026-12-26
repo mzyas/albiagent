@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -408,5 +409,70 @@ func TestOpeningASessionThatNeedsTheUserGoesToItsRequest(t *testing.T) {
 	r.shows("Ran.")
 	if err := <-sent; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The files that git does not track are shown without asking it. That has to look the same.
+func TestLoadDiffsShowsWhatGitWould(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "maintenance.auto=false"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("tracked.txt", "before\n")
+	git("add", ".")
+	git("commit", "-q", "-m", "first")
+	write("tracked.txt", "after\n")
+	write("new.txt", "one\ntwo\n")
+	write("windows.txt", "one\r\ntwo\r\n")
+	write("empty.txt", "")
+	write("binary.dat", "a\x00b")
+	write("long.txt", strings.Repeat("a line of a long file\n", 20_000))
+
+	ws := new(server.Workspaces).Of(types.SingleRoot(dir))
+	changes, err := ws.Changes(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []changedFile
+	for _, f := range changes.Folders[0].Files {
+		files = append(files, changedFile{path: f.Path, from: f.From, status: f.Status})
+	}
+	if len(files) != 6 {
+		t.Fatalf("%+v", files)
+	}
+	loadDiffs(t.Context(), ws, files)
+	for _, f := range files {
+		d, err := ws.Diff(t.Context(), f.path, f.from)
+		if err != nil || f.diff == nil {
+			t.Fatalf("%s: %v, %v", f.path, f.diff, err)
+		}
+		want := parseDiff(f.path, d.Diff, d.Truncated)
+		if f.diff.Note != want.Note || len(f.diff.Hunks) != len(want.Hunks) {
+			t.Errorf("%s: note %q and %d hunks, git has %q and %d", f.path, f.diff.Note, len(f.diff.Hunks), want.Note, len(want.Hunks))
+			continue
+		}
+		if f.path == "long.txt" {
+			continue // each is cut off somewhere else
+		}
+		for i := range want.Hunks {
+			if !slices.Equal(f.diff.Hunks[i].Lines, want.Hunks[i].Lines) {
+				t.Errorf("%s: %+v, git has %+v", f.path, f.diff.Hunks[i].Lines, want.Hunks[i].Lines)
+			}
+		}
 	}
 }
