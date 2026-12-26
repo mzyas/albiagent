@@ -182,7 +182,9 @@ type ManagerOptions struct {
 	AutoApprove []core.Risk
 	Store       *store.SessionStore
 	Save        *bool // defaults to true when Store != nil
-	Provider    string
+	// Projects groups the sessions. Without it there are no projects.
+	Projects *store.ProjectStore
+	Provider string
 	// DefaultProvider dynamically resolves a fallback provider ID when Provider is empty.
 	DefaultProvider func() string
 	// DefaultFolders and DefaultWorkspaceMode are where a new session works unless told otherwise.
@@ -207,8 +209,11 @@ type ManagerOptions struct {
 
 // CreateSessionOptions overrides workspace, provider, or model when creating a session.
 type CreateSessionOptions struct {
-	// Folders are absolute paths, the first being the session's cwd. Without any, it works in ManagerOptions.DefaultFolders.
-	Folders       []string
+	// Folders are absolute paths, the first being the session's cwd. Without any, it works in those of its project, or in
+	// ManagerOptions.DefaultFolders.
+	Folders []string
+	// ProjectID is the project to start in, if any.
+	ProjectID     string
 	WorkspaceMode types.WorkspaceMode
 	Provider      string
 	// Model without any provider to run it waits for the one the session gets later.
@@ -251,6 +256,8 @@ type ManagedSession struct {
 	Snapshots  *snapshot.Manager
 
 	customTitle string
+	// offered is the folders of its project that the session last got, as far as it could have them.
+	offered []string
 	// pendingModel is the model asked for when no provider was available yet. The session itself stays unset;
 	// the first provider attached to it starts with this model.
 	pendingModel string
@@ -484,6 +491,15 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 		return nil, err
 	}
 	defer done()
+	if opts.ProjectID != "" {
+		p, err := m.project(opts.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if len(opts.Folders) == 0 {
+			opts.Folders = p.Folders
+		}
+	}
 	roots, wsMode, err := m.resolveCreateWorkspace(opts.WorkspaceMode, opts.Folders)
 	if err != nil {
 		return nil, err
@@ -509,6 +525,12 @@ func (m *SessionManager) Create(ctx context.Context, opts CreateSessionOptions) 
 	if err != nil {
 		return nil, err
 	}
+	if opts.ProjectID != "" {
+		if err := m.assignProject(sessionID, opts.ProjectID); err != nil {
+			_ = sess.Dispose(context.Background())
+			return nil, err
+		}
+	}
 	return m.start(sessionID, sess, snapMgr, pendingModel)
 }
 
@@ -520,7 +542,8 @@ func splitPendingModel(provID, asked string) (model, pending string) {
 	return asked, ""
 }
 
-// UpdateWorkspace attaches folders to a `none` session or upgrades a `general` session to `coding`.
+// UpdateWorkspace attaches folders to a `none` session, adds some to another, or upgrades a `general` session to
+// `coding`. folders are all the folders the session is to work in, or empty to keep those it has.
 func (m *SessionManager) UpdateWorkspace(ctx context.Context, id string, folders []string, mode types.WorkspaceMode) (*ManagedSession, error) {
 	ms := m.Get(id)
 	if ms == nil {
@@ -535,45 +558,47 @@ func (m *SessionManager) UpdateWorkspace(ctx context.Context, id string, folders
 	if curMode == types.WorkspaceModeCoding && parsedMode == types.WorkspaceModeGeneral {
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: fmt.Sprintf("Cannot change workspace mode from %s to %s.", curMode, parsedMode)}
 	}
-	// The folders of a session that has any are fixed. A request may still name them.
-	if curMode != types.WorkspaceModeNone && len(folders) > 0 {
-		if _, err := CheckWorkspaces(folders); err != nil {
-			return nil, err
-		}
-		if !types.SameFolders(curRoots, folders) {
-			return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Cannot change workspace directory on an active session; start a new session instead."}
-		}
+	roots := curRoots
+	var err error
+	switch {
+	case curMode == types.WorkspaceModeNone:
+		roots, err = CheckWorkspaces(folders)
+	case len(folders) > 0:
+		roots, err = extendWorkspaces(curRoots, folders)
 	}
-	if curMode == parsedMode {
+	if err != nil {
+		return nil, err
+	}
+	if curMode == parsedMode && len(roots) == len(curRoots) {
 		return ms, nil
 	}
-
-	upd := core.WorkspaceUpdate{Mode: parsedMode}
-	if curMode == types.WorkspaceModeNone {
-		roots, err := CheckWorkspaces(folders)
-		if err != nil {
-			return nil, err
-		}
-		upd.Roots = roots
-		upd.Instructions = core.LoadInstructions(roots)
-		if m.options.Tools == nil {
-			upd.Packs = tools.WorkspacePacks(parsedMode, tools.CodingOptions{Roots: roots})
-		}
-		if !m.options.DisableSkills {
-			upd.Skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(roots, m.options.SkillsDir))
-			upd.ReplaceSkills = true
-		}
-	} else if m.options.Tools == nil {
-		upd.Packs = []*core.CapabilityPack{tools.CreateExecPack(tools.CodingOptions{Roots: curRoots})}
-	}
-
-	if err := ms.Session.ConfigureWorkspace(ctx, upd); err != nil {
+	if err := m.setWorkspace(ctx, ms, roots, parsedMode); err != nil {
 		if errors.Is(err, core.ErrTurnRunning) {
 			return nil, &ManagerError{Code: ManagerErrUnsupported, Message: err.Error()}
 		}
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: err.Error()}
 	}
 	return ms, nil
+}
+
+// setWorkspace has a session go on in roots, which are checked and start with those it has, and in mode.
+func (m *SessionManager) setWorkspace(ctx context.Context, ms *ManagedSession, roots []types.WorkspaceRoot, mode types.WorkspaceMode) error {
+	upd := core.WorkspaceUpdate{Mode: mode}
+	if len(roots) > len(ms.Session.Roots()) {
+		upd.Roots = roots
+		upd.Instructions = core.LoadInstructions(roots)
+		if m.options.Tools == nil {
+			upd.Packs = tools.WorkspacePacks(mode, tools.CodingOptions{Roots: roots})
+		}
+		if !m.options.DisableSkills {
+			upd.Skills = core.DiscoverSkills(core.DefaultWorkspaceSkillRoots(roots, m.options.SkillsDir))
+			upd.ReplaceSkills = true
+		}
+	} else if m.options.Tools == nil {
+		upd.Packs = []*core.CapabilityPack{tools.CreateExecPack(tools.CodingOptions{Roots: roots})}
+	}
+
+	return ms.Session.ConfigureWorkspace(ctx, upd)
 }
 
 // Open brings a saved session into memory (single-flight by id) or returns the already-live session.
@@ -674,12 +699,13 @@ func (m *SessionManager) Delete(ctx context.Context, id string) error {
 	if m.options.Store != nil {
 		if err := m.options.Store.Delete(id); err != nil {
 			var se *store.Error
-			if managed != nil && errors.As(err, &se) && se.Code == store.ErrNotFound {
-				_ = snapshot.CleanupSession(m.options.SnapshotsDir, id)
-				return nil
+			if managed == nil || !errors.As(err, &se) || se.Code != store.ErrNotFound {
+				return toManagerError(err)
 			}
-			return toManagerError(err)
 		}
+	}
+	if m.projectOf(id) != "" {
+		_ = m.assignProject(id, "") // if that fails, an id that means nothing stays behind
 	}
 	_ = snapshot.CleanupSession(m.options.SnapshotsDir, id)
 	return nil
@@ -727,7 +753,7 @@ func (m *SessionManager) Rename(ctx context.Context, id, rawTitle string) (Sessi
 			return SessionSummary{}, toManagerError(rerr)
 		}
 		m.changed()
-		return summaryFromMeta(meta), nil
+		return summaryFromMeta(meta, m.projectOf(id)), nil
 	}
 	return SessionSummary{}, &ManagerError{Code: ManagerErrNotFound, Message: "No session with that id."}
 }
@@ -811,12 +837,13 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 		}
 	}
 
+	projects := m.projects()
 	rows := make(map[string]SessionSummary, len(saved)+8)
 	for _, meta := range saved {
-		rows[meta.ID] = summaryFromMeta(meta)
+		rows[meta.ID] = summaryFromMeta(meta, projects.Sessions[meta.ID])
 	}
 	for _, ms := range m.Sessions() {
-		rows[ms.ID] = m.Summarize(ms)
+		rows[ms.ID] = m.summarize(ms, projects.Sessions[ms.ID])
 	}
 
 	sessions := make([]SessionSummary, 0, len(rows))
@@ -842,6 +869,16 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 			used(root.Path)
 		}
 	}
+	var infos []ProjectInfo
+	if m.options.Projects != nil {
+		infos = make([]ProjectInfo, len(projects.Projects))
+	}
+	for i, p := range projects.Projects {
+		infos[i] = projectInfo(p)
+		for _, folder := range p.Folders {
+			used(folder)
+		}
+	}
 	for _, folder := range m.options.DefaultFolders {
 		used(folder)
 	}
@@ -856,6 +893,7 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 
 	return SessionsResponse{
 		Sessions:             sessions,
+		Projects:             infos,
 		Workspaces:           workspaces,
 		Primary:              primaryCopy,
 		CanCreate:            m.canCreate,
@@ -864,7 +902,7 @@ func (m *SessionManager) List() (SessionsResponse, error) {
 	}, nil
 }
 
-func summaryFromMeta(meta store.SessionMeta) SessionSummary {
+func summaryFromMeta(meta store.SessionMeta, projectID string) SessionSummary {
 	wsMode := meta.WorkspaceMode
 	if wsMode == "" {
 		if meta.Cwd == "" {
@@ -880,6 +918,7 @@ func summaryFromMeta(meta store.SessionMeta) SessionSummary {
 		Roots:         append([]types.WorkspaceRoot{}, meta.Workspace()...),
 		WorkspaceMode: wsMode,
 		ForkedFrom:    meta.ForkedFrom,
+		ProjectID:     projectID,
 		Provider:      meta.Provider,
 		Model:         meta.Model,
 		CreatedAt:     meta.CreatedAt,
@@ -893,6 +932,10 @@ func summaryFromMeta(meta store.SessionMeta) SessionSummary {
 
 // Summarize builds a SessionSummary snapshot for a live ManagedSession.
 func (m *SessionManager) Summarize(ms *ManagedSession) SessionSummary {
+	return m.summarize(ms, m.projectOf(ms.ID))
+}
+
+func (m *SessionManager) summarize(ms *ManagedSession, projectID string) SessionSummary {
 	hist := ms.Session.History()
 	var title string
 	updatedAt := ms.CreatedAt
@@ -942,6 +985,7 @@ func (m *SessionManager) Summarize(ms *ManagedSession) SessionSummary {
 		Roots:         append([]types.WorkspaceRoot{}, ms.Session.Roots()...),
 		WorkspaceMode: ms.Session.WorkspaceMode(),
 		ForkedFrom:    forkedFrom,
+		ProjectID:     projectID,
 		Provider:      ms.Session.ProviderID(),
 		Model:         ms.Session.Model(),
 		CreatedAt:     ms.CreatedAt,
@@ -1329,6 +1373,9 @@ func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 		case core.EventStatus, core.EventApprovalRequest, core.EventApprovalResolved, core.EventProviderChanged, core.EventWorkspaceChanged:
 			m.changed()
 		}
+		if ev.Type == core.EventStatus && ev.State == "idle" && m.options.Projects != nil {
+			go m.afterTurn(ms) // not here: the session is still telling its listeners
+		}
 	})
 	offMsg := sess.OnMessage(func(types.Message) { m.changed() })
 	offHist := sess.OnHistoryEvent(func(ev types.HistoryEvent) {
@@ -1369,6 +1416,10 @@ func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 	for _, fn := range added {
 		fn(ms)
 	}
+	// Its project may have folders that it does not know of yet. It is of use without them.
+	ctx, stop := m.untilClosing(context.Background())
+	m.takeProjectFolders(ctx, ms)
+	stop()
 	m.changed()
 	return ms, nil
 }
@@ -1942,6 +1993,9 @@ func (m *SessionManager) Fork(ctx context.Context, sourceID string, opts ForkSes
 		}
 	}
 
+	if p := m.projectOf(sourceID); p != "" {
+		_ = m.assignProject(newID, p) // the fork is of use outside the project too
+	}
 	ms, err := m.add(&ManagedSession{
 		ID:         newID,
 		Session:    sess,

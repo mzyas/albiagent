@@ -472,13 +472,16 @@ func ApplyEvent(s *TuiChatState, ev core.KernelEvent) {
 			Text: fmt.Sprintf("Switched to %s", FormatProviderModel(ev.Provider, ev.Model)),
 		})
 	case core.EventWorkspaceChanged:
-		prevMode := s.WorkspaceMode
+		prevMode, prevRoots := s.WorkspaceMode, s.Roots
 		s.Roots = slices.Clone(ev.Roots)
 		s.WorkspaceMode = ev.WorkspaceMode
 		s.Instructions = append([]types.InstructionInfo(nil), ev.Instructions...)
 		s.Skills = append([]types.SkillInfo(nil), ev.Skills...)
 		noticeText := fmt.Sprintf("Attached workspace: %s (%s)", types.ListRoots(ev.Roots), ev.WorkspaceMode)
-		if prevMode == types.WorkspaceModeGeneral && ev.WorkspaceMode == types.WorkspaceModeCoding {
+		if types.AddsRoots(prevRoots, ev.Roots) {
+			added := strings.Join(types.RootPaths(ev.Roots[len(prevRoots):]), ", ")
+			noticeText = fmt.Sprintf("Added to the workspace: %s (%s). Paths now start with %s.", added, ev.WorkspaceMode, types.RootNames(ev.Roots))
+		} else if prevMode == types.WorkspaceModeGeneral && ev.WorkspaceMode == types.WorkspaceModeCoding {
 			noticeText = "Upgraded workspace to coding mode: " + types.ListRoots(ev.Roots)
 		}
 		s.Items = append(s.Items, &ChatItem{

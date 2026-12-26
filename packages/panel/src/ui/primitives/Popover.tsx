@@ -15,6 +15,8 @@ export interface PopoverProps {
   onOpenChange: (open: boolean) => void;
   align?: "start" | "end";
   side?: "bottom" | "top";
+  /** Where in the window to open instead of at the trigger: a context menu opens at the pointer. */
+  at?: { x: number; y: number } | undefined;
   label: string;
   width?: string;
   class?: string;
@@ -34,13 +36,13 @@ export function Popover(props: PopoverProps) {
 
   function updatePosition() {
     if (!triggerEl || !panel.matches(":popover-open")) return;
-    const anchor = triggerEl.getBoundingClientRect();
+    const anchor = props.at ? new DOMRect(props.at.x, props.at.y, 0, 0) : triggerEl.getBoundingClientRect();
     const box = panel.getBoundingClientRect();
     const pos = clampPopoverPosition({
       anchor,
       popover: { width: box.width, height: box.height },
       viewport: { width: window.innerWidth, height: window.innerHeight },
-      align: props.align ?? "end",
+      align: props.at ? "start" : (props.align ?? "end"),
       side: props.side ?? "bottom",
     });
     panel.style.left = `${pos.left}px`;

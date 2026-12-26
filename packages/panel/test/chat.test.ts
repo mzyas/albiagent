@@ -550,6 +550,13 @@ test("a session's folders come with the snapshot and when they are attached, and
     s.items.map((item) => item.kind === "notice" && item.text),
     ["Attached workspace: /work/api, /work/web (general)", "Enabled Coding mode in /work/api, /work/web"],
   );
+  const more = [...roots, { name: "docs", path: "/work/docs" }];
+  feed([{ ...attached, roots: more, workspaceMode: "coding" }] as never, s);
+  assert.deepEqual(s.roots, more);
+  assert.deepEqual(s.items.at(-1), {
+    kind: "notice",
+    text: "Added to the workspace: /work/docs (coding). Paths now start with api, site, docs.",
+  });
   const snapshot = { type: "snapshot", log: [], live: null, pending: [], providers: [], cwd: "/work/api", roots };
   assert.deepEqual(feed([snapshot] as never).roots, roots);
 });

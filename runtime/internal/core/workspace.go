@@ -26,6 +26,8 @@ func describeFolders(roots []types.WorkspaceRoot) string {
 		fmt.Fprintf(&b, "- %s: %s\n", r.Name, r.Path)
 	}
 	fmt.Fprintf(&b, "Paths that workspace tools take and return start with the name of one of these folders, such as `%s/README.md`.", roots[0].Name)
+	// True of every session, however it got its folders, so nobody has to remember which ones were added.
+	fmt.Fprintf(&b, " Folders can be added during a conversation: a relative path from earlier in it that starts with none of these names is in `%s`.", roots[0].Name)
 	return b.String()
 }
 

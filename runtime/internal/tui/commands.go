@@ -28,11 +28,13 @@ var Commands = []CommandSpec{
 	{Name: "retry", Summary: "Run the last turn again"},
 	{Name: "compact", Usage: "/compact [instructions]", Summary: "Compact earlier conversation history"},
 	{Name: "clear", Summary: "Clear the active conversation branch"},
-	{Name: "workspace", Usage: "/workspace [general|coding] [dir]", Summary: "Show, attach, or upgrade the workspace"},
+	{Name: "workspace", Usage: workspaceUsage, Summary: "Show, attach, upgrade, or extend the workspace"},
 	{Name: "context", Summary: "Show workspace, instructions, skills, and token usage"},
 	{Name: "help", Summary: "List slash commands and keyboard shortcuts"},
 	{Name: "exit", Summary: "Exit Albiagent TUI (alias: /quit)"},
 }
+
+const workspaceUsage = "/workspace [general|coding] [dir] | add <dir>"
 
 var commandAliases = map[string]string{
 	"quit": "exit",

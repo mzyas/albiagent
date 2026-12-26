@@ -299,16 +299,21 @@ export function applyEvent(s: ChatState, ev: ServerEvent): void {
     }
     case "workspace_changed": {
       const prevMode = s.workspaceMode;
+      const had = s.roots.length;
       s.cwd = ev.cwd ?? "";
       s.roots = ev.roots ?? [];
       s.workspaceMode = ev.workspaceMode;
       s.instructions = ev.instructions ?? [];
       s.skills = ev.skills ?? [];
       const where = s.roots.map((r) => r.path).join(", ");
-      const text =
-        prevMode === "general" && ev.workspaceMode === "coding"
-          ? `Enabled Coding mode in ${where}`
-          : `Attached workspace: ${where} (${ev.workspaceMode})`;
+      const upgraded = prevMode === "general" && ev.workspaceMode === "coding";
+      let text = upgraded ? `Enabled Coding mode in ${where}` : `Attached workspace: ${where} (${ev.workspaceMode})`;
+      // Folders are only ever added after the ones there are.
+      if (had > 0 && s.roots.length > had) {
+        const added = s.roots.slice(had).map((r) => r.path);
+        const names = s.roots.map((r) => r.name);
+        text = `Added to the workspace: ${added.join(", ")} (${ev.workspaceMode}). Paths now start with ${names.join(", ")}.`;
+      }
       s.items.push({ kind: "notice", text });
       return;
     }

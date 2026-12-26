@@ -61,6 +61,11 @@ func DefaultSnapshotsDir(baseDir ...string) string {
 	return filepath.Join(resolveBase(baseDir), "snapshots")
 }
 
+// DefaultProjectsFile returns the default path of the list of projects.
+func DefaultProjectsFile(baseDir ...string) string {
+	return filepath.Join(resolveBase(baseDir), "projects.json")
+}
+
 // DefaultHooksConfigFile returns the default path for declarative orchestration hooks.
 func DefaultHooksConfigFile(baseDir ...string) string {
 	return filepath.Join(resolveBase(baseDir), "hooks.json")

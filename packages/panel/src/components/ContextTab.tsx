@@ -6,7 +6,7 @@ import { liveModels, loadLiveModels } from "../state/models.ts";
 import { vault } from "../state/secrets.ts";
 import { activeSession, selectSession, sessions } from "../state/sessions.ts";
 import { chat } from "../state/store.ts";
-import { openPane, setWorkspaceDialogOpen } from "../state/ui.ts";
+import { openPane, setWorkspaceTask } from "../state/ui.ts";
 import { changes, dataOf, openFile } from "../state/workspace.ts";
 import { Badge, Button } from "../ui/index.ts";
 import { ContextStack } from "./ContextStack.tsx";
@@ -57,7 +57,7 @@ export function ContextTab() {
               size="sm"
               variant="ghost"
               disabled={chat.status === "running"}
-              onClick={() => setWorkspaceDialogOpen(true)}
+              onClick={() => setWorkspaceTask(chat.workspaceMode === "none" ? "attach" : "upgrade")}
             >
               {chat.workspaceMode === "none" ? "+ Add workspace" : "Enable Coding mode"}
             </Button>
@@ -73,6 +73,16 @@ export function ContextTab() {
             </>
           )}
         </For>
+        <Show when={chat.roots.length > 0}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={chat.status === "running"}
+            onClick={() => setWorkspaceTask("add")}
+          >
+            + Add folder
+          </Button>
+        </Show>
       </section>
 
       <section>

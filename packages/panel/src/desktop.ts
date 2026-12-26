@@ -1,3 +1,4 @@
+import { errorMessage } from "./lib/format.ts";
 import type { DesktopBridge } from "./protocol.ts";
 
 export interface WailsBootstrap {
@@ -60,4 +61,18 @@ export function desktopBridge(win?: unknown): DesktopBridge | undefined {
     };
   }
   return undefined;
+}
+
+/** Asks for a folder with the system's picker. Resolves to null without one, after telling `onError` if that is a failure. */
+export async function pickFolder(
+  bridge: DesktopBridge,
+  startIn: string | undefined,
+  onError: (message: string) => void,
+): Promise<string | null> {
+  try {
+    return (await bridge.pickDirectory(startIn)) || null;
+  } catch (err) {
+    onError(`The folder picker could not be opened (${errorMessage(err)}).`);
+    return null;
+  }
 }

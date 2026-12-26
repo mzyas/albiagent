@@ -1,12 +1,12 @@
-import { createEffect, createMemo, createSignal, For, Index, on, onMount, Show } from "solid-js";
-import { desktopBridge } from "../desktop.ts";
-import { errorMessage } from "../lib/format.ts";
+import { createEffect, createMemo, createSignal, For, Index, type JSX, on, onMount, Show } from "solid-js";
+import { desktopBridge, pickFolder } from "../desktop.ts";
 import { workspaceKey } from "../lib/sessions.ts";
 import { folderName, splitFolder } from "../lib/workspace.ts";
 import { createFolderBrowser } from "../state/folders.ts";
 import { sessions } from "../state/sessions.ts";
 import { dataOf, errorOf } from "../state/workspace.ts";
-import { Button, TextInput, type TextInputProps } from "../ui/index.ts";
+import { Badge, Button, TextInput, type TextInputProps } from "../ui/index.ts";
+import { FolderIcon } from "./Icons.tsx";
 
 /**
  * The folders a session works in, one field for each: typed, taken from the ones used before, or found with "Browse…",
@@ -17,6 +17,10 @@ export function FolderField(props: {
   /** What is in the fields. There is always at least one. */
   value: readonly string[];
   placeholder: string;
+  /** Folders that are there already, for a field that adds to them. */
+  taken?: readonly string[];
+  /** There is only the one field: whoever shows it has a list of its own. */
+  single?: boolean;
   onChange: (folders: string[]) => void;
   onError: (message: string) => void;
   /** The first field. */
@@ -30,11 +34,12 @@ export function FolderField(props: {
   const bridge = desktopBridge();
   // A server that starts no sessions does not list folders either.
   const canBrowse = () => bridge !== undefined || sessions()?.canCreate === true;
+  const adding = () => props.taken !== undefined;
   const several = () => props.value.length > 1;
   const fieldId = (i: number) => (i === 0 ? props.id : `${props.id}-${i + 1}`);
   const focusField = (i: number) => queueMicrotask(() => document.getElementById(fieldId(i))?.focus());
   const recent = () => {
-    const chosen = new Set(several() ? props.value.map(workspaceKey) : []);
+    const chosen = new Set([...(props.taken ?? []), ...(several() ? props.value : [])].map(workspaceKey));
     return (sessions()?.workspaces ?? []).filter((w) => !chosen.has(workspaceKey(w))).slice(0, 6);
   };
 
@@ -68,17 +73,13 @@ export function FolderField(props: {
       setBrowsing(browsing()?.field === i ? undefined : { field: i });
       return;
     }
-    try {
-      const folder = await bridge.pickDirectory(props.value[i]?.trim() || undefined);
-      if (folder) choose(i, folder);
-    } catch (err) {
-      props.onError(`The folder picker could not be opened (${errorMessage(err)}).`);
-    }
+    const folder = await pickFolder(bridge, props.value[i]?.trim() || undefined, props.onError);
+    if (folder) choose(i, folder);
   }
 
   return (
     <>
-      <label for={props.id}>{several() ? "Workspace folders" : "Workspace folder"}</label>
+      <label for={props.id}>{`${adding() ? "New" : "Workspace"} ${several() ? "folders" : "folder"}`}</label>
       <div class="stack">
         <Index each={props.value}>
           {(folder, i) => (
@@ -122,14 +123,16 @@ export function FolderField(props: {
           <FolderBrowserList startAt={props.value[open.field] ?? ""} onChoose={(path) => choose(open.field, path)} />
         )}
       </Show>
-      <div class="path-add">
-        <Button size="sm" disabled={props.value.some((f) => !f.trim())} onClick={add}>
-          + Add folder
-        </Button>
-        <Show when={several()}>
-          <span class="muted">The agent works in all of these. They can't be changed later.</span>
-        </Show>
-      </div>
+      <Show when={!props.single}>
+        <div class="path-add">
+          <Button size="sm" disabled={props.value.some((f) => !f.trim())} onClick={add}>
+            {adding() ? "+ Another folder" : "+ Add folder"}
+          </Button>
+          <Show when={several() && !adding()}>
+            <span class="muted">The agent works in all of these. You can add more later, but not remove any.</span>
+          </Show>
+        </div>
+      </Show>
       <Show when={!browsing() && recent().length > 0}>
         <p class="muted">{several() ? `Used before (for folder ${active() + 1})` : "Used before"}</p>
         <ul class="plain recent">
@@ -146,6 +149,21 @@ export function FolderField(props: {
         </ul>
       </Show>
     </>
+  );
+}
+
+/** A row in a list of a project's folders. The children are its buttons. */
+export function ProjectFolderRow(props: { path: string; primary: boolean; children?: JSX.Element }) {
+  return (
+    <li class="project-folder" title={props.path}>
+      <FolderIcon />
+      <span class="name">{folderName(props.path)}</span>
+      <span class="dir">{props.path}</span>
+      <Show when={props.primary}>
+        <Badge>Primary</Badge>
+      </Show>
+      {props.children}
+    </li>
   );
 }
 

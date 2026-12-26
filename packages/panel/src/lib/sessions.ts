@@ -1,4 +1,4 @@
-import type { SessionSummary, SessionsResponse } from "../protocol.ts";
+import type { ProjectInfo, SessionSummary, SessionsResponse } from "../protocol.ts";
 
 export function sessionTitle(s: Pick<SessionSummary, "title">): string {
   return s.title || "New session";
@@ -57,11 +57,44 @@ export interface WorkspaceGroup {
   sessions: SessionSummary[];
 }
 
+/** One heading of the sidebar and what is under it: a project, or folders that sessions in no project work in. */
+export interface SidebarGroup extends WorkspaceGroup {
+  project?: ProjectInfo;
+}
+
+/**
+ * The projects, whether they have sessions or not, and then the other sessions by folder. The project with the most
+ * recently used session is first; one without any counts from when it was made.
+ */
+export function groupSessions(
+  sessions: readonly SessionSummary[],
+  projects: readonly ProjectInfo[] = [],
+): SidebarGroup[] {
+  const inProject = new Map<string, SessionSummary[]>(projects.map((p) => [p.id, []]));
+  const others: SessionSummary[] = [];
+  for (const s of sessions) (inProject.get(s.projectId ?? "") ?? others).push(s);
+  const used = (g: { project: ProjectInfo; sessions: SessionSummary[] }) =>
+    g.sessions[0]?.updatedAt ?? g.project.createdAt;
+  const named = projects
+    .map((project) => ({
+      key: `project:${project.id}`,
+      paths: project.folders,
+      name: project.name,
+      sessions: newestFirst(inProject.get(project.id) ?? []),
+      project,
+    }))
+    .sort((a, b) => used(b) - used(a));
+  return [...named, ...groupByWorkspace(others)];
+}
+
+const newestFirst = (sessions: readonly SessionSummary[]) =>
+  [...sessions].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
+
 /** Sessions grouped by the folders they work in, the group with the most recently used session first. */
 export function groupByWorkspace(sessions: readonly SessionSummary[]): WorkspaceGroup[] {
   const groups = new Map<string, WorkspaceGroup>();
   const named = (names: string[]) => names.sort().join(" + ");
-  for (const s of [...sessions].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1))) {
+  for (const s of newestFirst(sessions)) {
     const paths = s.roots.map((r) => r.path);
     const key = paths.map(workspaceKey).sort().join("\n");
     const group = groups.get(key);

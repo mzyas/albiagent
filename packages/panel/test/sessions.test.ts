@@ -5,6 +5,7 @@ import {
   formatAgo,
   formatAgoShort,
   groupByWorkspace,
+  groupSessions,
   orderWorkspaceSessions,
   sessionTitle,
   waitingCount,
@@ -192,6 +193,25 @@ test("orderWorkspaceSessions places forked children under their parent and caps 
     ],
   );
   assert.deepEqual(orderWorkspaceSessions([]), []);
+});
+
+test("groupSessions puts projects first, whether they have sessions or not, and the other sessions by folder", () => {
+  const project = (id: string, createdAt: number, ...folders: string[]) => ({ id, name: id, folders, createdAt });
+  const inA1 = summary({ projectId: "a", cwd: "/work/x", updatedAt: 100 });
+  const inA2 = summary({ projectId: "a", cwd: "/work/y", updatedAt: 300 });
+  const loose = summary({ cwd: "/work/x", updatedAt: 900 });
+  const gone = summary({ projectId: "deleted", cwd: "/work/x", updatedAt: 800 });
+  const groups = groupSessions([inA1, loose, inA2, gone], [project("a", 50, "/work/x"), project("empty", 200)]);
+  assert.deepEqual(
+    groups.map((g) => [g.name, g.project?.id, g.sessions.map((s) => s.id)]),
+    [
+      ["a", "a", [inA2.id, inA1.id]],
+      ["empty", "empty", []],
+      ["x", undefined, [loose.id, gone.id]],
+    ],
+  );
+  assert.equal(new Set(groups.map((g) => g.key)).size, 3);
+  assert.deepEqual(groupSessions([]), []);
 });
 
 test("orderWorkspaceSessions safely handles self-cycles and mutual fork cycles without dropping sessions", () => {

@@ -2,7 +2,7 @@ import { COMMANDS, type ParsedCommand, resolveModelArgs } from "../lib/commands.
 import { clearSession, compactSession, forkActiveSession, insertMessage, retryTurn, switchModel } from "./actions.ts";
 import { sessions } from "./sessions.ts";
 import { chat, pushLocalError, pushLocalNotice } from "./store.ts";
-import { openPane, openSettings, setNewSessionOpen, setSwitcherOpen } from "./ui.ts";
+import { openPane, openSettings, setNewSession, setSwitcherOpen } from "./ui.ts";
 
 function helpText(): string {
   return [
@@ -24,7 +24,7 @@ export function runSlashCommand(cmd: ParsedCommand): void {
     }
     case "new":
       if (sessions()?.canCreate === false) pushLocalNotice("This server runs a single session.");
-      else setNewSessionOpen(true);
+      else setNewSession({});
       return;
     case "fork": {
       if (sessions()?.canCreate === false) {

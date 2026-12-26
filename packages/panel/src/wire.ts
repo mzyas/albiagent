@@ -520,6 +520,8 @@ export interface SessionSummary {
   roots: WorkspaceRoot[];
   workspaceMode?: WorkspaceMode;
   forkedFrom?: ForkOrigin;
+  /** The project it is in, if any. */
+  projectId?: string;
   provider: string;
   model: string;
   createdAt: number;
@@ -533,10 +535,38 @@ export interface SessionSummary {
   pending: number;
 }
 
+/** A named set of folders, with the sessions that have its id as their `projectId`. */
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  /** Absolute paths. The first is the primary one, where a session of the project starts. There may be none. */
+  folders: string[];
+  createdAt: number;
+}
+
+/** `POST /projects` makes a project, `POST /projects/:id` changes one. `DELETE /projects/:id` leaves its sessions. */
+export interface ProjectBody {
+  /** The name of the first folder if empty. */
+  name: string;
+  /** All the folders the project is to have. */
+  folders: string[];
+  /** For a new project: the sessions to move into it. */
+  sessions?: string[];
+}
+
+/** The answer to `ProjectBody`. The warnings of `POST /sessions/:id/project` are the same. */
+export interface ProjectResponse {
+  project: ProjectInfo;
+  /** Sessions that could not get every folder of the project, and why. */
+  warnings: string[];
+}
+
 /** `GET /sessions` */
 export interface SessionsResponse {
   /** Newest first. */
   sessions: SessionSummary[];
+  /** Oldest first; null on a server that keeps none. */
+  projects?: ProjectInfo[] | null;
   /** Workspaces the user has used, most recent first: a choice for a new session. */
   workspaces: string[];
   /** What a request without a `session` means; null when nothing is running. */
@@ -571,6 +601,8 @@ export interface CreateSessionBody {
   cwd?: string;
   /** Absolute paths. */
   folders?: string[];
+  /** The project to start in: in its folders, if `folders` names none. */
+  projectId?: string;
   workspaceMode?: WorkspaceMode;
   provider?: string;
   model?: string;
@@ -578,7 +610,9 @@ export interface CreateSessionBody {
 
 /** `POST /sessions/:id/workspace` */
 export interface UpdateWorkspaceBody {
+  /** One folder: short for `folders` with only that. */
   cwd?: string;
+  /** All the folders the session is to work in: those it has, which can't be left out, and any to add. */
   folders?: string[];
   workspaceMode: WorkspaceMode;
 }

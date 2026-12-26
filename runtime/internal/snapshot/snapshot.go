@@ -56,7 +56,8 @@ type SnapshotMeta struct {
 	NodeID string `json:"nodeId"`
 	Phase  string `json:"phase"` // "before_turn" | "after_turn" | "pre_rollback"
 	At     int64  `json:"at"`
-	// Folders are all the folders of the session, in its order. A snapshot of only some of them is never kept.
+	// Folders are all the folders the session had, in its order. A snapshot of only some of them is never kept. Folders
+	// added to the session later come after these.
 	Folders []FolderState `json:"folders"`
 }
 
@@ -149,8 +150,8 @@ type Manager struct {
 	loaded    bool
 	snapshots []SnapshotMeta
 	byNode    map[string][]SnapshotMeta
-	// backends are by the position of the folder, which also says where its files are saved: a session never changes the
-	// order of its folders, and every other name for one could clash with that of another.
+	// backends are by the position of the folder, which also says where its files are saved: a session only ever gets
+	// more folders at the end, and every other name for one could clash with that of another.
 	backends map[int]backend
 }
 
@@ -477,17 +478,22 @@ func (m *Manager) LookupForRollbackWith(branchNodeIDs []string, targetNodeID str
 	return SnapshotMeta{}, false
 }
 
-// backendsFor returns the backends that can put snap's files back into roots. A snapshot only fits the folders it was
-// taken in: anywhere else, restoring it would overwrite and delete files it knows nothing about.
+// backendsFor returns the backends that can put snap's files back into roots, one for each folder of snap. A snapshot
+// only fits the folders it was taken in: anywhere else, restoring it would overwrite and delete files it knows nothing
+// about. Those must be the first of roots; the session may have been given more since, which are left alone.
 func (m *Manager) backendsFor(ctx context.Context, roots []types.WorkspaceRoot, snap SnapshotMeta) ([]backend, error) {
 	if len(roots) == 0 {
 		return nil, errors.New("Workspace is not attached.")
 	}
-	if !slices.EqualFunc(snap.Folders, roots, func(was FolderState, is types.WorkspaceRoot) bool { return fsutil.SameDir(was.Path, is.Path) }) {
+	if len(snap.Folders) == 0 || len(snap.Folders) > len(roots) {
 		return nil, otherFolders(snap.Folders)
 	}
-	backends := make([]backend, len(roots))
-	err := eachFolder(roots, func(i int, root types.WorkspaceRoot) error {
+	taken := roots[:len(snap.Folders)]
+	if !slices.EqualFunc(snap.Folders, taken, func(was FolderState, is types.WorkspaceRoot) bool { return fsutil.SameDir(was.Path, is.Path) }) {
+		return nil, otherFolders(snap.Folders)
+	}
+	backends := make([]backend, len(taken))
+	err := eachFolder(taken, func(i int, root types.WorkspaceRoot) error {
 		backends[i] = m.resolveBackend(ctx, i, root.Path)
 		if was, is := snap.Folders[i].Backend, backends[i].Kind(); was != is {
 			return fmt.Errorf("Snapshot backend mismatch (%s vs %s).", was, is)
@@ -509,7 +515,8 @@ func otherFolders(taken []FolderState) error {
 	return fmt.Errorf("This snapshot was taken in %s (%s), so its files can't be restored here. The conversation can still be rolled back on its own.", where, strings.Join(paths, ", "))
 }
 
-// together combines the changes to all folders, with the paths the tools give the files.
+// together combines the changes to the folders of a snapshot, which are the first of roots, with the paths the tools give
+// the files. It warns about the other folders: what was done in them since they were added stays.
 func together(roots []types.WorkspaceRoot, folders []Changes) Changes {
 	var all Changes
 	for i, c := range folders {
@@ -522,6 +529,10 @@ func together(roots []types.WorkspaceRoot, folders []Changes) Changes {
 		}
 		all.Partial = all.Partial || c.Partial
 	}
+	if later := roots[len(folders):]; len(later) > 0 {
+		all.Partial = true
+		all.Warnings = append(all.Warnings, fmt.Sprintf("Added to the session after this checkpoint, so the files in it stay as they are: %s.", types.RootNames(later)))
+	}
 	return all
 }
 
@@ -531,8 +542,8 @@ func (m *Manager) PreviewRestore(ctx context.Context, roots []types.WorkspaceRoo
 	if err != nil {
 		return Changes{}, err
 	}
-	changes := make([]Changes, len(roots))
-	err = eachFolder(roots, func(i int, _ types.WorkspaceRoot) (err error) {
+	changes := make([]Changes, len(backends))
+	err = eachFolder(roots[:len(backends)], func(i int, _ types.WorkspaceRoot) (err error) {
 		changes[i], err = backends[i].Diff(ctx, snap.Folders[i])
 		return err
 	})
@@ -542,7 +553,7 @@ func (m *Manager) PreviewRestore(ctx context.Context, roots []types.WorkspaceRoo
 	return together(roots, changes), nil
 }
 
-// Restore makes all folders what they were in snap, or none: if one fails, those already changed are put back. The
+// Restore makes all folders of snap what they were in it, or none: if one fails, those already changed are put back. The
 // state from before, saved as a pre_rollback snapshot, serves for that and for undoing the restore later.
 func (m *Manager) Restore(ctx context.Context, roots []types.WorkspaceRoot, snap SnapshotMeta) (RestoreResult, error) {
 	backends, err := m.backendsFor(ctx, roots, snap)
@@ -553,7 +564,7 @@ func (m *Manager) Restore(ctx context.Context, roots []types.WorkspaceRoot, snap
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	changes := make([]Changes, len(roots))
+	changes := make([]Changes, len(backends))
 	for i, be := range backends {
 		if changes[i], err = be.Restore(ctx, undo.Folders[i], snap.Folders[i]); err != nil {
 			return RestoreResult{}, putBack(ctx, backends[:i+1], undo, err)

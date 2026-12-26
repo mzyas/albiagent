@@ -270,6 +270,7 @@
   }
   .notice {
     white-space: pre-line;
+    overflow-wrap: anywhere;
     text-align: center;
     font-size: var(--al-text-base);
     color: var(--al-fg-muted);
@@ -1248,14 +1249,37 @@
   .ws-group + .ws-group {
     margin-top: var(--al-space-3);
   }
+  .ws-head {
+    display: flex;
+    align-items: center;
+    min-height: 24px;
+  }
   .ws-group h3 {
-    margin: 0 0 var(--al-space-1);
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
     padding: 0 6px;
+    font: 600 var(--al-text-xs) var(--al-font-mono);
+    color: var(--al-fg-muted);
+  }
+  .ws-name {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font: 600 var(--al-text-xs) var(--al-font-mono);
-    color: var(--al-fg-muted);
+  }
+  /* A project has a name that the user gave it, not a path. */
+  .ws-group h3[data-project="true"] {
+    font: 600 var(--al-text-sm) var(--al-font-sans);
+    color: var(--al-fg-primary);
+  }
+  .ws-empty {
+    margin: 0;
+    padding: 2px 6px;
+    font-size: var(--al-text-sm);
   }
   .session {
     position: relative;
@@ -1352,7 +1376,8 @@
     border-radius: 6px;
     opacity: 0;
   }
-  .session:is(:hover, :focus-within, [data-active="true"], [data-menu-open="true"]) .session-more {
+  .session:is(:hover, :focus-within, [data-active="true"], [data-menu-open="true"]) .session-more,
+  .ws-head:is(:hover, :focus-within, [data-menu-open="true"]) .session-more {
     width: 22px;
     margin-right: var(--al-space-1);
     opacity: 1;
@@ -1367,12 +1392,20 @@
     }
   }
   .session-menu-panel {
-    width: 176px;
+    width: 196px;
     padding: 6px;
   }
   .session-menu {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
+  }
+  .session-menu-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    max-height: 40vh;
+    overflow: auto;
   }
   .session-menu-item {
     width: 100%;
@@ -1383,6 +1416,7 @@
     color: var(--al-fg-primary);
     font-size: var(--al-text-base);
     font-weight: 400;
+    text-align: left;
   }
   .session-menu-item.danger {
     color: var(--al-status-danger);
@@ -1421,6 +1455,51 @@
   /* A long path must shrink inside its column, not stretch the dialog. */
   .new-session .stack {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .project-folders {
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-lg);
+    overflow: hidden;
+  }
+  .project-folders > li {
+    display: flex;
+    align-items: center;
+    gap: var(--al-space-2);
+    min-height: 40px;
+  }
+  .project-folders > :not(:first-child) {
+    border-top: 1px solid var(--al-border-subtle);
+  }
+  .project-folder {
+    padding: 0 var(--al-space-2) 0 var(--al-space-3);
+  }
+  .project-folder > :is(button, .icon) {
+    flex: none;
+  }
+  .project-folder .name {
+    flex: 0 1 auto;
+  }
+  .project-folder .dir {
+    flex: 1 1000 0;
+    font: 12px var(--al-font-mono);
+  }
+  .project-add {
+    flex: 1;
+    align-self: stretch;
+    justify-content: flex-start;
+    gap: var(--al-space-2);
+    padding: 0 var(--al-space-3);
+    border-radius: 0;
+    color: var(--al-fg-primary);
+  }
+  .project-typed {
+    padding: var(--al-space-3);
+    border: 1px solid var(--al-border-subtle);
+    border-radius: var(--al-radius-lg);
+  }
+  .project-remove,
+  .project-remove-note {
+    margin-right: auto;
   }
   .path-add {
     display: flex;
@@ -1465,6 +1544,7 @@
   }
   /* A folder's name beside its path: the path gives way first, the name only when it does not fit by itself. */
   .link-row :is(.dir, .name),
+  .project-folder :is(.dir, .name),
   .folder-browser-head :is(.dir, .name) {
     min-width: 0;
     overflow: hidden;
@@ -1486,6 +1566,9 @@
     padding: var(--al-space-2);
     border: 1px solid var(--al-border-subtle);
     border-radius: 6px;
+  }
+  .current-folders {
+    overflow-wrap: anywhere;
   }
   .folder-browser-head {
     display: flex;

@@ -830,21 +830,33 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 	case "workspace":
 		raw := strings.TrimSpace(cmd.RawArgs)
 		if raw == "" {
-			AddLocalMessage(a.state, ItemNotice, fmt.Sprintf("Workspace: %s\nUsage: /workspace [general|coding] [dir]", workspaceLabel(a.state.WorkspaceMode, a.state.Roots)))
+			AddLocalMessage(a.state, ItemNotice, fmt.Sprintf("Workspace: %s\nUsage: %s", workspaceLabel(a.state.WorkspaceMode, a.state.Roots), workspaceUsage))
 			return
 		}
 		if a.busyFor("/workspace") {
 			return
 		}
 		modeStr := cmd.Args[0]
+		add := strings.EqualFold(modeStr, "add")
 		mode, ok := types.ParseWorkspaceMode(modeStr)
+		if add {
+			mode, ok = a.state.WorkspaceMode, true
+			if mode == types.WorkspaceModeNone {
+				AddLocalMessage(a.state, ItemError, "This session has no workspace to add a folder to. Attach one: /workspace general|coding <dir>")
+				return
+			}
+		}
 		if !ok || mode == types.WorkspaceModeNone {
-			AddLocalMessage(a.state, ItemError, "Usage: /workspace [general|coding] [dir]")
+			AddLocalMessage(a.state, ItemError, "Usage: "+workspaceUsage)
 			return
 		}
 		restDir := strings.TrimSpace(raw[len(modeStr):])
 		if len(restDir) >= 2 && ((restDir[0] == '"' && restDir[len(restDir)-1] == '"') || (restDir[0] == '\'' && restDir[len(restDir)-1] == '\'')) {
 			restDir = restDir[1 : len(restDir)-1]
+		}
+		if restDir == "" && add {
+			AddLocalMessage(a.state, ItemError, "Specify the folder to add: /workspace add <dir>")
+			return
 		}
 		if restDir == "" && len(a.state.Roots) == 0 {
 			AddLocalMessage(a.state, ItemError, fmt.Sprintf("Specify a directory path: /workspace %s <dir>", mode))
@@ -858,6 +870,9 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 				return
 			}
 			folders = []string{abs}
+			if add {
+				folders = append(types.RootPaths(a.state.Roots), abs)
+			}
 		}
 		go func() {
 			_, err := a.opts.Manager.UpdateWorkspace(a.appCtx, activeID, folders, mode)
