@@ -154,3 +154,53 @@ func TestDisposeLeavesNoSessionBehind(t *testing.T) {
 		t.Errorf("expected only the session saved before, got %+v, %v", list, err)
 	}
 }
+
+func TestSummarizeKeepsTitleAfterRollbackToRoot(t *testing.T) {
+	ctx := t.Context()
+	mgr := NewSessionManager(ManagerOptions{
+		Registry:       makeServerScriptedRegistry(provider.NewScriptedProvider([]provider.ScriptStep{{Text: "first reply"}, {Text: "second reply"}}, "mock")),
+		Provider:       "mock",
+		DefaultFolders: []string{t.TempDir()},
+	})
+	defer func() { _ = mgr.Dispose(ctx) }()
+
+	ms, err := mgr.Create(ctx, CreateSessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.Session.Send(ctx, "alpha question"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Summarize(ms).Title; got != "alpha question" {
+		t.Fatalf("before rollback: Title = %q, want %q", got, "alpha question")
+	}
+
+	if _, err := mgr.Rollback(ctx, ms.ID, RollbackSessionOptions{
+		Scope: types.RollbackConversation,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(ms.Session.History()); got != 0 {
+		t.Fatalf("expected empty active history after rollback to root, got %d", got)
+	}
+	if got := mgr.Summarize(ms).Title; got != "alpha question" {
+		t.Errorf("after rollback to root: Summarize Title = %q, want %q", got, "alpha question")
+	}
+	listed, err := mgr.List()
+	if err != nil || len(listed.Sessions) != 1 || listed.Sessions[0].Title != "alpha question" {
+		t.Errorf("after rollback to root: List = %+v, %v", listed.Sessions, err)
+	}
+
+	if err := ms.Session.Send(ctx, "later question"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Summarize(ms).Title; got != "alpha question" {
+		t.Errorf("after later Send: Summarize Title = %q, want %q", got, "alpha question")
+	}
+	if err := ms.Session.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.Summarize(ms).Title; got != "alpha question" {
+		t.Errorf("after Clear: Summarize Title = %q, want %q", got, "alpha question")
+	}
+}
