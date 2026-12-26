@@ -231,6 +231,9 @@ func GraphemeWidth(grapheme string) int {
 
 // StripSGR removes SGR styling sequences (`ESC[...m`).
 func StripSGR(text string) string {
+	if strings.IndexByte(text, '\x1b') < 0 {
+		return text
+	}
 	return sgrRe.ReplaceAllString(text, "")
 }
 
@@ -246,7 +249,6 @@ func VisibleWidth(text string) int {
 type sgrState struct {
 	boldDim string
 	italic  string
-	inverse string
 	fg      string
 	bg      string
 }
@@ -285,10 +287,6 @@ func (s *sgrState) applyParams(paramsText string) {
 			s.italic = "3"
 		case code == 23:
 			s.italic = ""
-		case code == 7:
-			s.inverse = "7"
-		case code == 27:
-			s.inverse = ""
 		case (code >= 30 && code <= 37) || (code >= 90 && code <= 97):
 			s.fg = strconv.Itoa(code)
 		case code == 39:
@@ -332,9 +330,6 @@ func (s sgrState) format() string {
 	if s.italic != "" {
 		codes = append(codes, s.italic)
 	}
-	if s.inverse != "" {
-		codes = append(codes, s.inverse)
-	}
 	if s.fg != "" {
 		codes = append(codes, s.fg)
 	}
@@ -348,12 +343,12 @@ func (s sgrState) format() string {
 }
 
 func (s sgrState) active() bool {
-	return s.boldDim != "" || s.italic != "" || s.inverse != "" || s.fg != "" || s.bg != ""
+	return s.boldDim != "" || s.italic != "" || s.fg != "" || s.bg != ""
 }
 
 // TruncateWidth truncates an SGR-styled single line so its visible width never exceeds maxWidth.
 // Appends RESET if any styling was present before truncation.
-func TruncateWidth(text string, maxWidth int, customEllipsis ...string) string {
+func TruncateWidth(text string, maxWidth int) string {
 	capW := max(0, maxWidth)
 	if capW == 0 {
 		return ""
@@ -361,17 +356,7 @@ func TruncateWidth(text string, maxWidth int, customEllipsis ...string) string {
 	if VisibleWidth(text) <= capW {
 		return text
 	}
-	ellipsis := "…"
-	if len(customEllipsis) > 0 {
-		ellipsis = customEllipsis[0]
-	}
-	ellipsisW := VisibleWidth(ellipsis)
-	target := capW
-	keepEllipsis := false
-	if ellipsisW <= capW {
-		target = capW - ellipsisW
-		keepEllipsis = true
-	}
+	target := capW - 1 // the rest is for the "…"
 
 	var out strings.Builder
 	w := 0
@@ -383,9 +368,7 @@ func TruncateWidth(text string, maxWidth int, customEllipsis ...string) string {
 		for _, g := range SegmentGraphemes(chunk) {
 			gw := GraphemeWidth(g)
 			if w+gw > target {
-				if keepEllipsis {
-					out.WriteString(ellipsis)
-				}
+				out.WriteString("…")
 				if sawSgr {
 					out.WriteString(RESET)
 				}
@@ -403,9 +386,7 @@ func TruncateWidth(text string, maxWidth int, customEllipsis ...string) string {
 	for _, g := range SegmentGraphemes(tail) {
 		gw := GraphemeWidth(g)
 		if w+gw > target {
-			if keepEllipsis {
-				out.WriteString(ellipsis)
-			}
+			out.WriteString("…")
 			if sawSgr {
 				out.WriteString(RESET)
 			}
@@ -423,13 +404,16 @@ func TruncateWidth(text string, maxWidth int, customEllipsis ...string) string {
 // WrapStyledLine wraps a single SGR-styled line (no newlines) into physical lines
 // whose visible width never exceeds width, carrying active SGR styles cleanly across breaks.
 func WrapStyledLine(line string, width int) []string {
-	var sgr sgrState
-	return wrapStyledLine(line, width, &sgr)
+	return wrapStyledLine(line, width, false)
 }
 
-// wrapStyledLine wraps one line, starting with the styles in sgr and leaving in
-// it the styles still open at the end of the line.
-func wrapStyledLine(line string, width int, sgr *sgrState) []string {
+// WrapWords is WrapStyledLine for prose: it breaks after a space or a wide (CJK) character where the line has one,
+// and inside a word only if the word alone is too long.
+func WrapWords(line string, width int) []string {
+	return wrapStyledLine(line, width, true)
+}
+
+func wrapStyledLine(line string, width int, words bool) []string {
 	maxW := max(1, width)
 	if line == "" {
 		return []string{""}
@@ -437,11 +421,27 @@ func wrapStyledLine(line string, width int, sgr *sgrState) []string {
 
 	var out []string
 	var cur strings.Builder
-	curW := 0
-	cur.WriteString(sgr.format())
-	lineHasSgr := cur.Len() > 0
+	var sgr sgrState // what is open at the end of cur
+	curW, lineHasSgr := 0, false
+	// The last place in cur where a line of words may end: its length in bytes and columns, and the styles open there.
+	breakLen, breakW := 0, 0
+	var breakSgr sgrState
 
 	pushLine := func() {
+		if whole := cur.String(); breakLen > 0 && breakLen < len(whole) {
+			head, rest := whole[:breakLen], whole[breakLen:]
+			if breakSgr.active() {
+				head += RESET
+			}
+			out = append(out, head)
+			reopen := breakSgr.format()
+			cur.Reset()
+			cur.WriteString(reopen + rest)
+			curW -= breakW
+			breakLen = 0
+			return // rest may hold more styles: lineHasSgr stays
+		}
+		breakLen = 0
 		if lineHasSgr && sgr.active() {
 			out = append(out, cur.String()+RESET)
 		} else {
@@ -457,11 +457,19 @@ func wrapStyledLine(line string, width int, sgr *sgrState) []string {
 	consumePlain := func(plain string) {
 		for _, g := range SegmentGraphemes(plain) {
 			gw := GraphemeWidth(g)
+			if words && g == " " && curW >= maxW {
+				breakLen = 0
+				pushLine() // the space is where the line ends
+				continue
+			}
 			if curW > 0 && curW+gw > maxW {
 				pushLine()
 			}
 			cur.WriteString(g)
 			curW += gw
+			if words && (g == " " || gw == 2) {
+				breakLen, breakW, breakSgr = cur.Len(), curW, sgr
+			}
 		}
 	}
 
@@ -485,18 +493,6 @@ func wrapStyledLine(line string, width int, sgr *sgrState) []string {
 		} else {
 			out = append(out, cur.String())
 		}
-	}
-	return out
-}
-
-// WrapStyledText wraps multi-line SGR-styled text to width. A style opened on one
-// line stays in effect on the following lines until the text closes it.
-func WrapStyledText(text string, width int) []string {
-	lines := strings.Split(text, "\n")
-	out := make([]string, 0, len(lines))
-	var sgr sgrState
-	for _, line := range lines {
-		out = append(out, wrapStyledLine(line, width, &sgr)...)
 	}
 	return out
 }

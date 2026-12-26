@@ -2,6 +2,7 @@ package tui
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -45,7 +46,7 @@ func styleInline(text string, style Style) string {
 			rel := strings.IndexByte(text[i+1:], '`')
 			if rel > 0 {
 				end := i + 1 + rel
-				out.WriteString(style.Cyan(text[i+1 : end]))
+				out.WriteString(style.Blue(text[i+1 : end]))
 				i = end + 1
 				continue
 			}
@@ -122,19 +123,34 @@ func renderLine(out []string, line string, open, maxW int, style Style) ([]strin
 	if isHorizontalRule(trimmed) {
 		return append(out, style.Dim(strings.Repeat("─", min(40, maxW)))), 0
 	}
-	var styled string
+	var styled, prefix string
 	if m := headingRe.FindStringSubmatch(trimmed); len(m) > 0 {
 		styled = style.Bold(styleInline(m[2], style))
 	} else if m := quoteRe.FindStringSubmatch(line); len(m) > 0 {
-		styled = style.Dim("│ ") + style.Italic(styleInline(m[1], style))
+		prefix, styled = style.Dim("│ "), style.Italic(styleInline(m[1], style))
 	} else if m := ulRe.FindStringSubmatch(line); len(m) > 0 {
-		styled = m[1] + style.Blue("•") + " " + styleInline(m[2], style)
+		prefix, styled = m[1]+style.Blue("•")+" ", styleInline(m[2], style)
 	} else if m := olRe.FindStringSubmatch(line); len(m) > 0 {
-		styled = m[1] + style.Blue(m[2]) + " " + styleInline(m[3], style)
+		prefix, styled = m[1]+style.Blue(m[2])+" ", styleInline(m[3], style)
 	} else {
 		styled = styleInline(line, style)
 	}
-	return append(out, WrapStyledLine(styled, maxW)...), 0
+	return appendHanging(out, prefix, styled, maxW), 0
+}
+
+// appendHanging wraps text behind prefix, with the lines that follow the first one indented as far.
+func appendHanging(out []string, prefix, text string, width int) []string {
+	indent := VisibleWidth(prefix)
+	if indent > width/2 {
+		return append(out, WrapWords(prefix+text, width)...)
+	}
+	for i, line := range WrapWords(text, width-indent) {
+		if i > 0 {
+			prefix = strings.Repeat(" ", indent)
+		}
+		out = append(out, prefix+line)
+	}
+	return out
 }
 
 // RenderMarkdown formats sanitized Markdown blocks for terminal display,
@@ -164,11 +180,11 @@ type streamingMarkdown struct {
 	fenceLen int
 }
 
-// appendTo appends the lines RenderMarkdown would give for raw.
-func (s *streamingMarkdown) appendTo(out []string, raw string) []string {
+// render returns the lines RenderMarkdown would give for raw.
+func (s *streamingMarkdown) render(raw string) []string {
 	// An escape sequence can run over several lines, so such a text can only be cleaned as a whole.
 	if strings.Contains(raw, "\x1b") {
-		return append(out, RenderMarkdown(raw, s.width, s.style)...)
+		return RenderMarkdown(raw, s.width, s.style)
 	}
 	if !strings.HasPrefix(raw, s.finished) {
 		s.finished, s.lines, s.fenceLen = "", nil, 0
@@ -185,9 +201,9 @@ func (s *streamingMarkdown) appendTo(out []string, raw string) []string {
 	}
 	rest := SanitizeTerminalText(raw[end:])
 	if end == 0 && rest == "" {
-		return out
+		return nil
 	}
-	out = append(out, s.lines...)
+	out := slices.Clone(s.lines) // s.lines goes on from the finished lines
 	fenceLen := s.fenceLen
 	for line := range strings.SplitSeq(rest, "\n") {
 		out, fenceLen = renderLine(out, line, fenceLen, maxW, s.style)

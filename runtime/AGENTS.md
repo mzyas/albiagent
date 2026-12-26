@@ -1,6 +1,6 @@
 # Albiagent Go Runtime (`runtime/`)
 
-> Albiagent 的内核：Go Agent Runtime。包含契约夹具、`vault`、`store`、`provider`、`core`、`tools`/`Skills`/`MCP`/子代理、`server`、自研轻量化主屏幕 `tui` 及 `keys` / `sessions` / `--prompt` / `--web` / `--tui` CLI。它是唯一的内核实现（早先的 TypeScript 内核已经移除，历史里能找到）。
+> Albiagent 的内核：Go Agent Runtime。包含契约夹具、`vault`、`store`、`provider`、`core`、`tools`/`Skills`/`MCP`/子代理、`server`、自研全屏 `tui` 及 `keys` / `sessions` / `--prompt` / `--web` / `--tui` CLI。它是唯一的内核实现（早先的 TypeScript 内核已经移除，历史里能找到）。
 
 ## 模块划分
 
@@ -17,7 +17,7 @@
 | `internal/tools`    | 编码工具、多核线性时间 RE2 `grep`、流式 `run_command`（Job Object/PGID）及 stdio/HTTP MCP 客户端                                                                                                                           | Phase 3                                                    |
 | `internal/snapshot` | 会话外部工作区快照与原子回滚引擎（Git 隔离影子对象库 + 非 Git 写前镜像回退 + 内置 `builtin.snapshot` 编排插件）                                                                                                            | Phase 3                                                    |
 | `internal/server`   | `127.0.0.1` + Host/Token 安全层、`SessionManager`、`ManagerPlugin`/`ManagerHost`、`Fork`/`Rollback` 编排 API、只读 git `Workspace`、`//go:embed` 单文件面板                                                                | Phase 4                                                    |
-| `internal/tui`      | 自研轻量化主屏幕流式 + ANSI 行级差分渲染 TUI（`TerminalIO` 抽象）                                                                                                                                                          | Phase 5                                                    |
+| `internal/tui`      | 自研全屏 TUI：备用屏幕、单元格画布、按行差分（`TerminalIO` 抽象）                                                                                                                                                          | Phase 5                                                    |
 | `desktop/`          | Wails v2 桌面壳：进程内跑内核，窗口里显示 `packages/panel`；独立 Go 模块，细节见 [desktop/AGENTS.md](desktop/AGENTS.md)                                                                                                    | 独立模块（`go test ./...` 不含它）                         |
 | `testdata/golden/`  | 黄金夹具：固定当前的磁盘格式（vault、`providers.json`、会话、Artifact）。冻结的文件，改格式才改它                                                                                                                          | Phase 0                                                    |
 
@@ -49,7 +49,7 @@
   - 建出多目录会话有两条路：面板（`POST /sessions` 和 `POST /sessions/:id/workspace` 的 `folders`）和重复的 `--cwd`。TUI 的 `/workspace` 一次只挂一个，`/new` 沿用当前会话的全部目录。
   - 没指定目录的新会话用 `ManagerOptions.DefaultFolders` 和 `DefaultWorkspaceMode`。这由内核决定：面板要默认值就发空的 `POST /sessions`，`GET /sessions` 里的 `defaultFolders` 只用来填对话框。
   - 是不是同一组目录由 `types.SameFolders` 判断，不看顺序；`--continue` 用它找会话（`store.Latest`），所以不会接上还用着别的目录的会话。接上之后按保存的顺序，不按 `--cwd` 的顺序。`albiagent sessions` 则按单个目录筛选（`ListFilter.Folder`），多目录会话在它的每个目录下都列出来。
-  - 给人看的目录列表都用 `types.ListRoots`（路径；名字和路径最后一段不同时附上名字）。TUI 的状态栏例外，只写第一个的名字和 `+N`，和面板顶栏一样：全写出来会把后面的“运行中”“待审批”挤出屏幕。
+  - 给人看的目录列表都用 `types.ListRoots`（路径；名字和路径最后一段不同时附上名字）。TUI 的页脚例外，放不下时只写第一个的名字和 `+N`，和面板顶栏一样：全写出来会把按键提示挤出屏幕。
   - `/workspace/*` 路由和 TUI 的 `@` 补全都用 `server.Workspace`，收发的路径和工具写法一样。它只用 `tools.FindWorkspaceRoot` 找到目录，后面的检查在 `folderView.relative` 里，因为 diff 要能显示链接本身。文件列表按目录路径缓存（`Workspaces`），几个会话共用。问几个目录时，有一个出错不影响其余的，全部出错才算失败。
 - **文件工具不整个读大文件**：`read_file` / `edit_file` 用 `tools.readFileHead` 限量读，打开前先拒绝非普通文件（打开 FIFO 会一直等）。
 - **工作区模式与单向升级**：`WorkspaceMode`（`none` / `general` / `coding`）定义在 `internal/types`：`none` 仅保留非工作区内置工具，`general` 挂载 `CreateWorkspacePack`（5 个沙盒路径工具）并加载目录 `AGENTS.md` 与 `Skills`，`coding` 再叠加 `CreateExecPack`（`run_command`）。空闲时 `Session.ConfigureWorkspace` 与 `POST /sessions/:id/workspace`（及 TUI `/workspace`）只允许单向挂载或升级（`none -> general|coding`、`general -> coding`）并发 `EventWorkspaceChanged`；`store` 在 `cwd` 为空时不调 `filepath.Abs("")` 避免回落到进程目录。CLI 支持 `--workspace-mode` / `--no-workspace`；`POST /workspace/open` 仅对工作区内通过 `tools.ResolveInside` 与符号链接目标双检的普通 HTML 文件放行，其余 `POST /workspace/*` 路由维持 404。
@@ -99,8 +99,11 @@
 
 ## 性能约定
 
+- **TUI 每帧画整个屏幕**：各视图（`view_*.go`、`overlay.go`）往 `canvas` 里画，超出给它的区域就截掉，所以一个面板的内容再长也不会挤坏别的面板；`ScreenRenderer` 只写变了的行。区域在 `arrange` 里分，窄屏或矮屏先舍掉侧栏和提示。颜色只从 `theme.go` 拿，和面板的 Smoked Acrylic 主题一致。
+- **TUI 只有一个 goroutine 碰状态**：慢的事（git、会话列表、打开会话）用 `background` 或 `load` 放到后台，它们返回的函数回到主循环里执行；加载的内容属于某个会话时用 `whileActive` 包住，切走以后就不会写进别的会话。
+- **审批的按键只回答屏幕上看得到的那个请求**：审批卡片固定在对话底部，不跟着滚动；放不下时必须写明还有多少行没显示，`v` 能看到全部。看不到请求时（`requestInSight`）`Ctrl+Y` 先把它显示出来，不直接批准；请求换了，为上一个打开的 diff 和全文窗口要关掉（`followPending`）。算不出 diff 就显示模型发来的原始参数，别猜。
 - **流式文本不要用 `+=` 累积**：Go 字符串不可变，每个 delta 都 `s += delta` 会把已收到的全文复制一遍，长回答下是 O(n²)。用 `strings.Builder`，参考 `internal/core` 的 `liveBuffer` 与 `internal/tui` 的 `appendStreamed`；两处各有分配量测试防回归。
-- **流式回答只排新增部分**：TUI 动态区里的回答用 `internal/tui` 的 `streamingMarkdown`，渲染器只测量会显示出来的行。给 `markdown.go` 加跨行语法时要一起带上它保存的状态，否则流式画面会和整段渲染不一致。
+- **流式回答只排新增部分**：TUI 对话里正在输出的回答用 `internal/tui` 的 `streamingMarkdown`，已经定下来的条目缓存自己的行（`ChatItem.settled`），每帧只画看得见的行。已定条目里还会变的东西都要写进 `settledLook`，否则会一直显示旧的行。给 `markdown.go` 加跨行语法时要一起带上它保存的状态，否则流式画面会和整段渲染不一致。
 - **只要流的结尾时不要处理全文**：子代理进度、工具实时输出这类定长尾部用 `core.LastRunes`（只读末尾），不要 `[]rune(全文)`；逐块合并的文本同样用 `strings.Builder`。
 
 ## 命令

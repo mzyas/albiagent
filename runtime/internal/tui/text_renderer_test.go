@@ -2,7 +2,6 @@ package tui
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +9,18 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/core"
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
+
+// open is the escape sequence that starts text in this color.
+func (c rgb) open() string { return "\x1b[" + c.sgr(false, true) + "m" }
+
+// textOf is what the rows say, one line each.
+func textOf(rows []row) string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = strings.TrimRight(StripSGR(r.text+" "+r.right), " ")
+	}
+	return strings.Join(out, "\n")
+}
 
 func TestSanitizeTerminalText(t *testing.T) {
 	malicious := "hello\x1b]52;c;c2VjcmV0\x07 \x1b[2J\x1b[Hworld\x1bPfoo\x1b\\\u009b31m\x00\x08\r\n中文\tok"
@@ -58,20 +69,11 @@ func TestWrapStyledLine(t *testing.T) {
 	if got := StripSGR(strings.Join(wrapped, "")); got != "你好世界hello end" {
 		t.Fatalf("wrapped text corrupted: %q", got)
 	}
-	if !strings.Contains(wrapped[0], "\x1b[34m") || !strings.HasSuffix(wrapped[0], "\x1b[0m") {
+	if !strings.Contains(wrapped[0], colWorking.open()) || !strings.HasSuffix(wrapped[0], "\x1b[0m") {
 		t.Fatalf("first line did not open/reset SGR cleanly: %q", wrapped[0])
 	}
-	if !strings.HasPrefix(wrapped[1], "\x1b[34m") {
+	if !strings.HasPrefix(wrapped[1], colWorking.open()) {
 		t.Fatalf("continuation line did not reopen SGR: %q", wrapped[1])
-	}
-}
-
-func TestWrapStyledTextCarriesStyleAcrossLines(t *testing.T) {
-	style := CreateStyle(true)
-	got := WrapStyledText(style.Dim("one\ntwo\nthree"), 80)
-	want := []string{"\x1b[2mone" + RESET, "\x1b[2mtwo" + RESET, "\x1b[2mthree\x1b[22m"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("style lost after a newline: %q", got)
 	}
 }
 
@@ -105,70 +107,31 @@ func TestFormatHelpTextAlignsSummaries(t *testing.T) {
 	}
 }
 
-func TestScreenRendererDiffCommitClampResize(t *testing.T) {
-	term := NewMemoryTerminalIO(MemoryTerminalOptions{Columns: 40, Rows: 6})
+func TestScreenRendererWritesOnlyTheRowsThatChanged(t *testing.T) {
+	term := NewMemoryTerminalIO(MemoryTerminalOptions{Columns: 40, Rows: 3})
 	renderer := NewScreenRenderer(term)
-
-	// Frame 1: initial live zone
-	renderer.Render(RenderFrame{
-		LiveLines: []string{"line 0", "line 1", "> hi"},
-		Cursor:    &CursorPos{Row: 2, Col: 4},
-	})
-	firstOut := term.Output()
-	if !strings.Contains(firstOut, BSU) || !strings.Contains(firstOut, ESU) {
-		t.Fatalf("missing BSU/ESU in initial render: %q", firstOut)
+	draw := func(col int, lines ...string) string {
+		term.ClearWrites()
+		renderer.Render(RenderFrame{Lines: lines, Cursor: &CursorPos{Row: 2, Col: col}})
+		return term.Output()
 	}
-	if !strings.Contains(firstOut, "line 0\nline 1\n> hi") {
-		t.Fatalf("unexpected initial live output: %q", firstOut)
+	first := draw(4, "line 0", "line 1", "> hi")
+	if !strings.HasPrefix(first, BSU) || !strings.HasSuffix(first, ESU) || screenOf(first) != "line 0\nline 1\n> hi" {
+		t.Fatalf("first frame: %q", first)
 	}
-
-	// Frame 2: only line 1 changed -> line 0 and line 2 should not be rewritten
-	term.ClearWrites()
-	renderer.Render(RenderFrame{
-		LiveLines: []string{"line 0", "line 1 updated", "> hi"},
-		Cursor:    &CursorPos{Row: 2, Col: 4},
-	})
-	diffOut := term.Output()
-	if strings.Contains(diffOut, "line 0") || !strings.Contains(diffOut, "line 1 updated") || strings.Contains(diffOut, "> hi") {
-		t.Fatalf("unexpected line-level diff output: %q", diffOut)
+	if out := draw(4, "line 0", "line 1 updated", "> hi"); strings.Contains(out, "line 0") || !strings.Contains(out, "line 1 updated") || strings.Contains(out, "> hi") {
+		t.Fatalf("one changed row: %q", out)
 	}
-
-	// Frame 3: cursor-only update -> no text lines rewritten
-	term.ClearWrites()
-	renderer.Render(RenderFrame{
-		LiveLines: []string{"line 0", "line 1 updated", "> hi"},
-		Cursor:    &CursorPos{Row: 2, Col: 3},
-	})
-	cursorOut := term.Output()
-	if strings.Contains(cursorOut, "line 1") || !strings.Contains(cursorOut, "\r\x1b[3C") {
-		t.Fatalf("unexpected cursor-only output: %q", cursorOut)
+	if out := draw(4, "line 0", "line 1 updated", "> hi"); out != "" {
+		t.Fatalf("nothing changed, but %q was written", out)
 	}
-
-	// Frame 4: commitLines emitted into scrollback and live zone clamped to rows - 1 = 5
-	term.ClearWrites()
-	renderer.Render(RenderFrame{
-		CommitLines: []string{"committed entry"},
-		LiveLines:   []string{"a", "b", "c", "d", "e", "f", "g"},
-		Cursor:      &CursorPos{Row: 6, Col: 1},
-	})
-	commitOut := term.Output()
-	if !strings.Contains(commitOut, "\r\x1b[Jcommitted entry\n") || !strings.Contains(commitOut, "… (3 lines above)") || strings.Contains(commitOut, "\na\n") {
-		t.Fatalf("unexpected commit/clamp output: %q", commitOut)
+	if out := draw(3, "line 0", "line 1 updated", "> hi"); strings.Contains(out, "line") || !strings.Contains(out, "\x1b[3;4H") {
+		t.Fatalf("only the cursor moved: %q", out)
 	}
-
-	// Frame 5: resize triggers clean full redraw with new width
-	term.ClearWrites()
-	term.Resize(20, 6)
-	renderer.Render(RenderFrame{
-		LiveLines: []string{"01234567890123456789012345"},
-		Cursor:    &CursorPos{Row: 0, Col: 2},
-	})
-	resizeOut := term.Output()
-	if !strings.Contains(resizeOut, "\r\x1b[J") || !strings.Contains(resizeOut, "0123456789012345678…") {
-		t.Fatalf("unexpected resize output: %q", resizeOut)
+	term.Resize(20, 2)
+	if out := draw(0, "a", "b"); !strings.Contains(out, "\x1b[2J") || screenOf(out) != "a\nb" {
+		t.Fatalf("after a resize: %q", out)
 	}
-
-	renderer.Finalize()
 }
 
 func TestSanitizeInlineAndHeightShrink(t *testing.T) {
@@ -179,7 +142,7 @@ func TestSanitizeInlineAndHeightShrink(t *testing.T) {
 
 	qLines := FormatQueuesStrip(core.QueuesSnapshot{
 		Steer: []types.QueuedInput{{ID: "1", Kind: types.QueueSteer, Text: "line1\nline2", At: 1}},
-	}, 80, style)
+	}, style)
 	if len(qLines) != 1 || strings.Contains(qLines[0], "\n") {
 		t.Fatalf("unexpected queue strip lines: %v", qLines)
 	}
@@ -191,22 +154,6 @@ func TestSanitizeInlineAndHeightShrink(t *testing.T) {
 		t.Fatal("path tool summary leaked newline")
 	}
 
-	// Height-only shrink clamps upward cursor movement to rows - 1.
-	term := NewMemoryTerminalIO(MemoryTerminalOptions{Columns: 40, Rows: 20})
-	renderer := NewScreenRenderer(term)
-	lines15 := make([]string, 15)
-	for i := range lines15 {
-		lines15[i] = fmt.Sprintf("row-%d", i)
-	}
-	renderer.Render(RenderFrame{LiveLines: lines15, Cursor: &CursorPos{Row: 14, Col: 0}})
-	term.ClearWrites()
-	term.Resize(40, 8)
-	renderer.Render(RenderFrame{LiveLines: []string{"injected\nline", "bottom"}, Cursor: &CursorPos{Row: 1, Col: 0}})
-	shrinkOut := term.Output()
-	if !strings.Contains(shrinkOut, "\x1b[7A") || strings.Contains(shrinkOut, "\x1b[14A") || !strings.Contains(shrinkOut, "injected line") {
-		t.Fatalf("unexpected height shrink output: %q", shrinkOut)
-	}
-	renderer.Finalize()
 }
 
 func TestRenderMarkdownGlobsMathFencesItalics(t *testing.T) {
@@ -229,66 +176,42 @@ func TestRenderMarkdownGlobsMathFencesItalics(t *testing.T) {
 	}
 }
 
-// The renderer cuts what does not fit from the top, which is where the header is.
-func TestApprovalBannerKeepsHeaderAndKeysWhenThereIsHardlyAnyRoom(t *testing.T) {
-	style := CreateStyle(false)
-	input, _ := json.Marshal(map[string]any{"command": "one\ntwo\nthree"})
-	req := &ApprovalRequest{ID: "a3", Name: "run_command", Input: input, Risk: core.RiskExec, ScopeKey: "tool:run_command"}
-	for _, width := range []int{80, 40} {
-		full := FormatApprovalBanner(req, 1, true, width, style, 100).Lines
-		keys := full[6:] // after the rule, the header, the label and the three command lines
-		if (len(keys) > 1) != (width == 40) {
-			t.Fatalf("width %d: expected only the narrow width to wrap the answer keys, got %q", width, keys)
-		}
-		for maxRows := len(keys) + 1; maxRows <= len(full); maxRows++ {
-			banner := FormatApprovalBanner(req, 1, true, width, style, maxRows)
-			has := func(part string) bool {
-				return slices.ContainsFunc(banner.Lines, func(l string) bool { return strings.Contains(l, part) })
+// However little room there is, the card says what is asked and which keys answer, and when it leaves something out.
+func TestApprovalCardNeverHidesThatSomethingIsMissing(t *testing.T) {
+	command := func(text string) *ApprovalRequest {
+		input, _ := json.Marshal(map[string]any{"command": text})
+		return &ApprovalRequest{ID: "a", Name: "run_command", Input: input, Risk: core.RiskExec, ScopeKey: "tool:run_command"}
+	}
+	edit, _ := json.Marshal(map[string]any{"path": "src/" + strings.Repeat("deep/", 12) + "foo.ts", "old_string": "one\ntwo", "new_string": "a\nb\nc\nd-end"})
+	for name, req := range map[string]*ApprovalRequest{
+		"short":  command("one\ntwo\nlast-end"),
+		"long":   command(strings.Repeat("echo step\n", 40) + "last-end"),
+		"wide":   command("echo " + strings.Repeat("x", 3000) + " last-end"),
+		"edit":   {ID: "e", Name: "edit_file", Input: edit, Risk: core.RiskWrite},
+		"reason": {ID: "r", Name: "run_command", Input: json.RawMessage(`{"command":"last-end"}`), Risk: core.RiskExec, Reason: strings.Repeat("because of this ", 30)},
+	} {
+		for _, mode := range []answerMode{answerByLetter, answerByCtrl} {
+			for _, width := range []int{30, 44, 76, 120} {
+				for most := 6; most < 40; most++ {
+					rows, complete := approvalCard(req, 1, mode, width, frameInfo{}, most)
+					text := textOf(rows)
+					if !strings.Contains(text, "needs you") || !strings.Contains(text, "Allow") || !strings.Contains(text, "Deny") {
+						t.Fatalf("%s, %d x %d: no title or keys:\n%s", name, width, most, text)
+					}
+					if len(rows) > most {
+						t.Fatalf("%s, %d x %d: %d rows", name, width, most, len(rows))
+					}
+					if complete != strings.Contains(strings.ReplaceAll(text, "\n", ""), "end") || complete == strings.Contains(text, "shows the whole") {
+						t.Fatalf("%s, %d x %d: complete is %v:\n%s", name, width, most, complete, text)
+					}
+					for _, r := range rows {
+						if w := VisibleWidth(r.text) + 2*r.pad; r.bg == "" && r.right == "" && w > width && !strings.Contains(r.text, "shows the whole") {
+							t.Fatalf("%s: a row of %d columns in %d: %q", name, w, width, r.text)
+						}
+					}
+				}
 			}
-			hint := has("Full request printed above")
-			if len(banner.Lines) > maxRows || !has("Approval required") ||
-				!slices.Equal(banner.Lines[len(banner.Lines)-len(keys):], keys) ||
-				hint != (!banner.Complete && maxRows >= len(keys)+2) {
-				t.Fatalf("width %d, %d rows: %q", width, maxRows, banner.Lines)
-			}
 		}
-	}
-}
-
-func TestFormatApprovalBanner(t *testing.T) {
-	style := CreateStyle(false)
-	cmdParts := make([]string, 10)
-	cmdParts[0] = "rm -rf ./important"
-	for i := 1; i < 10; i++ {
-		cmdParts[i] = fmt.Sprintf("echo step %d", i)
-	}
-	cmdJSON, _ := json.Marshal(map[string]any{"command": strings.Join(cmdParts, "\n")})
-	cmdBanner := FormatApprovalBanner(&ApprovalRequest{
-		ID:    "a1",
-		Name:  "run_command",
-		Input: cmdJSON,
-		Risk:  core.RiskExec,
-	}, 1, true, 80, style, 100).Lines
-	if !slices.ContainsFunc(cmdBanner, func(l string) bool { return strings.Contains(l, "rm -rf ./important") }) ||
-		!slices.ContainsFunc(cmdBanner, func(l string) bool { return strings.Contains(l, "(+2 more lines)") }) {
-		t.Fatalf("unexpected run_command banner: %v", cmdBanner)
-	}
-
-	editJSON, _ := json.Marshal(map[string]any{
-		"path":       "src/foo.ts",
-		"old_string": "const dangerous = true;\nline2",
-		"new_string": "a\nb\nc\nd\ne\nf",
-	})
-	editBanner := FormatApprovalBanner(&ApprovalRequest{
-		ID:    "a2",
-		Name:  "edit_file",
-		Input: editJSON,
-		Risk:  core.RiskWrite,
-	}, 1, true, 80, style, 100).Lines
-	if !slices.ContainsFunc(editBanner, func(l string) bool { return strings.Contains(l, "- const dangerous = true;") }) ||
-		!slices.ContainsFunc(editBanner, func(l string) bool { return strings.Contains(l, "+ a") }) ||
-		!slices.ContainsFunc(editBanner, func(l string) bool { return strings.Contains(l, "(+2 more added)") }) {
-		t.Fatalf("unexpected edit_file banner: %v", editBanner)
 	}
 }
 
@@ -300,7 +223,7 @@ func TestApprovalOfACommandNamesItsFolder(t *testing.T) {
 		`{"command":"make"}`:                        "Command",
 	} {
 		body := ApprovalBody("run_command", json.RawMessage(input))
-		if body.Label != want || strings.ContainsAny(body.Label, "\x1b\n") || len(body.Sections) != 1 || body.Sections[0].Lines[0] != "make" {
+		if body.Label != want || strings.ContainsAny(body.Label, "\x1b\n") || len(body.Lines) != 1 || body.Lines[0] != "make" {
 			t.Errorf("%s: %+v, want the label %q", input, body, want)
 		}
 	}

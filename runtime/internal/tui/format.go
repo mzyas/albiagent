@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
 	"github.com/mzyas/albiagent/runtime/internal/types"
@@ -59,8 +57,19 @@ func FormatContextUsage(contextTokens, contextWindow int) string {
 	if contextWindow <= 0 {
 		return FormatTokens(contextTokens)
 	}
-	pct := min(999, int(math.Round(float64(contextTokens)/float64(contextWindow)*100.0)))
-	return fmt.Sprintf("%s/%s (%d%%)", FormatTokens(contextTokens), FormatTokens(contextWindow), pct)
+	return fmt.Sprintf("%s/%s (%d%%)", FormatTokens(contextTokens), FormatTokens(contextWindow), contextPercent(contextTokens, contextWindow))
+}
+
+func contextPercent(tokens, window int) int {
+	return min(999, int(math.Round(float64(tokens)/float64(window)*100.0)))
+}
+
+// plural is n with the word for that many.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		many = one
+	}
+	return strconv.Itoa(n) + " " + many
 }
 
 // ToolSummary extracts a safe single-line summary of tool invocation arguments.
@@ -74,7 +83,14 @@ func ToolSummary(input json.RawMessage) string {
 			firstLine, _, _ := strings.Cut(SanitizeTerminalText(cmd), "\n")
 			return sliceFirstRunes(SanitizeInlineText(firstLine), 120)
 		}
-		if p, ok := obj["path"].(string); ok {
+		p, hasPath := obj["path"].(string)
+		if pattern, ok := obj["pattern"].(string); ok {
+			if hasPath {
+				pattern += " in " + p
+			}
+			return sliceFirstRunes(SanitizeInlineText(pattern), 120)
+		}
+		if hasPath {
 			return SanitizeInlineText(p)
 		}
 	}
@@ -85,25 +101,19 @@ func ToolSummary(input json.RawMessage) string {
 	return sliceFirstRunes(SanitizeInlineText(raw), 120)
 }
 
-// ApprovalSection is one part of a request body; the approval box previews its head.
-type ApprovalSection struct {
-	Lines []string
-	Noun  string // "lines" | "removed" | "added"
-}
-
-// ApprovalBannerBody holds everything a request would run or write.
-type ApprovalBannerBody struct {
+// RequestBody holds everything a request would run or write.
+type RequestBody struct {
 	Label        string
-	Sections     []ApprovalSection
+	Lines        []string
 	Preformatted bool // a diff: every line starts with its "- " or "+ " marker
 }
 
 // ApprovalBody lays out run_command, write_file and edit_file in full, and any other input as indented JSON.
-func ApprovalBody(name string, input json.RawMessage) ApprovalBannerBody {
+func ApprovalBody(name string, input json.RawMessage) RequestBody {
 	var obj map[string]any
 	_ = json.Unmarshal(input, &obj)
-	text := func(label, raw string) ApprovalBannerBody {
-		return ApprovalBannerBody{Label: label, Sections: []ApprovalSection{{Lines: splitCleanLines(raw), Noun: "lines"}}}
+	text := func(label, raw string) RequestBody {
+		return RequestBody{Label: label, Lines: splitCleanLines(raw)}
 	}
 	switch name {
 	case "run_command":
@@ -123,17 +133,17 @@ func ApprovalBody(name string, input json.RawMessage) ApprovalBannerBody {
 		}
 	case "edit_file":
 		if p, ok := obj["path"].(string); ok {
-			side := func(key, marker, noun string) ApprovalSection {
+			side := func(key, marker string) []string {
 				raw, _ := obj[key].(string)
 				lines := strings.Split(SanitizeTerminalText(raw), "\n")
 				for i := range lines {
 					lines[i] = marker + lines[i]
 				}
-				return ApprovalSection{Lines: lines, Noun: noun}
+				return lines
 			}
-			return ApprovalBannerBody{
+			return RequestBody{
 				Label:        SanitizeInlineText(p),
-				Sections:     []ApprovalSection{side("old_string", "- ", "removed"), side("new_string", "+ ", "added")},
+				Lines:        append(side("old_string", "- "), side("new_string", "+ ")...),
 				Preformatted: true,
 			}
 		}
@@ -153,340 +163,45 @@ func splitCleanLines(raw string) []string {
 	return all
 }
 
+// tailLines returns the last lines of raw and how many come before them. Only the end is cleaned: raw can be long and
+// this is done on every frame while it grows.
 func tailLines(raw string, maxLines int) (lines []string, hidden int) {
-	all := splitCleanLines(raw)
-	if len(all) <= maxLines {
-		return all, 0
-	}
-	return all[len(all)-maxLines:], len(all) - maxLines
-}
-
-func formatToolCall(call *ToolCall, width int, style Style, verboseResult bool) []string {
-	var out []string
-	summary := ToolSummary(call.Input)
-	name := SanitizeInlineText(call.Name)
-
-	if call.Result == nil {
-		var statusParts []string
-		if call.Live != nil {
-			if call.Live.HasStatus && call.Live.Status != "" {
-				statusParts = append(statusParts, SanitizeInlineText(call.Live.Status))
-			}
-			if call.Live.Progress != nil {
-				statusParts = append(statusParts, fmt.Sprintf("%d%%", int(math.Round(*call.Live.Progress*100))))
-			}
-		}
-		extra := ""
-		if len(statusParts) > 0 {
-			extra = " " + style.Dim("("+strings.Join(statusParts, " · ")+")")
-		}
-		out = append(out, TruncateWidth(style.Blue("⠋")+" "+style.Bold(name)+" "+style.Dim(summary)+extra, width))
-		if call.Live != nil && call.Live.Text != "" {
-			lines, hidden := tailLines(call.Live.Text, 6)
-			if hidden > 0 {
-				out = append(out, style.Dim(fmt.Sprintf("  … (%d earlier lines)", hidden)))
-			}
-			for _, l := range lines {
-				out = append(out, WrapStyledLine(style.Dim("  │ "+l), width)...)
-			}
-		}
-		return out
-	}
-
-	icon := style.Green("✓")
-	if call.Result.IsError {
-		icon = style.Red("✗")
-	}
-	out = append(out, TruncateWidth(icon+" "+style.Bold(name)+" "+style.Dim(summary), width))
-	if call.Result.IsError || verboseResult {
-		maxLines := 8
-		if call.Result.IsError {
-			maxLines = 6
-		}
-		lines, hidden := tailLines(call.Result.Content, maxLines)
-		if len(lines) > 0 {
-			if hidden > 0 {
-				out = append(out, style.Dim(fmt.Sprintf("  … (%d earlier lines)", hidden)))
-			}
-			for _, l := range lines {
-				styled := style.Dim("  │ " + l)
-				if call.Result.IsError {
-					styled = style.Red("  │ " + l)
-				}
-				out = append(out, WrapStyledLine(styled, width)...)
-			}
+	const spare = 8 // for empty lines at the end, which do not count
+	head := len(raw)
+	for range maxLines + spare {
+		if head = strings.LastIndexByte(raw[:head], '\n'); head < 0 {
+			break
 		}
 	}
-	return out
-}
-
-// FormatCommittedItem formats a finalized conversation item for primary scrollback output.
-func FormatCommittedItem(item *ChatItem, width int, style Style) []string {
-	maxW := max(10, width)
-	switch item.Kind {
-	case ItemUser:
-		clean := SanitizeTerminalText(item.Text)
-		wrapped := WrapStyledText(clean, max(4, maxW-2))
-		out := make([]string, 0, len(wrapped)+2)
-		out = append(out, "")
-		if item.MsgKind == "insert" {
-			out = append(out, style.Dim("  [inserted]"))
-		}
-		for i, line := range wrapped {
-			prefix := "  "
-			if i == 0 {
-				if item.MsgKind == "insert" {
-					prefix = style.Bold(style.Blue("↳ "))
-				} else {
-					prefix = style.Bold(style.Blue("› "))
-				}
-			}
-			out = append(out, prefix+line)
-		}
-		return out
-	case ItemAssistant:
-		out := []string{""}
-		if rt := strings.TrimSpace(item.Reasoning); rt != "" {
-			out = append(out, style.dimThought(len([]rune(rt))))
-		}
-		if strings.TrimSpace(item.Text) != "" {
-			out = append(out, RenderMarkdown(item.Text, maxW, style)...)
-		}
-		if len(out) > 1 {
-			return out
-		}
-		return nil
-	case ItemTools:
-		var out []string
-		for _, call := range item.Calls {
-			out = append(out, formatToolCall(call, maxW, style, !item.Merge)...)
-		}
-		return out
-	case ItemNotice:
-		return WrapStyledText(style.Dim("· "+SanitizeTerminalText(item.Text)), maxW)
-	case ItemError:
-		return WrapStyledText(style.Red("✗ "+SanitizeTerminalText(item.Text)), maxW)
+	// An escape sequence can run over several lines, so such a text can only be cleaned as a whole.
+	if head > 0 && !strings.Contains(raw, "\x1b") {
+		lines = splitCleanLines(raw[head+1:])
+		// "\r" alone ends a line as well.
+		hidden = strings.Count(raw[:head+1], "\n") + strings.Count(raw[:head+1], "\r") - strings.Count(raw[:head+1], "\r\n")
 	}
-	return nil
-}
-
-func (s Style) dimThought(chars int) string {
-	return s.Dim(fmt.Sprintf("· thought (%d chars)", chars))
-}
-
-// appendLiveText appends the rendering of a streaming answer, keeping its finished lines on the
-// item: rendering the whole answer again on every frame made a long one stall the terminal.
-func appendLiveText(out []string, item *ChatItem, width int, style Style) []string {
-	if item.stream == nil || item.stream.width != width || item.stream.style != style {
-		item.stream = &streamingMarkdown{width: width, style: style}
+	if len(lines) < maxLines {
+		lines, hidden = splitCleanLines(raw), 0
 	}
-	return item.stream.appendTo(out, item.Text)
-}
-
-// FormatLiveItems formats streaming/in-progress items above the composer.
-func FormatLiveItems(items []*ChatItem, width int, style Style) []string {
-	maxW := max(10, width)
-	var out []string
-	for _, item := range items {
-		switch item.Kind {
-		case ItemAssistant:
-			hasReasoning := strings.TrimSpace(item.Reasoning) != ""
-			if hasReasoning {
-				lines, _ := tailLines(item.Reasoning, 4)
-				out = append(out, style.Dim("· thinking…"))
-				for _, l := range lines {
-					out = append(out, WrapStyledLine(style.Dim(style.Italic("  "+l)), maxW)...)
-				}
-			}
-			if item.Text != "" {
-				out = appendLiveText(out, item, maxW, style)
-			} else if !hasReasoning {
-				out = append(out, style.Blue("⠋ thinking…"))
-			}
-		case ItemTools:
-			for _, call := range item.Calls {
-				out = append(out, formatToolCall(call, maxW, style, !item.Merge)...)
-			}
-		default:
-			out = append(out, FormatCommittedItem(item, maxW, style)...)
-		}
+	if cut := len(lines) - maxLines; cut > 0 {
+		lines, hidden = lines[cut:], hidden+cut
 	}
-	return out
-}
-
-const (
-	previewLines     = 8
-	previewDiffLines = 4
-	// previewLineBytes is more than the approval box needs of any line; the rest only costs time on every frame.
-	previewLineBytes = 2000
-)
-
-// layout returns the request body, kept on the request because it can hold a whole file and the box is
-// redrawn on every frame.
-func (r *ApprovalRequest) layout() *ApprovalBannerBody {
-	if r.body == nil {
-		body := ApprovalBody(r.Name, r.Input)
-		r.body = &body
-	}
-	return r.body
-}
-
-func styleBodyLine(line string, body *ApprovalBannerBody, style Style) string {
-	text := "  │ " + line
-	switch {
-	case !body.Preformatted:
-		return text
-	case strings.HasPrefix(line, "- "):
-		return style.Red(text)
-	default:
-		return style.Green(text)
-	}
-}
-
-// ApprovalBanner is the box shown while a request waits for an answer.
-type ApprovalBanner struct {
-	Lines []string
-	// Complete is false when part of the request is missing from Lines: print FormatApprovalRequest above them.
-	Complete bool
-}
-
-// FormatApprovalBanner renders the approval box. It takes no more than maxRows rows (as long as the
-// header and the answer keys fit in them), so the renderer cannot cut those off.
-func FormatApprovalBanner(req *ApprovalRequest, pendingCount int, composerEmpty bool, width int, style Style, maxRows int) ApprovalBanner {
-	maxW := max(10, width)
-	more := ""
-	if pendingCount > 1 {
-		more = fmt.Sprintf(" (+%d more)", pendingCount-1)
-	}
-	header := style.Bold(style.Gold("⚠ Approval required")) + " " + style.Bold(SanitizeInlineText(req.Name)) + " " + style.Dim(fmt.Sprintf("[%s]%s", req.Risk, more))
-	top := []string{style.Gold(strings.Repeat("─", min(maxW, 60))), TruncateWidth(header, maxW)}
-
-	var actions []string
-	if composerEmpty {
-		actions = append(actions, style.Green("[y / Enter]")+" Allow once")
-		if req.ScopeKey != "" {
-			actions = append(actions, style.Gold("[a]")+" Allow for session")
-		}
-		actions = append(actions, style.Red("[n / Esc]")+" Deny")
-	} else {
-		actions = append(actions, style.Green("[Ctrl+Y]")+" Allow once", style.Red("[Ctrl+N]")+" Deny", style.Dim("(clear input for y/a/n)"))
-	}
-	keys := WrapStyledLine("  "+strings.Join(actions, "  "), maxW)
-
-	body := req.layout()
-	label := style.Dim("  " + body.Label + ":")
-	complete := VisibleWidth(header) <= maxW && VisibleWidth(label) <= maxW
-	var detail []string
-	if req.Reason != "" {
-		detail = append(detail, WrapStyledText(style.Dim("  "+SanitizeTerminalText(req.Reason)), maxW)...)
-	}
-	detail = append(detail, TruncateWidth(label, maxW))
-	limit := previewLines
-	if body.Preformatted {
-		limit = previewDiffLines
-	}
-	for _, section := range body.Sections {
-		for _, line := range section.Lines[:min(limit, len(section.Lines))] {
-			if len(line) > previewLineBytes {
-				cut := previewLineBytes
-				for !utf8.RuneStart(line[cut]) {
-					cut--
-				}
-				line, complete = line[:cut], false
-			}
-			detail = append(detail, WrapStyledLine(styleBodyLine(line, body, style), maxW)...)
-		}
-		if hidden := len(section.Lines) - limit; hidden > 0 {
-			complete = false
-			detail = append(detail, style.Dim(fmt.Sprintf("  … (+%d more %s)", hidden, section.Noun)))
-		}
-	}
-
-	fixed := len(top) + len(keys)
-	if complete && fixed+len(detail) <= maxRows {
-		return ApprovalBanner{Lines: slices.Concat(top, detail, keys), Complete: true}
-	}
-	hint := TruncateWidth(style.Gold("  ↑ Full request printed above"), maxW)
-	room := min(len(detail), max(0, maxRows-fixed-1))
-	lines := slices.Concat(top, detail[:room], []string{hint}, keys)
-	// On a very small screen the decorative rule goes first, then the hint (no detail is left by then).
-	if len(lines) > maxRows {
-		lines = lines[1:]
-	}
-	if len(lines) > maxRows {
-		lines = slices.Delete(lines, 1, 2)
-	}
-	return ApprovalBanner{Lines: lines}
-}
-
-// FormatApprovalRequest renders the whole request for the terminal's scrollback: nothing in it is shortened.
-func FormatApprovalRequest(req *ApprovalRequest, width int, style Style) []string {
-	maxW := max(10, width)
-	body := req.layout()
-	out := []string{""}
-	push := func(line string) { out = append(out, WrapStyledLine(line, maxW)...) }
-	push(style.Gold("⚠ Full request awaiting approval:") + " " + style.Bold(SanitizeInlineText(req.Name)) + " " + style.Dim(fmt.Sprintf("[%s]", req.Risk)))
-	if req.Reason != "" {
-		for line := range strings.SplitSeq(SanitizeTerminalText(req.Reason), "\n") {
-			push(style.Dim("  " + line))
-		}
-	}
-	push(style.Dim("  " + body.Label + ":"))
-	for _, section := range body.Sections {
-		for _, line := range section.Lines {
-			push(styleBodyLine(line, body, style))
-		}
-	}
-	return out
+	return lines, hidden
 }
 
 // FormatQueuesStrip formats pending steer, insert, and follow-up user inputs.
-func FormatQueuesStrip(queues core.QueuesSnapshot, width int, style Style) []string {
+func FormatQueuesStrip(queues core.QueuesSnapshot, style Style) []string {
 	var out []string
 	for _, item := range queues.Steer {
-		out = append(out, TruncateWidth(style.Gold("↳ steer:")+" "+SanitizeInlineText(item.Text), width))
+		out = append(out, style.AttentionText("↳ steer:")+" "+SanitizeInlineText(item.Text))
 	}
 	for _, item := range queues.Insert {
-		out = append(out, TruncateWidth(style.Blue("↳ insert:")+" "+SanitizeInlineText(item.Text), width))
+		out = append(out, style.Blue("↳ insert:")+" "+SanitizeInlineText(item.Text))
 	}
 	for _, item := range queues.FollowUp {
-		out = append(out, TruncateWidth(style.Blue("↳ follow-up:")+" "+SanitizeInlineText(item.Text), width))
+		out = append(out, style.Blue("↳ follow-up:")+" "+SanitizeInlineText(item.Text))
 	}
 	if len(out) > 0 {
-		last := len(out) - 1
-		out[last] = TruncateWidth(out[last]+" "+style.Dim("[Ctrl+X cancel]"), width)
-	}
-	return out
-}
-
-// FormatTasksStrip renders running background task/subagent badges.
-func FormatTasksStrip(tasks []types.BackgroundTaskState, width int, style Style) []string {
-	var running []types.BackgroundTaskState
-	for _, t := range tasks {
-		if t.Status == types.TaskStatusRunning {
-			running = append(running, t)
-		}
-	}
-	if len(running) == 0 {
-		return nil
-	}
-	out := make([]string, 0, min(4, len(running)+1))
-	for i := 0; i < len(running) && i < 3; i++ {
-		t := running[i]
-		rawLabel := t.Label
-		if rawLabel == "" {
-			rawLabel = t.ID
-		}
-		label := SanitizeInlineText(rawLabel)
-		prog := ""
-		if t.Progress != "" {
-			lines := strings.Split(t.Progress, "\n")
-			prog = " · " + SanitizeInlineText(lines[len(lines)-1])
-		}
-		out = append(out, TruncateWidth(style.Blue("⚙")+" "+label+style.Dim(prog), width))
-	}
-	if len(running) > 3 {
-		out = append(out, style.Dim(fmt.Sprintf("  … +%d running tasks", len(running)-3)))
+		out[len(out)-1] += " " + style.Dim("[Ctrl+X cancel]")
 	}
 	return out
 }
@@ -498,33 +213,30 @@ type CompletionDisplayItem struct {
 	Replacement string
 }
 
-// FormatCompletionMenu renders up to 6 completion choices around selectedIndex.
-func FormatCompletionMenu(items []CompletionDisplayItem, selectedIndex, width int, style Style) []string {
+// formatCompletionMenu renders up to 6 completion choices around selectedIndex.
+func formatCompletionMenu(items []CompletionDisplayItem, selectedIndex int, style Style) []row {
 	if len(items) == 0 {
 		return nil
 	}
 	const maxVisible = 6
 	clamped := max(0, min(len(items)-1, selectedIndex))
-	start := 0
-	if len(items) > maxVisible {
-		start = max(0, min(len(items)-maxVisible, clamped-maxVisible+1))
-	}
+	start := keepVisible(0, clamped, clamped+1, maxVisible, len(items))
 	end := min(len(items), start+maxVisible)
-	out := make([]string, 0, end-start)
+	out := make([]row, 0, end-start)
 	for i := start; i < end; i++ {
 		item := items[i]
 		active := i == clamped
-		prefix := "  "
+		prefix, bg := "  ", style.bg(colComposer)
 		label := SanitizeInlineText(item.Label)
 		if active {
-			prefix = style.Blue("❯ ")
+			prefix, bg = style.Blue("› "), style.bg(colActive)
 			label = style.Bold(label)
 		}
 		desc := ""
 		if item.Description != "" {
 			desc = "  " + style.Dim(SanitizeInlineText(item.Description))
 		}
-		out = append(out, TruncateWidth(prefix+label+desc, width))
+		out = append(out, row{text: prefix + label + desc, bg: bg, pad: 1})
 	}
 	return out
 }
@@ -594,83 +306,6 @@ func workspaceLabel(mode types.WorkspaceMode, roots []types.WorkspaceRoot) strin
 		return "none"
 	}
 	return fmt.Sprintf("%s · %s", mode, types.ListRoots(roots))
-}
-
-// StatusBarInfo captures metadata rendered on the bottom status footer.
-type StatusBarInfo struct {
-	Provider         string
-	Model            string
-	Roots            []types.WorkspaceRoot
-	WorkspaceMode    types.WorkspaceMode
-	Status           string
-	ContextTokens    int
-	ContextWindow    int
-	RunningTasks     int
-	PendingApprovals int
-	VaultWarning     bool
-	Hint             string
-}
-
-// FormatStatusBar formats the 3-line bottom footer (divider, badges, keybind hints).
-func FormatStatusBar(info StatusBarInfo, width int, style Style) []string {
-	maxW := max(10, width)
-	folder := "no workspace"
-	if len(info.Roots) > 0 {
-		folder = info.Roots[0].Name
-		if more := len(info.Roots) - 1; more > 0 {
-			folder += fmt.Sprintf(" +%d", more) // not every name: they would push the badges after it off the screen
-		}
-		if info.WorkspaceMode != "" {
-			folder = fmt.Sprintf("%s · %s", folder, info.WorkspaceMode)
-		}
-	}
-	stateLabel := style.Green("○ idle")
-	if info.Status == "running" {
-		stateLabel = style.Blue("● running")
-	}
-
-	modelBadge := style.Gold("No model")
-	if info.Provider != "" {
-		if info.Model != "" {
-			modelBadge = style.Bold(SanitizeInlineText(info.Provider)) + " · " + SanitizeInlineText(info.Model)
-		} else {
-			modelBadge = style.Bold(SanitizeInlineText(info.Provider))
-		}
-	}
-	badges := []string{
-		modelBadge,
-		SanitizeInlineText(folder),
-		stateLabel,
-	}
-	if info.ContextTokens > 0 {
-		badges = append(badges, "ctx "+FormatContextUsage(info.ContextTokens, info.ContextWindow))
-	}
-	if info.RunningTasks > 0 {
-		plural := ""
-		if info.RunningTasks > 1 {
-			plural = "s"
-		}
-		badges = append(badges, style.Blue(fmt.Sprintf("%d task%s", info.RunningTasks, plural)))
-	}
-	if info.PendingApprovals > 0 {
-		badges = append(badges, style.Gold(fmt.Sprintf("%d approval", info.PendingApprovals)))
-	}
-	if info.VaultWarning {
-		badges = append(badges, style.Gold("key needed"))
-	}
-
-	divider := style.Dim(strings.Repeat("─", maxW))
-	top := TruncateWidth(strings.Join(badges, style.Dim(" | ")), maxW)
-	defaultHint := "Enter send · Shift/Alt+Enter or Ctrl+J newline · / commands · @ files · Ctrl+C×2 exit"
-	if info.Status == "running" {
-		defaultHint = "Esc abort · Enter steer · Alt+Enter follow-up · /insert · Ctrl+X cancel"
-	}
-	hintText := defaultHint
-	if info.Hint != "" {
-		hintText = SanitizeInlineText(info.Hint)
-	}
-	bottom := TruncateWidth(style.Dim(hintText), maxW)
-	return []string{divider, top, bottom}
 }
 
 // FormatContextSummary formats the `/context` diagnostic notice.
@@ -765,11 +400,34 @@ func FormatHelpText() string {
 		"  Enter                  Send (idle) / Steer (running)",
 		"  Shift+Enter / Ctrl+J   Insert newline",
 		"  Alt+Enter              Newline (idle) / Follow-up (running)",
-		"  Tab                    Accept @file or /command completion",
-		"  Esc                    Abort running turn / Deny approval (when input empty)",
-		"  Ctrl+Y / Ctrl+N        Approve once / Deny pending tool call",
-		"  Ctrl+X                 Cancel newest queued steer, insert, or follow-up",
+		"  Tab / Shift+Tab        Accept a completion, else move to the next / previous pane",
+		"  Esc                    Close, deny a waiting request, or abort the running turn",
 		"  Ctrl+C                 Abort (running) / Clear input / Press twice to exit",
+		"  Ctrl+X                 Cancel newest queued steer, insert, or follow-up",
+		"  Ctrl+P                 Switch the model",
+		"  Ctrl+T                 Timeline: checkpoints to branch from or roll back to",
+		"  Ctrl+K / Ctrl+W        Sessions / Workspace (while typing: delete to the end / a word)",
+		"  Ctrl+D                 Review the diff (while typing: delete forward)",
+		"  PgUp / PgDn, wheel     Scroll the conversation",
+		"  ?                      This list (when the box is empty)",
+		"",
+		"A request that needs you:",
+		"  a / s / d              Allow once / Allow for this session / Deny",
+		"  v / r                  View all of it / Deny and say what to change",
+		"  Ctrl+Y / Ctrl+N        Allow once / Deny, while you are typing a message",
+		"",
+		"Panes (the focused one has a blue edge):",
+		"  j k, arrows, g G       Move or scroll, first and last",
+		"  /                      Search the conversation (n, N: next, previous) / Filter sessions",
+		"  n, Enter, x            Sessions: new, open, delete",
+		"  1-4                    Workspace tabs",
+		"",
+		"Diff review:",
+		"  j k, ]c [c             Next and previous line, hunk",
+		"  Tab, u                 Files, side by side",
+		"  c, r                   Comment on a line, send the comments",
+		"",
+		"The mouse scrolls and focuses panes. To select text, hold Shift while dragging.",
 	)
 	return strings.Join(lines, "\n")
 }

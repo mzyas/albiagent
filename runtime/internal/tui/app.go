@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ const (
 	maxComposerRows = 6
 	ctrlCExitWindow = 2 * time.Second
 	renderCoalesce  = 16 * time.Millisecond
+	tickEvery       = 600 * time.Millisecond // how often what is running is drawn anew
 )
 
 // TuiController provides thread-safe external control over a running TuiApp.
@@ -36,12 +38,12 @@ type TuiOptions struct {
 	Secrets          *vault.SecretManager
 	InitialSessionID string
 	InitialNotices   []string
+	AutoApprove      []core.Risk // what the sessions run without asking, to show it
 	Terminal         TerminalIO
 	OnReady          func(controller TuiController)
 }
 
 type activeCompletion struct {
-	kind          TriggerKind
 	trigger       Trigger
 	items         []CompletionDisplayItem
 	selectedIndex int
@@ -56,27 +58,19 @@ const (
 	msgSecretsChanged
 	msgSessionRemoved
 	msgSessionEvent
-	msgMentionResults
-	msgSessionCreated
-	msgCompactResult
-	msgRollbackResult
 	msgNotice
+	msgSessionsChanged
+	msgDo // runs do
 	msgClose
 )
 
 type uiMsg struct {
-	kind        uiMsgKind
-	keyEvent    KeyEvent
-	sessionID   string
-	event       core.LoggedEvent
-	mentionSeq  uint64
-	query       string
-	files       []string
-	created     *server.ManagedSession
-	compactRes  core.CompactResult
-	rollbackRes core.RollbackResult
-	err         error
-	text        string
+	kind      uiMsgKind
+	keyEvent  KeyEvent
+	sessionID string
+	event     core.LoggedEvent
+	text      string
+	do        func()
 }
 
 type uiQueue struct {
@@ -132,6 +126,7 @@ type TuiApp struct {
 	termSession *TerminalSession
 	style       Style
 	renderer    *ScreenRenderer
+	canvas      canvas
 	keyParser   *KeyParser
 	composer    *Composer
 	workspaces  server.Workspaces
@@ -143,16 +138,47 @@ type TuiApp struct {
 	active         *server.ManagedSession
 	unsubSession   func()
 	unsubs         []func()
-	pendingScroll  []string
 	completion     *activeCompletion
 	mentionSeq     uint64
 	exitArmedUntil time.Time
 	hintMessage    string
 	hintTimer      *time.Timer
-	hintActive     bool
 	renderTimer    *time.Timer
 	renderPending  bool
 	closed         bool
+
+	working sync.WaitGroup // the goroutines of background
+	secrets vault.SecretsStatus
+
+	focus     paneID
+	autoFocus bool // the focus went to the conversation by itself, for a request
+	// deletedHere is the ID of the last session deleted from the list. Losing the last session any other way ends the TUI.
+	deletedHere string
+	browse      bool // panes were asked for, so the welcome page is not shown
+	areas       areas
+	overlay     *overlay
+	review      *diffReview
+
+	conversation conversationView
+	follow       bool // the conversation stays at its end
+	search       searchState
+	turnStarted  time.Time
+
+	pendingID  string // the request the screen was last set up for
+	replyTo    string // the ID of the request the message box answers, "" when it takes a message
+	replyDraft string // what was in the box before
+
+	sessions     sessionsPane
+	sessionsLoad loader
+	workspace    workspacePane
+	changes      changesView
+	changesLoad  loader
+	preview      laidDiff
+	timeline     []types.CheckpointInfo
+	breakdown    core.ContextBreakdown
+	timelineLoad loader
+	// timelineStale is set when the checkpoints are needed even if nobody looks at them: messages take their times from them.
+	timelineStale bool
 }
 
 // NewTuiApp constructs an initialized TuiApp ready for Run.
@@ -166,7 +192,7 @@ func NewTuiApp(opts TuiOptions) *TuiApp {
 		opts:        opts,
 		terminal:    termIO,
 		termSession: NewTerminalSession(termIO),
-		style:       CreateStyle(termIO.ColorEnabled()),
+		style:       Style{enabled: termIO.ColorEnabled(), trueColor: DetectTrueColor()},
 		renderer:    NewScreenRenderer(termIO),
 		composer:    NewComposer(),
 		q:           q,
@@ -216,14 +242,16 @@ func (a *TuiApp) Run(ctx context.Context) error {
 		a.opts.Manager.OnRemoved(func(ms *server.ManagedSession) {
 			a.q.push(uiMsg{kind: msgSessionRemoved, sessionID: ms.ID})
 		}),
+		a.opts.Manager.OnChange(func() { a.q.push(uiMsg{kind: msgSessionsChanged}) }),
 	)
+	a.secrets = a.opts.Secrets.Status()
 
 	a.attachSession(initial, false)
 	for _, note := range a.opts.InitialNotices {
 		AddLocalMessage(a.state, ItemNotice, note)
 	}
-	if vaultAlert := FormatVaultAttention(a.opts.Secrets.Status(), a.state.Provider); vaultAlert != "" {
-		AddLocalMessage(a.state, ItemNotice, vaultAlert)
+	if vaultAlert := FormatVaultAttention(a.secrets, a.state.Provider); vaultAlert != "" && !a.welcoming() {
+		AddLocalMessage(a.state, ItemNotice, vaultAlert) // the welcome page says it anyway
 	}
 
 	a.flushRender()
@@ -235,6 +263,8 @@ func (a *TuiApp) Run(ctx context.Context) error {
 }
 
 func (a *TuiApp) loop() error {
+	tick := time.NewTicker(tickEvery)
+	defer tick.Stop()
 	for !a.closed {
 		if msgs := a.q.drain(); len(msgs) > 0 {
 			flushNow, schedule := a.processBatch(msgs)
@@ -254,11 +284,18 @@ func (a *TuiApp) loop() error {
 			renderCh = a.renderTimer.C
 		}
 		var hintCh <-chan time.Time
-		if a.hintActive && a.hintTimer != nil {
+		if a.hintMessage != "" {
 			hintCh = a.hintTimer.C
 		}
 
+		var tickCh <-chan time.Time
+		if a.isRunning() || len(a.state.Pending) > 0 {
+			tickCh = tick.C
+		}
+
 		select {
+		case <-tickCh:
+			a.scheduleRender()
 		case <-a.appCtx.Done():
 			a.closed = true
 			return nil
@@ -266,7 +303,6 @@ func (a *TuiApp) loop() error {
 			a.renderPending = false
 			a.flushRender()
 		case <-hintCh:
-			a.hintActive = false
 			a.hintMessage = ""
 			a.scheduleRender()
 		case <-a.q.wakeup:
@@ -290,95 +326,36 @@ func (a *TuiApp) processBatch(msgs []uiMsg) (flushNow, schedule bool) {
 		case msgResize:
 			flushNow = true
 		case msgSecretsChanged:
+			a.secrets = a.opts.Secrets.Status()
+			schedule = true
+		case msgSessionsChanged:
+			a.loadSessions()
+		case msgDo:
+			m.do()
 			schedule = true
 		case msgSessionRemoved:
 			if a.active != nil && m.sessionID == a.active.ID {
-				sessions := a.opts.Manager.Sessions()
-				if len(sessions) == 0 {
+				if sessions := a.opts.Manager.Sessions(); len(sessions) > 0 {
+					a.attachSession(sessions[0], false)
+				} else if a.deletedHere == m.sessionID && a.opts.Manager.CanCreate() {
+					a.createSession()
+				} else {
 					a.closed = true
 					return false, false
 				}
-				a.attachSession(sessions[0], false)
 				flushNow = true
 			}
 		case msgSessionEvent:
 			if a.active == nil || m.sessionID != a.active.ID {
 				continue
 			}
-			if core.IsRequestEvent(m.event.Type) {
-				continue // the TUI shows nothing of them
-			}
 			ApplyEvent(a.state, m.event.KernelEvent)
+			a.noteLiveEvent(m.event.KernelEvent)
+			a.followPending()
 			switch m.event.Type {
-			case core.EventTextDelta, core.EventReasoningDelta, core.EventToolUpdate, core.EventTaskUpdate, core.EventQueueChanged:
+			case core.EventRequestStart, core.EventRequestEnd, core.EventRequestFirstToken, core.EventTextDelta, core.EventReasoningDelta, core.EventToolUpdate, core.EventTaskUpdate, core.EventQueueChanged:
 				schedule = true
 			default:
-				flushNow = true
-			}
-		case msgMentionResults:
-			if m.mentionSeq != a.mentionSeq {
-				continue
-			}
-			latest := ActiveTrigger(a.composer.Text(), a.composer.Caret())
-			if latest == nil || latest.Kind != TriggerMention || latest.Query != m.query {
-				continue
-			}
-			if m.err != nil || len(m.files) == 0 {
-				a.completion = nil
-			} else {
-				items := make([]CompletionDisplayItem, len(m.files))
-				for i, f := range m.files {
-					items[i] = CompletionDisplayItem{
-						Label:       f,
-						Replacement: FormatMention(f),
-					}
-				}
-				a.completion = &activeCompletion{
-					kind:          TriggerMention,
-					trigger:       *latest,
-					items:         items,
-					selectedIndex: 0,
-					touched:       false,
-				}
-			}
-			schedule = true
-		case msgSessionCreated:
-			if m.err != nil {
-				AddLocalMessage(a.state, ItemNotice, m.err.Error())
-			} else if m.created != nil {
-				a.attachSession(m.created, true)
-				if m.text != "" {
-					AddLocalMessage(a.state, ItemNotice, m.text)
-				}
-			}
-			flushNow = true
-		case msgRollbackResult:
-			if m.err != nil {
-				AddLocalMessage(a.state, ItemError, m.err.Error())
-			} else {
-				msg := fmt.Sprintf("Rollback complete (%s).", m.rollbackRes.Scope)
-				if len(m.rollbackRes.RestoredFiles) > 0 {
-					msg = fmt.Sprintf("Rollback complete: restored %d workspace file(s).", len(m.rollbackRes.RestoredFiles))
-				}
-				if m.rollbackRes.UndoCheckpointNote != "" {
-					msg += " " + m.rollbackRes.UndoCheckpointNote
-				}
-				for _, w := range m.rollbackRes.Warnings {
-					msg += "\nWarning: " + w
-				}
-				AddLocalMessage(a.state, ItemNotice, msg)
-			}
-			flushNow = true
-		case msgCompactResult:
-			if m.err != nil {
-				AddLocalMessage(a.state, ItemNotice, m.err.Error())
-				flushNow = true
-			} else if !m.compactRes.Compacted {
-				msg := m.compactRes.Summary
-				if msg == "" {
-					msg = "Nothing to compact."
-				}
-				AddLocalMessage(a.state, ItemNotice, msg)
 				flushNow = true
 			}
 		case msgInput:
@@ -406,13 +383,8 @@ func (a *TuiApp) flushNow() {
 	if a.closed {
 		return
 	}
-	if a.renderPending && a.renderTimer != nil {
-		if !a.renderTimer.Stop() {
-			select {
-			case <-a.renderTimer.C:
-			default:
-			}
-		}
+	if a.renderPending {
+		a.renderTimer.Stop()
 		a.renderPending = false
 	}
 	a.flushRender()
@@ -423,15 +395,8 @@ func (a *TuiApp) setHint(message string) {
 	if a.hintTimer == nil {
 		a.hintTimer = time.NewTimer(ctrlCExitWindow)
 	} else {
-		if !a.hintTimer.Stop() {
-			select {
-			case <-a.hintTimer.C:
-			default:
-			}
-		}
 		a.hintTimer.Reset(ctrlCExitWindow)
 	}
-	a.hintActive = true
 }
 
 func (a *TuiApp) cleanup() {
@@ -455,12 +420,16 @@ func (a *TuiApp) cleanup() {
 	}
 	a.unsubs = nil
 	a.q.close()
-	a.renderer.Finalize()
 	a.termSession.Exit()
+	a.waitForLoads()
 }
 
-func (a *TuiApp) attachSession(managed *server.ManagedSession, savePreviousDraft bool) {
-	if savePreviousDraft && a.active != nil {
+// attachSession shows managed. byUser says that the user went there, rather than losing the session that was open.
+func (a *TuiApp) attachSession(managed *server.ManagedSession, byUser bool) {
+	if a.replyTo != "" {
+		a.endReply(false)
+	}
+	if byUser && a.active != nil {
 		a.composer.SaveDraft(a.active.ID)
 	}
 	if a.unsubSession != nil {
@@ -468,8 +437,7 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, savePreviousDraft
 	}
 	a.active = managed
 	a.composer.LoadDraft(managed.ID)
-	a.completion = nil
-	a.mentionSeq++
+	a.closeCompletion()
 
 	sessID := managed.ID
 	snap, unsub := managed.Session.SnapshotAndSubscribe(func(ev core.LoggedEvent) {
@@ -484,252 +452,34 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, savePreviousDraft
 	a.state = NewChatState()
 	ApplySnapshot(a.state, snap)
 
-	where := "no workspace"
-	if len(snap.Roots) > 0 {
-		where = workspaceLabel(snap.WorkspaceMode, snap.Roots)
+	a.follow, a.search, a.overlay, a.review = true, searchState{}, nil, nil
+	a.pendingID, a.autoFocus, a.turnStarted = "", false, time.Time{}
+	a.changes, a.breakdown = changesView{}, core.ContextBreakdown{}
+	a.timeline, a.timelineStale = nil, true
+	a.workspace = workspacePane{tab: a.workspace.tab}
+	a.sessions.cursor = ""
+	if byUser {
+		a.leavePane()
 	}
-	width := max(10, a.terminal.Columns())
-	a.pendingScroll = append(a.pendingScroll,
-		a.style.Bold(SanitizeInlineText(fmt.Sprintf("Albiagent · %s  (%s)", FormatProviderModel(snap.Provider, snap.Model), where))),
-	)
-	if width > 20 {
-		a.pendingScroll = append(a.pendingScroll, a.style.Dim(strings.Repeat("─", min(width, 48))))
-	}
+	a.followPending()
+	a.loadSessions()
+	a.loadChanges()
+	a.loadTimeline()
 }
 
-func (a *TuiApp) handleInput(ev KeyEvent) (needFlush bool) {
-	if a.closed {
-		return false
+// showSession goes to a session that was opened or created, or says why there is none.
+func (a *TuiApp) showSession(ms *server.ManagedSession, err error) {
+	if err != nil {
+		AddLocalMessage(a.state, ItemNotice, err.Error())
+		return
 	}
-
-	if ev.Type == KeyEventPaste {
-		a.exitArmedUntil = time.Time{}
-		a.composer.Insert(ev.Text)
-		a.refreshCompletion()
-		return true
-	}
-
-	// 1. Ctrl+Y / Ctrl+N always answer pending approval regardless of composer focus.
-	if len(a.state.Pending) > 0 && ev.Ctrl && !ev.Alt {
-		pending := a.state.Pending[0]
-		if ev.Name == "y" {
-			a.active.Session.Approve(pending.ID, core.ApprovalResponse{Allow: true})
-			return true
-		}
-		if ev.Name == "n" {
-			a.active.Session.Approve(pending.ID, core.ApprovalResponse{Allow: false})
-			return true
-		}
-	}
-
-	// 2. Active completion menu navigation & acceptance.
-	if a.completion != nil && !ev.Ctrl && !ev.Alt {
-		n := len(a.completion.items)
-		switch ev.Name {
-		case "up":
-			if n > 0 {
-				a.completion.selectedIndex = (a.completion.selectedIndex - 1 + n) % n
-				a.completion.touched = true
-				return true
-			}
-			return false
-		case "down":
-			if n > 0 {
-				a.completion.selectedIndex = (a.completion.selectedIndex + 1) % n
-				a.completion.touched = true
-				return true
-			}
-			return false
-		case "tab":
-			a.acceptCompletion()
-			return true
-		case "escape":
-			a.completion = nil
-			return true
-		case "enter":
-			if !ev.Shift {
-				shouldAccept := (a.completion.kind == TriggerCommand && ParseCommand(a.composer.Text()) == nil) ||
-					(a.completion.kind == TriggerMention && a.completion.touched)
-				if shouldAccept {
-					a.acceptCompletion()
-					return true
-				}
-			}
-		}
-	}
-
-	// 3. Pending approval quick keys when composer is empty.
-	if len(a.state.Pending) > 0 && a.composer.Text() == "" && !ev.Ctrl && !ev.Alt {
-		pending := a.state.Pending[0]
-		if (ev.Name == "enter" && !ev.Shift) || (ev.Name == "char" && strings.ToLower(ev.Text) == "y") {
-			a.active.Session.Approve(pending.ID, core.ApprovalResponse{Allow: true})
-			return true
-		}
-		if ev.Name == "char" && strings.ToLower(ev.Text) == "a" && pending.ScopeKey != "" {
-			a.active.Session.Approve(pending.ID, core.ApprovalResponse{Allow: true, Remember: "session"})
-			return true
-		}
-		if ev.Name == "escape" || (ev.Name == "char" && strings.ToLower(ev.Text) == "n") {
-			a.active.Session.Approve(pending.ID, core.ApprovalResponse{Allow: false})
-			return true
-		}
-	}
-
-	// 4. Interrupts and exit shortcuts.
-	if ev.Name == "escape" && !ev.Ctrl && !ev.Alt {
-		if a.state.Status == "running" {
-			a.active.Session.Abort()
-			return true
-		}
-		return false
-	}
-
-	if ev.Ctrl && !ev.Alt && ev.Name == "c" {
-		if a.state.Status == "running" {
-			a.active.Session.Abort()
-			a.exitArmedUntil = time.Time{}
-			return true
-		}
-		if a.composer.Text() != "" {
-			a.composer.Clear()
-			a.completion = nil
-			a.mentionSeq++
-			a.exitArmedUntil = time.Now().Add(ctrlCExitWindow)
-			a.setHint("Input cleared. Press Ctrl+C again to exit.")
-			return true
-		}
-		now := time.Now()
-		if !a.exitArmedUntil.IsZero() && !now.After(a.exitArmedUntil) {
-			a.closed = true
-			return false
-		}
-		a.exitArmedUntil = now.Add(ctrlCExitWindow)
-		a.setHint("Press Ctrl+C again to exit.")
-		return true
-	}
-
-	a.exitArmedUntil = time.Time{}
-
-	if ev.Ctrl && !ev.Alt && ev.Name == "d" {
-		if a.composer.Text() == "" {
-			a.closed = true
-			return false
-		}
-		a.composer.DeleteForward()
-		a.refreshCompletion()
-		return true
-	}
-
-	if ev.Ctrl && !ev.Alt && ev.Name == "x" {
-		var queuedID string
-		if n := len(a.state.Queues.FollowUp); n > 0 {
-			queuedID = a.state.Queues.FollowUp[n-1].ID
-		} else if n := len(a.state.Queues.Insert); n > 0 {
-			queuedID = a.state.Queues.Insert[n-1].ID
-		} else if n := len(a.state.Queues.Steer); n > 0 {
-			queuedID = a.state.Queues.Steer[n-1].ID
-		}
-		if queuedID != "" {
-			a.active.Session.CancelQueued(queuedID)
-			return true
-		}
-		return false
-	}
-
-	// 5. Submit / newline / queue dispatch.
-	if ev.Name == "enter" && !ev.Ctrl {
-		if ev.Shift {
-			a.composer.Newline()
-			a.refreshCompletion()
-			return true
-		}
-		if ev.Alt {
-			if a.state.Status == "running" {
-				text := strings.TrimSpace(a.composer.Text())
-				if text != "" {
-					a.composer.PushHistory(a.composer.Text())
-					a.composer.Clear()
-					a.completion = nil
-					if _, err := a.active.Session.FollowUp(text); err != nil {
-						AddLocalMessage(a.state, ItemNotice, err.Error())
-					}
-					return true
-				}
-				return false
-			}
-			a.composer.Newline()
-			a.refreshCompletion()
-			return true
-		}
-		a.submitComposer()
-		return true
-	}
-
-	if ev.Ctrl && !ev.Alt && ev.Name == "j" {
-		a.composer.Newline()
-		a.refreshCompletion()
-		return true
-	}
-
-	// 6. Standard composer editing keys.
-	a.handleComposerEditKey(ev)
-	a.refreshCompletion()
-	return true
+	a.attachSession(ms, true)
 }
 
-func (a *TuiApp) handleComposerEditKey(ev KeyEvent) {
-	if ev.Type != KeyEventKey {
-		return
-	}
-	width := max(10, a.terminal.Columns())
-	prefixW := VisibleWidth(promptFirst)
-	if ev.Ctrl && !ev.Alt {
-		switch ev.Name {
-		case "a":
-			a.composer.MoveHome()
-		case "e":
-			a.composer.MoveEnd()
-		case "w":
-			a.composer.DeleteWordBack()
-		case "u":
-			a.composer.DeleteToStart()
-		case "k":
-			a.composer.DeleteToEnd()
-		}
-		return
-	}
-	if ev.Alt && !ev.ctrlOrZero() {
-		if ev.Name == "backspace" {
-			a.composer.DeleteWordBack()
-		}
-		return
-	}
-	switch ev.Name {
-	case "backspace":
-		a.composer.Backspace()
-	case "delete":
-		a.composer.DeleteForward()
-	case "left":
-		a.composer.MoveLeft()
-	case "right":
-		a.composer.MoveRight()
-	case "home":
-		a.composer.MoveHome()
-	case "end":
-		a.composer.MoveEnd()
-	case "up":
-		a.composer.MoveUp(width, prefixW)
-	case "down":
-		a.composer.MoveDown(width, prefixW)
-	case "char":
-		if ev.Text != "" {
-			a.composer.Insert(ev.Text)
-		}
-	}
-}
-
-func (ev KeyEvent) ctrlOrZero() bool {
-	return ev.Ctrl
+// closeCompletion closes the menu, also for the files that are still being looked for.
+func (a *TuiApp) closeCompletion() {
+	a.completion = nil
+	a.mentionSeq++
 }
 
 func (a *TuiApp) acceptCompletion() {
@@ -739,20 +489,19 @@ func (a *TuiApp) acceptCompletion() {
 	chosen := a.completion.items[a.completion.selectedIndex]
 	nextText, nextCaret := ApplyCompletion(a.composer.Text(), a.completion.trigger, chosen.Replacement)
 	a.composer.SetText(nextText, nextCaret)
-	a.completion = nil
 	a.refreshCompletion()
 }
 
 func (a *TuiApp) refreshCompletion() {
 	trig := ActiveTrigger(a.composer.Text(), a.composer.Caret())
 	if trig == nil {
-		a.completion = nil
+		a.closeCompletion()
 		return
 	}
 	if trig.Kind == TriggerCommand {
 		matches := MatchCommands(trig.Query)
 		if len(matches) == 0 {
-			a.completion = nil
+			a.closeCompletion()
 			return
 		}
 		items := make([]CompletionDisplayItem, len(matches))
@@ -763,34 +512,42 @@ func (a *TuiApp) refreshCompletion() {
 				Replacement: "/" + c.Name,
 			}
 		}
-		a.completion = &activeCompletion{
-			kind:          TriggerCommand,
-			trigger:       *trig,
-			items:         items,
-			selectedIndex: 0,
-			touched:       false,
-		}
+		a.completion = &activeCompletion{trigger: *trig, items: items}
 		return
 	}
 
 	ws := a.workspaces.Of(a.active.Session.Roots())
 	if ws == nil {
-		a.completion = nil
+		a.closeCompletion()
 		return
 	}
 	a.mentionSeq++
 	seq := a.mentionSeq
-	query := trig.Query
-	go func() {
-		res, err := ws.Files(a.appCtx, query, 12)
-		a.q.push(uiMsg{
-			kind:       msgMentionResults,
-			mentionSeq: seq,
-			query:      query,
-			files:      res.Files,
-			err:        err,
-		})
-	}()
+	a.background(func(ctx context.Context) func() {
+		res, err := ws.Files(ctx, trig.Query, 12)
+		return func() {
+			if seq == a.mentionSeq {
+				a.showMentions(trig.Query, res.Files, err)
+			}
+		}
+	})
+}
+
+// showMentions opens the menu with the files found for query, if that is still what is being typed.
+func (a *TuiApp) showMentions(query string, files []string, err error) {
+	latest := ActiveTrigger(a.composer.Text(), a.composer.Caret())
+	if latest == nil || latest.Kind != TriggerMention || latest.Query != query {
+		return
+	}
+	if err != nil || len(files) == 0 {
+		a.closeCompletion()
+		return
+	}
+	items := make([]CompletionDisplayItem, len(files))
+	for i, f := range files {
+		items[i] = CompletionDisplayItem{Label: f, Replacement: FormatMention(f)}
+	}
+	a.completion = &activeCompletion{trigger: *latest, items: items}
 }
 
 func (a *TuiApp) submitComposer() {
@@ -802,15 +559,15 @@ func (a *TuiApp) submitComposer() {
 
 	a.composer.PushHistory(raw)
 	a.composer.Clear()
-	a.completion = nil
-	a.mentionSeq++
+	a.closeCompletion()
 
+	a.follow = true
 	if cmd := ParseCommand(trimmed); cmd != nil {
 		a.runSlashCommand(cmd)
 		return
 	}
 
-	if a.state.Status == "running" {
+	if a.isRunning() {
 		if _, err := a.active.Session.Steer(trimmed); err != nil {
 			AddLocalMessage(a.state, ItemNotice, err.Error())
 		}
@@ -825,18 +582,74 @@ func (a *TuiApp) submitComposer() {
 	}()
 }
 
+// busyFor says that what has to wait for the end of the running turn, if there is one.
+func (a *TuiApp) busyFor(what string) bool {
+	if a.isRunning() {
+		AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before "+what+".")
+		return true
+	}
+	return false
+}
+
+// switchModel changes what the session talks to. An empty model is the provider's default one.
+func (a *TuiApp) switchModel(provider, model string) {
+	if a.busyFor("switching models") {
+		return
+	}
+	sess := a.active.Session
+	var err error
+	if model != "" {
+		err = sess.SwitchProvider(provider, model)
+	} else {
+		err = sess.SwitchProvider(provider)
+	}
+	if err != nil {
+		AddLocalMessage(a.state, ItemError, err.Error())
+		return
+	}
+	if vaultAlert := FormatVaultAttention(a.opts.Secrets.Status(), sess.ProviderID()); vaultAlert != "" {
+		a.PushNotice(vaultAlert)
+	}
+}
+
+// newSession starts a session in the folders of this one.
+func (a *TuiApp) newSession() {
+	if a.isRunning() {
+		AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish (or press Esc to abort) before /new.")
+		return
+	}
+	if !a.opts.Manager.CanCreate() {
+		AddLocalMessage(a.state, ItemNotice, "Creating new sessions is disabled in single-session mode.")
+		return
+	}
+	a.createSession()
+}
+
+func (a *TuiApp) createSession() {
+	sess := a.active.Session
+	opts := server.CreateSessionOptions{
+		Folders:       types.RootPaths(sess.Roots()),
+		WorkspaceMode: sess.WorkspaceMode(),
+		Provider:      sess.ProviderID(),
+	}
+	a.background(func(ctx context.Context) func() {
+		created, err := a.opts.Manager.Create(ctx, opts)
+		return func() { a.showSession(created, err) }
+	})
+}
+
 func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 	sess := a.active.Session
 	switch cmd.Name {
 	case "exit":
 		a.closed = true
 	case "help":
-		AddLocalMessage(a.state, ItemNotice, FormatHelpText())
+		a.openHelp()
 	case "context":
 		status := a.opts.Secrets.Status()
 		AddLocalMessage(a.state, ItemNotice, FormatContextSummary(a.state, &status))
 	case "retry":
-		if a.state.Status == "running" {
+		if a.isRunning() {
 			AddLocalMessage(a.state, ItemNotice, "A turn is currently running.")
 			return
 		}
@@ -850,23 +663,28 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			}
 		}()
 	case "clear":
-		if a.state.Status == "running" {
-			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /clear.")
+		if a.busyFor("/clear") {
 			return
 		}
 		if err := sess.Clear(); err != nil {
 			AddLocalMessage(a.state, ItemNotice, err.Error())
 		}
 	case "compact":
-		if a.state.Status == "running" {
-			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /compact.")
+		if a.busyFor("/compact") {
 			return
 		}
 		opts := core.CompactOptions{Instructions: cmd.RawArgs}
-		go func() {
-			res, err := sess.Compact(a.appCtx, opts)
-			a.q.push(uiMsg{kind: msgCompactResult, compactRes: res, err: err})
-		}()
+		a.background(func(ctx context.Context) func() {
+			res, err := sess.Compact(ctx, opts)
+			return func() {
+				switch {
+				case err != nil:
+					AddLocalMessage(a.state, ItemNotice, err.Error())
+				case !res.Compacted:
+					AddLocalMessage(a.state, ItemNotice, cmp.Or(res.Summary, "Nothing to compact."))
+				}
+			}
+		})
 	case "model":
 		req := ResolveModelArgs(cmd.Args, a.state.Providers, a.state.Provider)
 		if req.Error != "" {
@@ -890,43 +708,9 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			AddLocalMessage(a.state, ItemNotice, strings.Join(lines, "\n"))
 			return
 		}
-		if a.state.Status == "running" {
-			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before switching models.")
-			return
-		}
-		var err error
-		if req.Model != "" {
-			err = sess.SwitchProvider(req.Provider, req.Model)
-		} else {
-			err = sess.SwitchProvider(req.Provider)
-		}
-		if err != nil {
-			AddLocalMessage(a.state, ItemError, err.Error())
-			return
-		}
-		if vaultAlert := FormatVaultAttention(a.opts.Secrets.Status(), sess.ProviderID()); vaultAlert != "" {
-			a.PushNotice(vaultAlert)
-		}
+		a.switchModel(req.Provider, req.Model)
 	case "new":
-		if a.state.Status == "running" {
-			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish (or press Esc to abort) before /new.")
-			return
-		}
-		if !a.opts.Manager.CanCreate() {
-			AddLocalMessage(a.state, ItemNotice, "Creating new sessions is disabled in single-session mode.")
-			return
-		}
-		folders := types.RootPaths(sess.Roots())
-		wsMode := sess.WorkspaceMode()
-		provID := sess.ProviderID()
-		go func() {
-			created, err := a.opts.Manager.Create(a.appCtx, server.CreateSessionOptions{
-				Folders:       folders,
-				WorkspaceMode: wsMode,
-				Provider:      provID,
-			})
-			a.q.push(uiMsg{kind: msgSessionCreated, created: created, err: err})
-		}()
+		a.newSession()
 	case "insert":
 		text := strings.TrimSpace(cmd.RawArgs)
 		if text == "" {
@@ -958,17 +742,17 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			targetID = &idCopy
 		}
 		sourceID := a.active.ID
-		go func() {
-			forked, err := a.opts.Manager.Fork(a.appCtx, sourceID, server.ForkSessionOptions{TargetNodeID: targetID})
-			var note string
-			if forked != nil {
-				note = fmt.Sprintf("Forked into session %s.", forked.ID)
+		a.background(func(ctx context.Context) func() {
+			forked, err := a.opts.Manager.Fork(ctx, sourceID, server.ForkSessionOptions{TargetNodeID: targetID})
+			return func() {
+				a.showSession(forked, err)
+				if err == nil {
+					AddLocalMessage(a.state, ItemNotice, fmt.Sprintf("Forked into session %s.", forked.ID))
+				}
 			}
-			a.q.push(uiMsg{kind: msgSessionCreated, created: forked, text: note, err: err})
-		}()
+		})
 	case "branch":
-		if a.state.Status == "running" {
-			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /branch.")
+		if a.busyFor("/branch") {
 			return
 		}
 		if len(cmd.Args) != 1 {
@@ -984,8 +768,7 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			AddLocalMessage(a.state, ItemError, err.Error())
 		}
 	case "rollback":
-		if a.state.Status == "running" {
-			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /rollback.")
+		if a.busyFor("/rollback") {
 			return
 		}
 		req := ResolveRollbackArgs(cmd.Args)
@@ -1012,18 +795,23 @@ func (a *TuiApp) runSlashCommand(cmd *ParsedCommand) {
 			Mode:     req.Mode,
 			Scope:    req.Scope,
 		}
-		go func() {
-			res, err := a.opts.Manager.Rollback(a.appCtx, activeID, opts)
-			a.q.push(uiMsg{kind: msgRollbackResult, rollbackRes: res, err: err})
-		}()
+		a.background(func(ctx context.Context) func() {
+			res, err := a.opts.Manager.Rollback(ctx, activeID, opts)
+			return func() {
+				if err != nil {
+					AddLocalMessage(a.state, ItemError, err.Error())
+				} else {
+					AddLocalMessage(a.state, ItemNotice, formatRollback(res))
+				}
+			}
+		})
 	case "workspace":
 		raw := strings.TrimSpace(cmd.RawArgs)
 		if raw == "" {
 			AddLocalMessage(a.state, ItemNotice, fmt.Sprintf("Workspace: %s\nUsage: /workspace [general|coding] [dir]", workspaceLabel(a.state.WorkspaceMode, a.state.Roots)))
 			return
 		}
-		if a.state.Status == "running" {
-			AddLocalMessage(a.state, ItemNotice, "Wait for the running turn to finish before /workspace.")
+		if a.busyFor("/workspace") {
 			return
 		}
 		modeStr := cmd.Args[0]
@@ -1062,111 +850,38 @@ func (a *TuiApp) flushRender() {
 	if a.closed {
 		return
 	}
-	width := max(10, a.terminal.Columns())
-	drained := DrainCommittedItems(a.state)
-
-	commitLines := append([]string(nil), a.pendingScroll...)
-	a.pendingScroll = nil
-	if drained.ResetBanner {
-		commitLines = append(commitLines, "", a.style.Dim("─── conversation updated ───"))
+	c := &a.canvas
+	c.reset(max(1, a.terminal.Columns()), max(1, a.terminal.Rows()), a.style)
+	if a.review != nil {
+		a.drawReview(c)
+	} else {
+		a.drawSession(c)
 	}
-	for _, item := range drained.Items {
-		commitLines = append(commitLines, FormatCommittedItem(item, width, a.style)...)
+	if a.overlay != nil {
+		c.cursor = nil
+		a.drawOverlay(c)
 	}
-
-	var liveItems []*ChatItem
-	if a.state.CommittedCount < len(a.state.Items) {
-		liveItems = a.state.Items[a.state.CommittedCount:]
-	}
-
-	var liveLines []string
-	if len(liveItems) > 0 {
-		liveLines = append(liveLines, FormatLiveItems(liveItems, width, a.style)...)
-	}
-	if taskLines := FormatTasksStrip(a.state.Tasks, width, a.style); len(taskLines) > 0 {
-		liveLines = append(liveLines, taskLines...)
-	}
-	if queueLines := FormatQueuesStrip(a.state.Queues, width, a.style); len(queueLines) > 0 {
-		liveLines = append(liveLines, queueLines...)
-	}
-	// Everything below the approval box, laid out first: the box gets the rows that are left.
-	footer := []string{a.style.Dim(strings.Repeat("─", width))}
-
-	placeholderText := "Ask Albiagent anything… (/help for commands)"
-	if a.state.Status == "running" {
-		placeholderText = "Type to steer (Enter), follow up (Alt+Enter), or /insert…"
-	}
-	prefixW := VisibleWidth(promptFirst)
-	laid := a.composer.Layout(
-		width,
-		a.style.Bold(a.style.Blue(promptFirst)),
-		a.style.Dim(promptCont),
-		prefixW,
-		maxComposerRows,
-		a.style.Dim(placeholderText),
-	)
-	footer = append(footer, laid.Lines...)
-
-	if a.completion != nil {
-		footer = append(footer, FormatCompletionMenu(a.completion.items, a.completion.selectedIndex, width, a.style)...)
-	}
-
-	secretsStatus := a.opts.Secrets.Status()
-	vaultWarning := FormatVaultAttention(secretsStatus, a.state.Provider) != ""
-	cw := ActiveModelContextWindow(&secretsStatus, a.state.Provider, a.state.Model)
-	runningTasks := 0
-	for _, t := range a.state.Tasks {
-		if t.Status == "running" {
-			runningTasks++
-		}
-	}
-
-	footer = append(footer, FormatStatusBar(StatusBarInfo{
-		Provider:         a.state.Provider,
-		Model:            a.state.Model,
-		Roots:            a.state.Roots,
-		WorkspaceMode:    a.state.WorkspaceMode,
-		Status:           a.state.Status,
-		ContextTokens:    a.state.Context,
-		ContextWindow:    cw,
-		RunningTasks:     runningTasks,
-		PendingApprovals: len(a.state.Pending),
-		VaultWarning:     vaultWarning,
-		Hint:             a.hintMessage,
-	}, width, a.style)...)
-
-	if len(a.state.Pending) > 0 {
-		pending := &a.state.Pending[0]
-		room := liveRegionRows(a.terminal.Rows()) - len(footer)
-		if len(liveLines) > 0 {
-			room-- // for the renderer's "lines above" marker, so it never lands on the box
-		}
-		banner := FormatApprovalBanner(pending, len(a.state.Pending), a.composer.Text() == "", width, a.style, room)
-		if !banner.Complete && !pending.printed {
-			pending.printed = true
-			commitLines = append(commitLines, FormatApprovalRequest(pending, width, a.style)...)
-		}
-		liveLines = append(liveLines, banner.Lines...)
-	}
-
-	composerRowOffset := len(liveLines) + 1
-	liveLines = append(liveLines, footer...)
-
-	cursor := &CursorPos{
-		Row: composerRowOffset + laid.Cursor.Row,
-		Col: laid.Cursor.Col,
-	}
-	a.renderer.Render(RenderFrame{
-		CommitLines: commitLines,
-		LiveLines:   liveLines,
-		Cursor:      cursor,
-	})
+	a.renderer.Render(RenderFrame{Lines: c.lines(), Cursor: c.cursor})
 }
 
 // RunTui runs an interactive TUI session until closed by user or context cancellation.
 func RunTui(ctx context.Context, opts TuiOptions) error {
 	app := NewTuiApp(opts)
 	return app.Run(ctx)
+}
+
+func formatRollback(res core.RollbackResult) string {
+	msg := fmt.Sprintf("Rollback complete (%s).", res.Scope)
+	if len(res.RestoredFiles) > 0 {
+		msg = fmt.Sprintf("Rollback complete: restored %d workspace file(s).", len(res.RestoredFiles))
+	}
+	if res.UndoCheckpointNote != "" {
+		msg += " " + res.UndoCheckpointNote
+	}
+	for _, w := range res.Warnings {
+		msg += "\nWarning: " + w
+	}
+	return msg
 }
 
 func defaultRollbackTarget(cps []types.CheckpointInfo) *string {

@@ -59,7 +59,7 @@ func TestTuiInsertQueueAndCommittedFormat(t *testing.T) {
 		t.Fatalf("expected Snapshot to restore Insert queue, got %+v", s.Queues)
 	}
 
-	strip := strings.Join(FormatQueuesStrip(s.Queues, 80, CreateStyle(false)), "\n")
+	strip := strings.Join(FormatQueuesStrip(s.Queues, CreateStyle(false)), "\n")
 	if !strings.Contains(strip, "insert:") || !strings.Contains(strip, "extra constraint") {
 		t.Fatalf("expected FormatQueuesStrip to render insert queue, got %q", strip)
 	}
@@ -84,8 +84,8 @@ func TestTuiInsertQueueAndCommittedFormat(t *testing.T) {
 	if len(s.Items) != 1 || s.Items[0].MsgKind != "insert" {
 		t.Fatalf("expected ItemUser with MsgKind=insert, got %+v", s.Items)
 	}
-	rendered := strings.Join(FormatCommittedItem(s.Items[0], 80, CreateStyle(false)), "\n")
-	if !strings.Contains(rendered, "[inserted]") || !strings.Contains(rendered, "inserted mid-turn") {
+	rendered := textOf(itemRows(s.Items[0], 80, frameInfo{}))
+	if !strings.Contains(rendered, "inserted\n") || !strings.Contains(rendered, "inserted mid-turn") {
 		t.Fatalf("expected inserted label in committed item output, got %q", rendered)
 	}
 }

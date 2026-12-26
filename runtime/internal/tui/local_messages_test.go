@@ -10,51 +10,45 @@ import (
 	"github.com/mzyas/albiagent/runtime/internal/types"
 )
 
-var screenToken = regexp.MustCompile(`\x1b\[[?>=<]?([0-9;]*)([a-zA-Z~])|\r|\n|[^\x1b\r\n]+`)
+var screenToken = regexp.MustCompile(`\x1b\[[?>=<]?([0-9;]*)([a-zA-Z~])|[^\x1b]+`)
 
-// screenOf returns what the terminal shows after everything written to it, scrollback included: it
-// replays the cursor movement and erase sequences the renderer uses and ignores the rest.
+// screenOf returns what the terminal shows after everything written to it: it replays the sequences the renderer uses
+// and ignores the rest.
 func screenOf(output string) string {
-	lines := [][]rune{nil}
+	var lines [][]string
 	row, col := 0, 0
 	for _, m := range screenToken.FindAllStringSubmatch(output, -1) {
-		token, command := m[0], m[2]
-		count, err := strconv.Atoi(m[1])
-		if err != nil || count == 0 {
-			count = 1
-		}
-		switch {
-		case command == "A":
-			row = max(0, row-count)
-		case command == "B":
-			row += count
-		case command == "C":
-			col += count
-		case command == "K":
-			lines[row] = lines[row][:min(col, len(lines[row]))]
-		case command == "J":
-			lines = lines[:row+1]
-			lines[row] = lines[row][:min(col, len(lines[row]))]
-		case command != "":
-		case token == "\r":
-			col = 0
-		case token == "\n":
-			row, col = row+1, 0
-		default:
-			text := []rune(token)
-			for len(lines[row]) < col+len(text) {
-				lines[row] = append(lines[row], ' ')
+		token, params, command := m[0], m[1], m[2]
+		switch command {
+		case "H":
+			r, c, _ := strings.Cut(params, ";")
+			row, _ = strconv.Atoi(r)
+			col, _ = strconv.Atoi(c)
+			row, col = max(0, row-1), max(0, col-1)
+		case "G":
+			col, _ = strconv.Atoi(params)
+			col--
+		case "J":
+			lines = nil
+		case "":
+			for _, g := range SegmentGraphemes(token) {
+				for len(lines) <= row {
+					lines = append(lines, nil)
+				}
+				for len(lines[row]) <= col+1 {
+					lines[row] = append(lines[row], " ")
+				}
+				lines[row][col] = g
+				if GraphemeWidth(g) == 2 {
+					lines[row][col+1] = ""
+				}
+				col += GraphemeWidth(g)
 			}
-			copy(lines[row][col:], text)
-			col += len(text)
-		}
-		for len(lines) <= row {
-			lines = append(lines, nil)
 		}
 	}
 	out := make([]string, len(lines))
 	for i, line := range lines {
-		out[i] = string(line)
+		out[i] = strings.TrimRight(strings.Join(line, ""), " ")
 	}
 	return strings.Join(out, "\n")
 }
@@ -98,8 +92,8 @@ func TestOwnMessagesLeaveAStreamingAnswerWhole(t *testing.T) {
 
 	h.terminal.EmitData("go\r")
 	waitUntil(t, "first part of the answer", shows("The answer"))
-	h.terminal.EmitData("/help\r")
-	waitUntil(t, "/help output", shows("Slash commands"))
+	h.terminal.EmitData("/context\r")
+	waitUntil(t, "/context output", shows("Instructions:"))
 	gate <- struct{}{}
 	waitUntil(t, "second part of the answer", shows("is forty-two."))
 
@@ -108,7 +102,7 @@ func TestOwnMessagesLeaveAStreamingAnswerWhole(t *testing.T) {
 	h.terminal.EmitData("/model nowhere m1\r")
 	waitUntil(t, "/model error", shows("Unknown provider"))
 	gate <- struct{}{}
-	waitUntil(t, "turn finished", shows("○ idle"))
+	waitUntil(t, "turn finished", func() bool { return !strings.Contains(screen(), "Stop") })
 
 	shown := screen()
 	if n := strings.Count(shown, "is forty-two."); n != 1 {
@@ -117,7 +111,7 @@ func TestOwnMessagesLeaveAStreamingAnswerWhole(t *testing.T) {
 	if !strings.Contains(shown, "The answer is forty-two.") {
 		t.Fatalf("the answer is not in one piece:\n%s", shown)
 	}
-	for _, message := range []string{"Slash commands", "disk is full", "Unknown provider"} {
+	for _, message := range []string{"Instructions:", "disk is full", "Unknown provider"} {
 		if strings.Index(shown, message) > strings.Index(shown, "The answer") {
 			t.Fatalf("%q should be above the answer:\n%s", message, shown)
 		}

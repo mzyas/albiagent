@@ -1,6 +1,6 @@
-// Package tui implements Albiagent's lightweight primary-screen streaming TUI
-// with line-level differential rendering, ANSI sanitization, Unicode grapheme
-// editing, and local slash command dispatch.
+// Package tui implements Albiagent's full-screen terminal interface: sessions, conversation and workspace side by side,
+// a diff review and a welcome screen, drawn on the terminal's alternate screen with row-level differential rendering,
+// ANSI sanitization, Unicode grapheme editing, and local slash command dispatch.
 package tui
 
 import (
@@ -22,6 +22,12 @@ const (
 	PASTE_ON    = "\x1b[?2004h"
 	PASTE_OFF   = "\x1b[?2004l"
 	RESET       = "\x1b[0m"
+	// The alternate screen keeps the frames out of the shell's scrollback, and gives back what was there on the way out.
+	ALT_SCREEN_ON  = "\x1b[?1049h"
+	ALT_SCREEN_OFF = "\x1b[?1049l"
+	// Clicks and the wheel are reported; without this the wheel would arrive as the arrow keys.
+	MOUSE_ON  = "\x1b[?1000h\x1b[?1006h"
+	MOUSE_OFF = "\x1b[?1006l\x1b[?1000l"
 )
 
 // TerminalIO abstracts raw-mode terminal capabilities so TUI logic runs headlessly in tests.
@@ -502,45 +508,14 @@ func (m *MemoryTerminalIO) Paused() bool {
 	return m.paused
 }
 
-// Style wraps strings with SGR ANSI escapes when color output is enabled.
-type Style struct {
-	enabled bool
-}
-
-// CreateStyle builds a Style instance.
-func CreateStyle(enabled bool) Style {
-	return Style{enabled: enabled}
-}
-
-func (s Style) Enabled() bool { return s.enabled }
-
-func (s Style) wrap(open, closeCode, text string) string {
-	if !s.enabled || text == "" {
-		return text
-	}
-	return "\x1b[" + open + "m" + text + "\x1b[" + closeCode + "m"
-}
-
-func (s Style) Bold(text string) string     { return s.wrap("1", "22", text) }
-func (s Style) Dim(text string) string      { return s.wrap("2", "22", text) }
-func (s Style) Italic(text string) string   { return s.wrap("3", "23", text) }
-func (s Style) Blue(text string) string     { return s.wrap("34", "39", text) }
-func (s Style) Gold(text string) string     { return s.wrap("33", "39", text) }
-func (s Style) Green(text string) string    { return s.wrap("32", "39", text) }
-func (s Style) Red(text string) string      { return s.wrap("31", "39", text) }
-func (s Style) Cyan(text string) string     { return s.wrap("36", "39", text) }
-func (s Style) Gray(text string) string     { return s.wrap("90", "39", text) }
-func (s Style) Inverse(text string) string  { return s.wrap("7", "27", text) }
-func (s Style) BgSubtle(text string) string { return s.wrap("48;5;236", "49", text) }
-
-// TerminalSession manages idempotent entry and restoration of raw mode and bracketed paste.
+// TerminalSession manages idempotent entry and restoration of raw mode, the alternate screen, bracketed paste and mouse reports.
 type TerminalSession struct {
 	mu       sync.Mutex
 	terminal TerminalIO
 	active   bool
 }
 
-// NewTerminalSession returns a guard managing raw mode and paste mode on terminal.
+// NewTerminalSession returns a guard managing these modes of terminal.
 func NewTerminalSession(terminal TerminalIO) *TerminalSession {
 	return &TerminalSession{terminal: terminal}
 }
@@ -557,7 +532,7 @@ func (ts *TerminalSession) Enter() {
 
 	termIO.SetRawMode(true)
 	termIO.Resume()
-	termIO.Write(PASTE_ON)
+	termIO.Write(ALT_SCREEN_ON + PASTE_ON + MOUSE_ON)
 }
 
 func (ts *TerminalSession) Exit() {
@@ -570,7 +545,7 @@ func (ts *TerminalSession) Exit() {
 	termIO := ts.terminal
 	ts.mu.Unlock()
 
-	termIO.Write(ESU + PASTE_OFF + SHOW_CURSOR + RESET)
+	termIO.Write(ESU + MOUSE_OFF + PASTE_OFF + SHOW_CURSOR + RESET + ALT_SCREEN_OFF)
 	func() {
 		defer func() { termIO.Pause() }()
 		termIO.SetRawMode(false)
