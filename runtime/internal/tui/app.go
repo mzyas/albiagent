@@ -896,7 +896,7 @@ func (a *TuiApp) flushRender() {
 		c.cursor = nil
 		a.drawOverlay(c)
 	}
-	a.renderer.Render(RenderFrame{Lines: c.lines(), Cursor: c.cursor})
+	a.renderer.Render(RenderFrame{Lines: c.lines(), Columns: c.w, Cursor: c.cursor})
 }
 
 // RunTui runs an interactive TUI session until closed by user or context cancellation.

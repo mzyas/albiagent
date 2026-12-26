@@ -134,6 +134,22 @@ func TestScreenRendererWritesOnlyTheRowsThatChanged(t *testing.T) {
 	}
 }
 
+func TestScreenRendererClearsAfterResizeDuringFrame(t *testing.T) {
+	term := NewMemoryTerminalIO(MemoryTerminalOptions{Columns: 40, Rows: 2})
+	renderer := NewScreenRenderer(term)
+	renderer.Render(RenderFrame{Lines: []string{"header", "old wide footer..................end"}, Columns: 40})
+
+	// The terminal narrows before a frame laid out at the previous width finishes rendering.
+	term.Resize(20, 2)
+	renderer.Render(RenderFrame{Lines: []string{"header", "still 40 cols wide...............end"}, Columns: 40})
+
+	// The follow-up frame laid out for the new width must still clear the wider lines.
+	renderer.Render(RenderFrame{Lines: []string{"header", "narrow footer"}, Columns: 20})
+	if got := screenOf(term.Output()); got != "header\nnarrow footer" {
+		t.Fatalf("stale columns remained after resize during render:\n%q", got)
+	}
+}
+
 func TestSanitizeInlineAndHeightShrink(t *testing.T) {
 	style := CreateStyle(false)
 	if got := SanitizeInlineText("a\r\nb\x1b[31m\nc"); got != "a b c" {

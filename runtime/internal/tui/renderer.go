@@ -13,8 +13,9 @@ type CursorPos struct {
 
 // RenderFrame is what the whole screen should show: one line for each of its rows.
 type RenderFrame struct {
-	Lines  []string
-	Cursor *CursorPos // nil hides it
+	Lines   []string
+	Columns int        // width the lines were laid out for; 0 falls back to terminal.Columns()
+	Cursor  *CursorPos // nil hides it
 }
 
 // ScreenRenderer keeps the terminal's screen equal to the latest frame, writing only the rows that changed.
@@ -34,7 +35,11 @@ func NewScreenRenderer(terminal TerminalIO) *ScreenRenderer {
 func (r *ScreenRenderer) Render(frame RenderFrame) {
 	var out strings.Builder
 	out.WriteString(BSU + HIDE_CURSOR)
-	if cols := r.terminal.Columns(); cols != r.prevCols || len(frame.Lines) != len(r.prev) {
+	cols := frame.Columns
+	if cols <= 0 {
+		cols = r.terminal.Columns()
+	}
+	if cols != r.prevCols || len(frame.Lines) != len(r.prev) {
 		out.WriteString(RESET + "\x1b[2J")
 		r.prev, r.prevCols = nil, cols
 	}
