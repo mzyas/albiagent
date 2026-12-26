@@ -255,7 +255,8 @@ type ManagedSession struct {
 	ForkedFrom *types.ForkOrigin
 	Snapshots  *snapshot.Manager
 
-	customTitle string
+	// title is the live title when Recording == nil (explicit rename or first titled user message); guarded by m.mu.
+	title string
 	// offered is the folders of its project that the session last got, as far as it could have them.
 	offered []string
 	// pendingModel is the model asked for when no provider was available yet. The session itself stays unset;
@@ -741,7 +742,7 @@ func (m *SessionManager) Rename(ctx context.Context, id, rawTitle string) (Sessi
 			managed.Recording.Flush()
 		} else {
 			m.mu.Lock()
-			managed.customTitle = title
+			managed.title = title
 			m.mu.Unlock()
 		}
 		m.changed()
@@ -936,32 +937,26 @@ func (m *SessionManager) Summarize(ms *ManagedSession) SessionSummary {
 }
 
 func (m *SessionManager) summarize(ms *ManagedSession, projectID string) SessionSummary {
-	hist := ms.Session.History()
 	var title string
 	updatedAt := ms.CreatedAt
-	msgCount := len(hist)
+	var msgCount int
+	forkedFrom := ms.ForkedFrom
 
 	if ms.Recording != nil {
 		info := ms.Recording.Info()
 		title = info.Title
 		updatedAt = info.UpdatedAt
 		msgCount = info.MessageCount
+		if forkedFrom == nil {
+			forkedFrom = info.ForkedFrom
+		}
 	} else {
 		m.mu.Lock()
-		title = ms.customTitle
+		title = ms.title
 		m.mu.Unlock()
-	}
-	if title == "" {
-		for _, msg := range hist {
-			if msg.Role == "user" {
-				if t := store.TitleFromMessage(msg); t != "" {
-					title = t
-					break
-				}
-			}
-		}
-	}
-	if ms.Recording == nil {
+
+		hist := ms.Session.History()
+		msgCount = len(hist)
 		var lastAt int64
 		for _, msg := range hist {
 			if msg.Meta != nil && msg.Meta.At > lastAt {
@@ -973,16 +968,16 @@ func (m *SessionManager) summarize(ms *ManagedSession, projectID string) Session
 		}
 	}
 
-	forkedFrom := ms.ForkedFrom
-	if forkedFrom == nil && ms.Recording != nil {
-		forkedFrom = ms.Recording.Info().ForkedFrom
+	roots := ms.Session.Roots()
+	if roots == nil {
+		roots = []types.WorkspaceRoot{}
 	}
 
 	return SessionSummary{
 		ID:            ms.ID,
 		Title:         title,
-		Cwd:           ms.Session.Cwd(),
-		Roots:         append([]types.WorkspaceRoot{}, ms.Session.Roots()...),
+		Cwd:           types.RootsCwd(roots),
+		Roots:         roots,
 		WorkspaceMode: ms.Session.WorkspaceMode(),
 		ForkedFrom:    forkedFrom,
 		ProjectID:     projectID,
@@ -1355,13 +1350,29 @@ func (m *SessionManager) restore(_ context.Context, id string, overrides OpenOve
 		ForkedFrom: cloneForkOriginPtr(loaded.Meta.ForkedFrom),
 		Snapshots:  snapMgr,
 
+		title:        loaded.Meta.Title,
 		pendingModel: pendingModel,
 	})
+}
+
+func initialSessionTitle(sess *core.Session) string {
+	for _, msg := range sess.History() {
+		if t := store.TitleFromMessage(msg); t != "" {
+			return t
+		}
+	}
+	for _, node := range sess.TreeState().Nodes {
+		if t := store.TitleFromMessage(node.Message); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 // add registers a session. A manager that is shutting down disposes of it instead.
 func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 	sess := ms.Session
+	needsTitle := ms.Recording == nil && ms.title == ""
 	offEv := sess.On(func(ev core.LoggedEvent) {
 		if ev.Type == core.EventProviderChanged && ms.Recording != nil {
 			ms.Recording.UpdateProvider(ev.Provider, ev.Model)
@@ -1381,6 +1392,14 @@ func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 	offHist := sess.OnHistoryEvent(func(ev types.HistoryEvent) {
 		if ms.Recording != nil {
 			ms.Recording.RecordEvent(ev, len(sess.History()))
+		} else if ev.Type == types.HistoryEventMessage && ev.Node != nil {
+			if t := store.TitleFromMessage(ev.Node.Message); t != "" {
+				m.mu.Lock()
+				if ms.title == "" {
+					ms.title = t
+				}
+				m.mu.Unlock()
+			}
 		}
 		m.changed()
 	})
@@ -1388,6 +1407,11 @@ func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 		offEv()
 		offMsg()
 		offHist()
+	}
+
+	var seedTitle string
+	if needsTitle {
+		seedTitle = initialSessionTitle(sess)
 	}
 
 	m.mu.Lock()
@@ -1399,6 +1423,9 @@ func (m *SessionManager) add(ms *ManagedSession) (*ManagedSession, error) {
 		}
 		_ = sess.Dispose(context.Background())
 		return nil, shuttingDown()
+	}
+	if needsTitle && ms.title == "" {
+		ms.title = seedTitle
 	}
 	m.live[ms.ID] = ms
 	m.liveOrder = append(m.liveOrder, ms.ID)
