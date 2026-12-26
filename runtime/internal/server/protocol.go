@@ -89,6 +89,7 @@ type SessionSummary struct {
 	Roots         []types.WorkspaceRoot `json:"roots"`
 	WorkspaceMode types.WorkspaceMode   `json:"workspaceMode"`
 	ForkedFrom    *types.ForkOrigin     `json:"forkedFrom,omitempty"`
+	ProjectID     string                `json:"projectId,omitempty"`
 	Provider      string                `json:"provider"`
 	Model         string                `json:"model"`
 	CreatedAt     int64                 `json:"createdAt"`
@@ -99,12 +100,23 @@ type SessionSummary struct {
 	Pending       int                   `json:"pending"`
 }
 
+// ProjectInfo describes one project. Which sessions are in it, they say themselves.
+type ProjectInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Folders are absolute paths, the primary one first.
+	Folders   []string `json:"folders"` // never null
+	CreatedAt int64    `json:"createdAt"`
+}
+
 // SessionsResponse is the response payload of GET /sessions.
 type SessionsResponse struct {
-	Sessions   []SessionSummary `json:"sessions"`
-	Workspaces []string         `json:"workspaces"`
-	Primary    *string          `json:"primary"`
-	CanCreate  bool             `json:"canCreate"`
+	Sessions []SessionSummary `json:"sessions"`
+	// Projects are oldest first, and null on a server that keeps none.
+	Projects   []ProjectInfo `json:"projects"`
+	Workspaces []string      `json:"workspaces"`
+	Primary    *string       `json:"primary"`
+	CanCreate  bool          `json:"canCreate"`
 	// DefaultFolders and DefaultWorkspaceMode are what POST /sessions uses when the request names neither.
 	DefaultFolders       []string            `json:"defaultFolders"` // never null
 	DefaultWorkspaceMode types.WorkspaceMode `json:"defaultWorkspaceMode"`

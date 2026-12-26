@@ -30,12 +30,28 @@ func SingleRoot(path string) []WorkspaceRoot {
 // NameRoots names each folder after the last part of its path. One whose name an earlier folder has gets a number.
 // The names are saved with the session: naming the same folders again later could give others.
 func NameRoots(paths []string) []WorkspaceRoot {
-	roots := make([]WorkspaceRoot, 0, len(paths))
+	return nameRoots(make([]WorkspaceRoot, 0, len(paths)), paths, nil)
+}
+
+// AddRoots is roots, the folders a session has been working in, and after them those at paths. No folder gets a name in
+// reserved, whatever the case: those are what the paths in the conversation may start with, so far without the name of a
+// folder, and none of them may come to mean a file in another folder.
+//
+// Several folders keep their names. An only one is named anew, because no path has had its name in front yet.
+func AddRoots(roots []WorkspaceRoot, paths, reserved []string) []WorkspaceRoot {
+	if len(roots) == 1 && len(paths) > 0 {
+		return nameRoots(nil, append(RootPaths(roots), paths...), reserved)
+	}
+	return nameRoots(slices.Clone(roots), paths, reserved)
+}
+
+func nameRoots(roots []WorkspaceRoot, paths, reserved []string) []WorkspaceRoot {
 	for _, path := range paths {
 		base := cleanRootName(filepath.Base(filepath.Clean(path)))
 		name := base
 		for n := 2; ; n++ {
-			if _, taken := FindRoot(roots, name); !taken {
+			_, taken := FindRoot(roots, name)
+			if !taken && !slices.ContainsFunc(reserved, func(r string) bool { return strings.EqualFold(r, name) }) {
 				break
 			}
 			name = fmt.Sprintf("%s-%d", base, n)
@@ -68,6 +84,11 @@ func SameRoots(a, b []WorkspaceRoot) bool {
 	return slices.EqualFunc(a, b, func(x, y WorkspaceRoot) bool {
 		return fsutil.SameDir(x.Path, y.Path) && (len(a) == 1 || strings.EqualFold(x.Name, y.Name))
 	})
+}
+
+// AddsRoots reports whether more is all of roots, as SameRoots has it, and further folders after them.
+func AddsRoots(roots, more []WorkspaceRoot) bool {
+	return len(roots) > 0 && len(more) > len(roots) && SameRoots(roots, more[:len(roots)])
 }
 
 // SameFolders reports whether the folders at paths are those of roots: all of them and no others, in any order.

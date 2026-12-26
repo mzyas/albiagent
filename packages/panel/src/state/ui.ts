@@ -163,8 +163,21 @@ export function setSidebarOpen(value: boolean): void {
   if (value && narrow()) setOpen(false);
 }
 
-export const [newSessionOpen, setNewSessionOpen] = createSignal(false);
-export const [workspaceDialogOpen, setWorkspaceDialogOpen] = createSignal(false);
+/** The "new session" dialog while it is open, and the project it is for, if any. */
+export const [newSession, setNewSession] = createSignal<{ projectId?: string }>();
+
+/** What the project dialog starts with: a project there is, by its `id`, or one to make, with sessions to put into it. */
+export interface ProjectDraft {
+  id?: string;
+  name: string;
+  folders: readonly string[];
+  sessions?: string[];
+}
+export const [projectDraft, setProjectDraft] = createSignal<ProjectDraft>();
+
+/** What the workspace dialog is open for: the first folders of a session, more of them, or Coding mode. */
+export type WorkspaceTask = "attach" | "add" | "upgrade";
+export const [workspaceTask, setWorkspaceTask] = createSignal<WorkspaceTask>();
 
 // ---- model switcher (opened by `/model`) -------------------------------------------------------
 

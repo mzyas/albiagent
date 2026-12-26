@@ -155,6 +155,7 @@ func (a *App) startKernel(ctx context.Context) error {
 		Registry:             reg,
 		AutoApprove:          []core.Risk{core.RiskRead},
 		Store:                ss,
+		Projects:             store.NewProjectStore(fsutil.DefaultProjectsFile(configDir)),
 		Save:                 &saveEnabled,
 		AutoCompact:          core.DefaultAutoCompact(),
 		DefaultProvider:      func() string { return vault.FirstConfiguredProvider(vstore, cfg) },

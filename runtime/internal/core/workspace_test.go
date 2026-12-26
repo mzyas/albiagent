@@ -271,7 +271,7 @@ func TestSessionRefusesUnusableFolders(t *testing.T) {
 	if !slices.Equal(changed, roots) || !slices.Equal(sess.Roots(), roots) {
 		t.Errorf("attached %+v, told %+v; want %+v", sess.Roots(), changed, roots)
 	}
-	// The folders are fixed from here on: messages name files by them.
+	// Folders can only be added from here on: messages name files by them.
 	swapped := []types.WorkspaceRoot{roots[1], roots[0]}
 	for what, other := range map[string][]types.WorkspaceRoot{"fewer": roots[:1], "in another order": swapped} {
 		if err := attach(types.WorkspaceModeCoding, other); err == nil {
@@ -280,5 +280,59 @@ func TestSessionRefusesUnusableFolders(t *testing.T) {
 	}
 	if err := attach(types.WorkspaceModeCoding, nil); err != nil || !slices.Equal(sess.Roots(), roots) {
 		t.Errorf("upgrade: %v, %+v", err, sess.Roots())
+	}
+}
+
+// Adding a folder puts new tools in place of the ones for the folders so far, and what was allowed for those is asked again.
+func TestAddingAFolderReplacesTheToolsAndAsksAgain(t *testing.T) {
+	ctx := context.Background()
+	roots := workspaceOf(t, "", "")
+	call := provider.ScriptStep{ToolCalls: []provider.ScriptedToolCall{{Name: "touch", Input: map[string]any{}}}}
+	sp := provider.NewScriptedProvider([]provider.ScriptStep{call, {Text: "a"}, call, {Text: "b"}, call, {Text: "c"}})
+	var used []string
+	pack := func(version string) *CapabilityPack {
+		return &CapabilityPack{ID: "workspace", Prompt: "PROMPT " + version, Tools: []*Tool{{
+			Name: "touch", Risk: RiskWrite, InputSchema: map[string]any{"type": "object"},
+			Run: func(context.Context, map[string]any, ToolContext) (types.ToolOutput, error) {
+				used = append(used, version)
+				return types.ToolOutput{Text: "ok"}, nil
+			},
+		}}}
+	}
+	sess, err := NewSession(SessionOptions{
+		Providers: makeTestRegistry(sp), Provider: "scripted", Roots: roots[:1], WorkspaceMode: types.WorkspaceModeGeneral,
+		Packs: []*CapabilityPack{pack("old")}, Instructions: []InstructionFile{{Path: "AGENTS.md", Content: "gone since"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	sess.On(func(ev LoggedEvent) {
+		if ev.Type == EventApprovalRequest {
+			asked++
+			sess.Approve(ev.ID, ApprovalResponse{Allow: true, Remember: "session"})
+		}
+	})
+	send := func(wantAsked int) {
+		t.Helper()
+		if err := sess.Send(ctx, "go"); err != nil {
+			t.Fatal(err)
+		}
+		if asked != wantAsked {
+			t.Errorf("asked %d times, want %d", asked, wantAsked)
+		}
+	}
+	send(1)
+	send(1)
+	if err := sess.ConfigureWorkspace(ctx, WorkspaceUpdate{Roots: roots, Mode: types.WorkspaceModeGeneral, Packs: []*CapabilityPack{pack("new")}}); err != nil {
+		t.Fatal(err)
+	}
+	send(2)
+	if !slices.Equal(used, []string{"old", "old", "new"}) || !slices.Equal(sess.Roots(), roots) {
+		t.Errorf("used %q in %+v", used, sess.Roots())
+	}
+	system := sp.Requests[len(sp.Requests)-1].System
+	if !strings.Contains(system, "PROMPT new") || strings.Contains(system, "PROMPT old") || strings.Contains(system, "gone since") {
+		t.Errorf("the prompt is still about the folder it had: %s", system)
 	}
 }

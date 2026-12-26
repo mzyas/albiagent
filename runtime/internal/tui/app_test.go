@@ -515,6 +515,15 @@ func TestSeveralFoldersInTheTerminal(t *testing.T) {
 		t.Errorf("/new works in %+v (%s), want %+v", created.Roots(), created.WorkspaceMode(), both.Session.Roots())
 	}
 	shows("/workspace coding", "Upgraded workspace to coding mode: "+h.cwd+", "+docs)
+	more := filepath.Join(t.TempDir(), "more notes")
+	if err := os.Mkdir(more, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shows("/workspace add", "Specify the folder to add")
+	shows(`/workspace add "`+more+`"`, "Added to the workspace: "+more+" (coding). Paths now start with work, docs, more notes.")
+	if got := h.manager.Sessions()[2].Session.Roots(); len(got) != 3 || got[2].Path != more {
+		t.Errorf("/workspace add: %+v", got)
+	}
 	h.terminal.EmitData("/exit\r")
 	if err := <-done; err != nil {
 		t.Error(err)

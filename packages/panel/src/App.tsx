@@ -4,6 +4,7 @@ import { Composer } from "./components/Composer.tsx";
 import { Conversation } from "./components/Conversation.tsx";
 import { ConversationHeader } from "./components/ConversationHeader.tsx";
 import { NewSessionDialog } from "./components/NewSessionDialog.tsx";
+import { ProjectDialog } from "./components/ProjectDialog.tsx";
 import { RollbackDialog } from "./components/RollbackDialog.tsx";
 import { RunPhase } from "./components/RunPhase.tsx";
 import { SettingsDialog } from "./components/SettingsDialog.tsx";
@@ -20,20 +21,22 @@ import { chat } from "./state/store.ts";
 import {
   closeSettings,
   isNarrow,
-  newSessionOpen,
+  newSession,
   openSettings,
   paneOpen,
   paneWide,
   paneWidth,
-  setNewSessionOpen,
+  projectDraft,
+  setNewSession,
   setPaneTab,
   setPaneWidth,
+  setProjectDraft,
   setSidebarWidth,
   settingsOpen,
-  setWorkspaceDialogOpen,
+  setWorkspaceTask,
   sidebarOpen,
   sidebarWidth,
-  workspaceDialogOpen,
+  workspaceTask,
 } from "./state/ui.ts";
 import { Badge, Button, SplitPane } from "./ui/index.ts";
 
@@ -90,8 +93,9 @@ export function App() {
         </Button>
       </Show>
       <SettingsDialog open={settingsOpen()} onClose={closeSettings} />
-      <NewSessionDialog open={newSessionOpen()} onClose={() => setNewSessionOpen(false)} />
-      <WorkspaceDialog open={workspaceDialogOpen()} onClose={() => setWorkspaceDialogOpen(false)} />
+      <NewSessionDialog request={newSession()} onClose={() => setNewSession(undefined)} />
+      <ProjectDialog draft={projectDraft()} onClose={() => setProjectDraft(undefined)} />
+      <WorkspaceDialog task={workspaceTask()} onClose={() => setWorkspaceTask(undefined)} />
       <RollbackDialog />
     </div>
   );

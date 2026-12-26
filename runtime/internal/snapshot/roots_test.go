@@ -374,7 +374,7 @@ func TestSnapshotFitsOnlyTheSameFolders(t *testing.T) {
 	}
 	refused("another second folder", []types.WorkspaceRoot{roots[0], other[1]}, mgr, roots[1].Path)
 	refused("only the first folder", roots[:1], mgr, roots[1].Path)
-	refused("one more folder", append(slices.Clone(roots), other[0]), mgr, roots[1].Path)
+	refused("one more folder in front", append([]types.WorkspaceRoot{other[0]}, roots...), mgr, roots[1].Path)
 	refused("the other way round", []types.WorkspaceRoot{roots[1], roots[0]}, mgr, roots[0].Path)
 	refused("no folder", nil, mgr, "not attached")
 
@@ -384,6 +384,51 @@ func TestSnapshotFitsOnlyTheSameFolders(t *testing.T) {
 
 	wantContents(t, "its folders", roots, after)
 	wantContents(t, "other folders", other, untouched)
+}
+
+// A session may be given more folders after a snapshot. It still restores those it was taken in, and only those.
+func TestSnapshotFromBeforeAFolderWasAdded(t *testing.T) {
+	ctx := context.Background()
+	for _, kinds := range [][]types.SnapshotBackendKind{{fileKind, fileKind}, {gitKind, gitKind}, {gitKind, fileKind}, {fileKind, gitKind}} {
+		t.Run(string(kinds[0]+", then "+kinds[1]), func(t *testing.T) {
+			t.Parallel()
+			roots := makeRoots(t, kinds...)
+			opts := ManagerOptions{Dir: t.TempDir(), SessionID: "s"}
+			node := runTurn(t, NewManager(opts), roots[:1], writeCall("main.txt", "api two"))
+			runTurn(t, NewManager(opts), roots, writeCall("api/new.txt", "api new"), writeCall("web/main.txt", "web two"))
+			after := contents(t, roots)
+
+			warned := func(what string, warnings []string) {
+				t.Helper()
+				if len(warnings) != 1 || !strings.HasSuffix(warnings[0], "stay as they are: web.") {
+					t.Errorf("%s: warnings %q; want one about web", what, warnings)
+				}
+			}
+			snap := beforeTurn(t, NewManager(opts), node)
+			want := []FileDiffEntry{{Path: "api/main.txt", Action: ActionRestore}, {Path: "api/new.txt", Action: ActionDelete}}
+			changes, err := NewManager(opts).PreviewRestore(ctx, roots, snap)
+			if err != nil || !changes.Partial || !slices.Equal(changes.Files, want) {
+				t.Errorf("preview: %+v, %v; want %+v", changes, err, want)
+			}
+			warned("preview", changes.Warnings)
+			wantContents(t, "after the preview", roots, after)
+
+			res, err := NewManager(opts).Restore(ctx, roots, snap)
+			if err != nil || !slices.Equal(res.RestoredFiles, want) {
+				t.Fatalf("restore: %+v, %v; want %+v", res, err, want)
+			}
+			warned("restore", res.Warnings)
+			wantContents(t, "after the restore", roots, map[string]string{
+				"api/main.txt": "api one", "api/zoo.txt": "api one", "web/main.txt": "web two", "web/zoo.txt": "web one",
+			})
+
+			undo, _ := NewManager(opts).LookupByID(res.UndoSnapshotID)
+			if _, err := NewManager(opts).Restore(ctx, roots, undo); err != nil {
+				t.Fatal(err)
+			}
+			wantContents(t, "after the undo", roots, after)
+		})
+	}
 }
 
 // The records of what the tools changed may be lost. A rollback must not take that for "nothing changed".

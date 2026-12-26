@@ -2735,19 +2735,21 @@ func (s *Session) buildSystemPrompt() string {
 	return WithInstructions(strings.Join(parts, "\n\n"), p.instructions)
 }
 
-// WorkspaceUpdate describes an atomic workspace attachment or one-way upgrade on an idle Session.
+// WorkspaceUpdate describes an atomic workspace attachment, addition of folders or one-way upgrade on an idle Session.
 type WorkspaceUpdate struct {
-	// Roots may be left out for an upgrade, which keeps the session's folders.
-	Roots         []types.WorkspaceRoot
-	Mode          types.WorkspaceMode
+	// Roots may be left out for an upgrade, which keeps the session's folders. To add folders, it is all of them.
+	Roots []types.WorkspaceRoot
+	Mode  types.WorkspaceMode
+	// Packs are the ones to mount. When folders are added they replace those the session has, which are about the
+	// folders it had.
 	Packs         []*CapabilityPack
 	Instructions  []InstructionFile
 	Skills        []SkillEntry
 	ReplaceSkills bool
 }
 
-// ConfigureWorkspace attaches a workspace to a `none` session or upgrades `general` -> `coding`
-// while idle, updating tools, instructions, skills, and emitting EventWorkspaceChanged.
+// ConfigureWorkspace attaches a workspace to a `none` session, adds folders after those of another, or upgrades
+// `general` -> `coding` while idle, updating tools, instructions, skills, and emitting EventWorkspaceChanged.
 func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) error {
 	if err := s.lockPastRewrite(ctx); err != nil {
 		return err
@@ -2771,28 +2773,25 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 		return err
 	}
 
-	if curMode == targetMode {
-		if curMode == types.WorkspaceModeNone || types.SameRoots(s.roots, target) {
-			s.mu.Unlock()
-			return nil
-		}
+	// Judged here and not only by the caller, who may have looked before someone else added a folder.
+	attaches := curMode == types.WorkspaceModeNone
+	adds := types.AddsRoots(s.roots, target)
+	keeps := !attaches && types.SameRoots(s.roots, target)
+	upgrades := curMode == types.WorkspaceModeGeneral && targetMode == types.WorkspaceModeCoding
+	switch {
+	case curMode == targetMode && (attaches || keeps):
+		s.mu.Unlock()
+		return nil
+	case curMode != targetMode && !attaches && !upgrades:
+		s.mu.Unlock()
+		return fmt.Errorf("Cannot change workspace mode from %s to %s.", curMode, targetMode)
+	case !attaches && !adds && !keeps:
 		s.mu.Unlock()
 		return errors.New("Cannot change workspace directory on an active session; start a new session instead.")
 	}
 
-	switch {
-	case curMode == types.WorkspaceModeNone && (targetMode == types.WorkspaceModeGeneral || targetMode == types.WorkspaceModeCoding):
-	case curMode == types.WorkspaceModeGeneral && targetMode == types.WorkspaceModeCoding:
-		if !types.SameRoots(s.roots, target) {
-			s.mu.Unlock()
-			return errors.New("Cannot change workspace directory on an active session; start a new session instead.")
-		}
-	default:
-		s.mu.Unlock()
-		return fmt.Errorf("Cannot change workspace mode from %s to %s.", curMode, targetMode)
-	}
-
 	var mountedIDs []string
+	var replaced []*CapabilityPack
 	rollback := func() {
 		for _, id := range slices.Backward(mountedIDs) {
 			_, _ = s.toolRegistry.Unmount(context.Background(), id)
@@ -2800,6 +2799,10 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 	}
 	for _, p := range upd.Packs {
 		if p == nil {
+			continue
+		}
+		if adds && s.toolRegistry.HasPack(p.ID) {
+			replaced = append(replaced, p)
 			continue
 		}
 		if err := s.toolRegistry.Mount(p); err != nil {
@@ -2834,11 +2837,25 @@ func (s *Session) ConfigureWorkspace(ctx context.Context, upd WorkspaceUpdate) e
 		s.skills = skills
 	}
 
-	if curMode == types.WorkspaceModeNone {
+	// Last, because it can't be undone. A pack that defines the same tools as before does not fail either.
+	for _, p := range replaced {
+		if err := s.toolRegistry.ReplacePack(ctx, p); err != nil {
+			rollback()
+			s.mu.Unlock()
+			return err
+		}
+	}
+
+	newRoots := attaches || adds
+	if newRoots {
 		s.roots = slices.Clone(target)
 	}
+	if adds {
+		// What the user allowed for the rest of the session was about the folders it had.
+		clear(s.rememberedApprove)
+	}
 	s.workspaceMode = targetMode
-	if upd.Instructions != nil || curMode == types.WorkspaceModeNone {
+	if upd.Instructions != nil || newRoots {
 		instInfos := make([]types.InstructionInfo, len(upd.Instructions))
 		rawInst := make([]InstructionFile, len(upd.Instructions))
 		for i, f := range upd.Instructions {

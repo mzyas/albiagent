@@ -372,6 +372,11 @@ func (s *PanelServer) serveHTTP(w http.ResponseWriter, r *http.Request, allowedH
 		return
 	}
 
+	if escapedPath == "/projects" || strings.HasPrefix(escapedPath, "/projects/") {
+		s.handleProjects(w, r, escapedPath)
+		return
+	}
+
 	// Only for choosing the folder of a session, so not where sessions can't be started.
 	if r.Method == http.MethodGet && escapedPath == "/folders" && s.manager.CanCreate() {
 		s.handleFolders(w, r)
@@ -607,8 +612,14 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 			replyErr(err)
 			return
 		}
+		projectID, err := optionalString(body, "projectId")
+		if err != nil {
+			replyErr(err)
+			return
+		}
 		ms, err := s.manager.Create(r.Context(), CreateSessionOptions{
 			Folders:       folders,
+			ProjectID:     projectID,
 			WorkspaceMode: wsMode,
 			Provider:      prov,
 			Model:         model,
@@ -730,9 +741,8 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 	}
 
 	if len(parts) == 3 && parts[2] == "workspace" && r.Method == http.MethodPost {
-		body, berr := readJSONObject(r.Body)
-		if berr != nil {
-			replyJSON(w, http.StatusBadRequest, map[string]any{"error": berr.Error(), "code": ManagerErrInvalid})
+		body, ok := readBody(w, r)
+		if !ok {
 			return
 		}
 		folders, ferr := requestedFolders(body)
@@ -759,9 +769,8 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 	}
 
 	if len(parts) == 3 && parts[2] == "rename" && r.Method == http.MethodPost {
-		body, berr := readJSONObject(r.Body)
-		if berr != nil {
-			replyJSON(w, http.StatusBadRequest, map[string]any{"error": berr.Error(), "code": ManagerErrInvalid})
+		body, ok := readBody(w, r)
+		if !ok {
 			return
 		}
 		rawTitle, terr := optionalString(body, "title")
@@ -775,6 +784,25 @@ func (s *PanelServer) handleSessions(w http.ResponseWriter, r *http.Request, esc
 			return
 		}
 		replyJSON(w, http.StatusOK, map[string]any{"session": summary})
+		return
+	}
+
+	if len(parts) == 3 && parts[2] == "project" && r.Method == http.MethodPost {
+		body, ok := readBody(w, r)
+		if !ok {
+			return
+		}
+		projectID, perr := optionalString(body, "projectId")
+		if perr != nil {
+			replyErr(perr)
+			return
+		}
+		warnings, merr := s.manager.MoveSession(r.Context(), id, projectID)
+		if merr != nil {
+			replyErr(merr)
+			return
+		}
+		replyJSON(w, http.StatusOK, map[string]any{"warnings": append([]string{}, warnings...)})
 		return
 	}
 
@@ -1381,16 +1409,25 @@ func requestedFolders(body map[string]any) ([]string, error) {
 	if folders != nil {
 		return nil, &ManagerError{Code: ManagerErrInvalid, Message: "Give either cwd or folders, not both."}
 	}
-	list, ok := body["folders"].([]any)
+	return textList(body, "folders")
+}
+
+// textList is the list of strings at key, empty if there is none.
+func textList(body map[string]any, key string) ([]string, error) {
+	if body[key] == nil {
+		return nil, nil
+	}
+	list, ok := body[key].([]any)
+	var texts []string
 	for _, item := range list {
-		folder, isText := item.(string)
+		text, isText := item.(string)
 		ok = ok && isText
-		folders = append(folders, folder)
+		texts = append(texts, text)
 	}
 	if !ok {
-		return nil, &ManagerError{Code: ManagerErrInvalid, Message: "folders must be a list of folder paths."}
+		return nil, &ManagerError{Code: ManagerErrInvalid, Message: key + " must be a list of texts."}
 	}
-	return folders, nil
+	return texts, nil
 }
 
 func parseNonNegInt(raw any) (int, bool) {
@@ -1450,6 +1487,15 @@ func replyManagerErr(w http.ResponseWriter, err error) {
 		return
 	}
 	replyJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+}
+
+// readBody is the JSON object that a session or project route was sent. Without one it answers the request itself.
+func readBody(w http.ResponseWriter, r *http.Request) (map[string]any, bool) {
+	body, err := readJSONObject(r.Body)
+	if err != nil {
+		replyJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": ManagerErrInvalid})
+	}
+	return body, err == nil
 }
 
 func readOptionalJSONObject(r io.Reader) (map[string]any, error) {

@@ -1,7 +1,7 @@
 import { Match, Show, Switch } from "solid-js";
 import { foldersTitle } from "../lib/workspace.ts";
 import { chat } from "../state/store.ts";
-import { setWorkspaceDialogOpen } from "../state/ui.ts";
+import { setWorkspaceTask } from "../state/ui.ts";
 import { Button } from "../ui/index.ts";
 
 /** The session's workspace mode, under the message box; where it can still be raised, it opens the dialog. */
@@ -16,7 +16,7 @@ export function ModeChip() {
             class="mode-chip"
             disabled={running()}
             title="Attach a workspace folder to read or save files"
-            onClick={() => setWorkspaceDialogOpen(true)}
+            onClick={() => setWorkspaceTask("attach")}
           >
             + Add workspace
           </Button>
@@ -27,7 +27,7 @@ export function ModeChip() {
             class="mode-chip"
             disabled={running()}
             title={foldersTitle(chat.roots, "(General mode — click to enable Coding mode)")}
-            onClick={() => setWorkspaceDialogOpen(true)}
+            onClick={() => setWorkspaceTask("upgrade")}
           >
             General
           </Button>

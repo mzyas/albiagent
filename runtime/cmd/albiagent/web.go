@@ -113,6 +113,7 @@ func RunWebCommand(ctx context.Context, args rootCLIArgs, wio WebIO) int {
 		Registry:             reg,
 		AutoApprove:          autoApprove,
 		Store:                ss,
+		Projects:             store.NewProjectStore(fsutil.DefaultProjectsFile(configDir)),
 		Save:                 &saveEnabled,
 		AutoCompact:          autoCompactFor(args),
 		Provider:             args.provider,

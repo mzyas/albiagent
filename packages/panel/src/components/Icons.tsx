@@ -17,6 +17,14 @@ export function FolderIcon() {
   );
 }
 
+export function FolderPlusIcon() {
+  return (
+    <Icon>
+      <path d="M8 12.5H3a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3.2l1.5 1.7H13a1 1 0 0 1 1 1V8M12 9.8v4.4M9.8 12h4.4" />
+    </Icon>
+  );
+}
+
 /** A window with its left or right panel marked off. */
 export function PanelIcon(props: { side: "left" | "right" }) {
   return (

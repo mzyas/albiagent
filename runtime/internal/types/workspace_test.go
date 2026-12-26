@@ -35,6 +35,33 @@ func TestNameRootsGivesEachFolderANameOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestAddRootsKeepsNamesThatPathsHave(t *testing.T) {
+	reserved := []string{"API", "src", "web"}
+	one := AddRoots(SingleRoot("/w/api"), []string{"/w/web", "/v/docs"}, reserved)
+	want := []WorkspaceRoot{{"api-2", "/w/api"}, {"web-2", "/w/web"}, {"docs", "/v/docs"}}
+	if !slices.Equal(one, want) {
+		t.Errorf("after one folder: %+v, want %+v", one, want)
+	}
+	// Paths have the names of several folders in front, so those stay, reserved or not.
+	two := NameRoots([]string{"/w/api", "/w/web"})
+	more := AddRoots(two, []string{"/v/web"}, reserved)
+	if want = append(slices.Clone(two), WorkspaceRoot{"web-2", "/v/web"}); !slices.Equal(more, want) {
+		t.Errorf("after two folders: %+v, want %+v", more, want)
+	}
+	for _, tc := range []struct {
+		roots, more []WorkspaceRoot
+		want        bool
+	}{
+		{two, more, true}, {two, two, false}, {more, two, false}, {nil, two, false},
+		{two, []WorkspaceRoot{two[1], two[0], more[2]}, false},
+		{SingleRoot("/w/api"), one, true}, // under another name
+	} {
+		if got := AddsRoots(tc.roots, tc.more); got != tc.want {
+			t.Errorf("%+v to %+v: %v, want %v", tc.roots, tc.more, got, tc.want)
+		}
+	}
+}
+
 // A name is the first part of a path the model writes, so it must be one part and mean one folder.
 func TestCheckRootsRefusesNamesThatAreNotOneFolder(t *testing.T) {
 	ok := WorkspaceRoot{Name: "api", Path: "/w/api"}

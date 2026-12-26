@@ -570,6 +570,16 @@ func (s *SessionStore) Rename(id, rawTitle string) (SessionMeta, error) {
 	return meta, nil
 }
 
+// Has reports whether a session with that id is saved.
+func (s *SessionStore) Has(id string) bool {
+	path, err := s.file(id, "jsonl")
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(path)
+	return err == nil
+}
+
 // Delete removes <id>.jsonl and its cached <id>.json.
 func (s *SessionStore) Delete(id string) error {
 	jsonlPath, err := s.file(id, "jsonl")

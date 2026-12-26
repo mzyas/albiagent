@@ -42,25 +42,29 @@
 
 - **工具不能越出工作区**：涉及路径的工具用 `tools.ResolveWorkspacePath`。它按会话的目录找到路径属于哪一个，再交给 `ResolveInside`；后者跟着沿途的链接查到最终位置（`tools.ResolveLinks`）。别换成 `filepath.EvalSymlinks`：它不认 Windows 目录联接，目标不存在时直接报错。只按写法判断的 `ResolveInsideByName` 仅限不打开链接目标的场合。
 - **一个会话可以有几个目录**（`types.WorkspaceRoot`，设计见 `docs/superpowers/specs/` 里的 multi-root-workspace）：
-  - 目录列表是唯一的来源，`Cwd()` 只是其中第一个；挂载之后不再变。名字由 `types.NameRoots` 取一次，随会话保存，不重算。
+  - 目录列表是唯一的来源，`Cwd()` 只是其中第一个；挂载之后只能在末尾追加，不能移除、替换或换顺序。名字由 `types.NameRoots` 取一次，随会话保存，不重算。
+  - 空闲时可以追加目录（`server.extendWorkspaces`、`Session.ConfigureWorkspace`）。历史里的路径不能因此指向别的文件：
+    - 名字由 `types.AddRoots` 取，避开第一个目录顶层已有的条目名。加目录之前的路径没有目录名，`api/x` 可能指第一个目录里的 `api`，新目录就不能叫 `api`。只有一个目录时，它的名字还没出现在路径里，所以也重新取。
+    - 提示词对所有多目录会话都说明：较早的、不以目录名开头的路径属于第一个目录。它不依赖“哪些目录是后加的”，所以压缩、回滚和 Fork 之后仍然成立；别改成往历史里插一条通知。
+    - 工具包整个换掉（说明和 `run_command` 的 `cwd` 参数都取决于目录），指令文件和 Skills 重新加载，“本会话内允许”清空：用户当时同意的是那几个目录。
   - 只有一个目录时，提示词、工具 schema、工具结果和会话文件都不提它的名字，和没有多目录功能时一样；`roots` 有两个以上目录才写。改这几处时别让单目录会话跟着变。
   - 有几个目录时，路径的第一段是目录名（`api/src/main.go`）。先切出第一段，剩下的原样交给 `ResolveInside`：先 `Clean` 的话，`api/../web/x` 就从一个目录走进了另一个。名字不认识就报错并列出可用的，不猜，也不回退到第一个目录。
   - 新的目录列表只由 `server.CheckWorkspaces` 检查和取名；已保存的会话只用 `checkRoots` 或 `ResumeWorkspace` 确认目录还在，名字照旧。多目录会话只能用全部目录恢复和 Fork，少一个就拒绝并点名，因为历史里的路径以这些名字开头。
-  - 建出多目录会话有两条路：面板（`POST /sessions` 和 `POST /sessions/:id/workspace` 的 `folders`）和重复的 `--cwd`。TUI 的 `/workspace` 一次只挂一个，`/new` 沿用当前会话的全部目录。
+  - 得到多目录会话有三条路：面板（`POST /sessions` 和 `POST /sessions/:id/workspace` 的 `folders`）、重复的 `--cwd`、TUI 的 `/workspace add`（一次加一个）。`folders` 总是完整的列表：对已有目录的会话，少一个就拒绝，多出来的就追加。`/new` 沿用当前会话的全部目录。
   - 没指定目录的新会话用 `ManagerOptions.DefaultFolders` 和 `DefaultWorkspaceMode`。这由内核决定：面板要默认值就发空的 `POST /sessions`，`GET /sessions` 里的 `defaultFolders` 只用来填对话框。
   - 是不是同一组目录由 `types.SameFolders` 判断，不看顺序；`--continue` 用它找会话（`store.Latest`），所以不会接上还用着别的目录的会话。接上之后按保存的顺序，不按 `--cwd` 的顺序。`albiagent sessions` 则按单个目录筛选（`ListFilter.Folder`），多目录会话在它的每个目录下都列出来。
   - 给人看的目录列表都用 `types.ListRoots`（路径；名字和路径最后一段不同时附上名字）。TUI 的页脚例外，放不下时只写第一个的名字和 `+N`，和面板顶栏一样：全写出来会把按键提示挤出屏幕。
   - `/workspace/*` 路由和 TUI 的 `@` 补全都用 `server.Workspace`，收发的路径和工具写法一样。它只用 `tools.FindWorkspaceRoot` 找到目录，后面的检查在 `folderView.relative` 里，因为 diff 要能显示链接本身。文件列表按目录路径缓存（`Workspaces`），几个会话共用。问几个目录时，有一个出错不影响其余的，全部出错才算失败。
 - **文件工具不整个读大文件**：`read_file` / `edit_file` 用 `tools.readFileHead` 限量读，打开前先拒绝非普通文件（打开 FIFO 会一直等）。
-- **工作区模式与单向升级**：`WorkspaceMode`（`none` / `general` / `coding`）定义在 `internal/types`：`none` 仅保留非工作区内置工具，`general` 挂载 `CreateWorkspacePack`（5 个沙盒路径工具）并加载目录 `AGENTS.md` 与 `Skills`，`coding` 再叠加 `CreateExecPack`（`run_command`）。空闲时 `Session.ConfigureWorkspace` 与 `POST /sessions/:id/workspace`（及 TUI `/workspace`）只允许单向挂载或升级（`none -> general|coding`、`general -> coding`）并发 `EventWorkspaceChanged`；`store` 在 `cwd` 为空时不调 `filepath.Abs("")` 避免回落到进程目录。CLI 支持 `--workspace-mode` / `--no-workspace`；`POST /workspace/open` 仅对工作区内通过 `tools.ResolveInside` 与符号链接目标双检的普通 HTML 文件放行，其余 `POST /workspace/*` 路由维持 404。
+- **工作区模式与单向升级**：`WorkspaceMode`（`none` / `general` / `coding`）定义在 `internal/types`：`none` 仅保留非工作区内置工具，`general` 挂载 `CreateWorkspacePack`（5 个沙盒路径工具）并加载目录 `AGENTS.md` 与 `Skills`，`coding` 再叠加 `CreateExecPack`（`run_command`）。空闲时 `Session.ConfigureWorkspace` 与 `POST /sessions/:id/workspace`（及 TUI `/workspace`）只允许单向挂载、升级（`none -> general|coding`、`general -> coding`）或追加目录，并发 `EventWorkspaceChanged`；`store` 在 `cwd` 为空时不调 `filepath.Abs("")` 避免回落到进程目录。CLI 支持 `--workspace-mode` / `--no-workspace`；`POST /workspace/open` 仅对工作区内通过 `tools.ResolveInside` 与符号链接目标双检的普通 HTML 文件放行，其余 `POST /workspace/*` 路由维持 404。
 - **工作区跟着会话走**：恢复会话时用它保存的目录和模式，与程序在哪里启动无关。能改什么只由 `server.ResumeWorkspace` 决定：给 `none` 会话挂目录、在原目录已不存在时指向新位置、`general -> coding`；其余一律报错，不悄悄换目录。面板、TUI 和 `--web` 经 `SessionManager.Open` 用它，`--prompt` 直接调用；三种启动方式先经 `cmd/albiagent` 的 `chooseStart` 选会话和目录，别在各个入口里另写。改动由 `SessionStore.Resume` 追加进会话文件，没有变化就不写。
-- **快照只能还原到拍它的目录**：`snapshot.Manager` 的预览和还原都先经 `backendsFor` 逐个比较 `SnapshotMeta.Folders` 的路径和后端，有一个对不上就整体拒绝，否则会覆盖和删除另一个目录里不相干的文件。目录搬家后，旧检查点因此只能回滚对话。
+- **快照只能还原到拍它的目录**：`snapshot.Manager` 的预览和还原都先经 `backendsFor` 逐个比较 `SnapshotMeta.Folders` 的路径和后端，有一个对不上就整体拒绝，否则会覆盖和删除另一个目录里不相干的文件。目录搬家后，旧检查点因此只能回滚对话。会话后来追加的目录排在快照的目录之后，不算对不上：只还原快照里的那些，后加的不动，并给出警告、标记 `Partial`（`together`）。
 - **文件回滚要么所有目录都成功，要么都不变**：
-  - 一次快照包含全部目录，有一个拍不成就不留记录。
+  - 一次快照包含会话当时的全部目录，有一个拍不成就不留记录。
   - `Restore` 先把 `pre_rollback` 快照存盘，再逐个目录还原。中途失败时 `putBack` 用它撤回；撤回不受原来的 `ctx` 取消影响，因为发起回滚的人可能已经断开。撤不回的目录要在错误里点名。
   - 文件后端先把要改的文件全部存好并写进 `ops.json`，再改第一个。改一个记一个的话，中途失败就不知道该撤回什么。
   - 存不下来的文件（太大、不是普通文件）标记 `Partial`，记成“原来就在，但没有内容”，回滚时不动它。记成“原来没有”的话，回滚会把它删掉。
-  - 各目录的数据分开放在 `<会话>/<目录的位置>/` 下。用位置不用名字，因为名字可能和 `manifest.json` 或别的目录撞上；会话的目录顺序不会变。
+  - 各目录的数据分开放在 `<会话>/<目录的位置>/` 下。用位置不用名字，因为名字可能和 `manifest.json` 或别的目录撞上；会话的目录只在末尾追加，位置不会变。
   - `run_command` 能写到任何目录，所以它执行之后，用文件备份的目录全部标记 `Partial`，不只是命令所在的那个。
   - 能不能完整还原由后端说（`Changes.Partial`），别从后端种类或有没有警告去猜：git 也会警告跳过的大文件，但那不算 `Partial`。
 - **流里的下标不可信**：按服务端给的下标存放内容时用 map，别拿它扩切片（负数会 panic，整个进程退出；过大的会撑爆内存）。`pkg/llm/openai` 另外用 `adapterutil.CheckStreamIndex` 拒绝离谱的值。
@@ -81,6 +85,10 @@
 - **Google / Vertex 端点路由**（`internal/provider/google.go`、`models.go`）：`google-generative-ai` 由 `parseGoogleBaseURL` 按 `baseURL` 路径自动区分标准 Vertex AI（`.../projects/{project}/locations/{location}[/publishers/{publisher}]`，缺省 `google`）与通用 Gemini 端点，流式与模型列表在 Vertex 下走 `publishers/{publisher}/models/...`；非 Vertex 若未带版本段则默认补 `/v1beta`。`BuildGoogleStreamURL` 仅对模型 ID 做单次路径转义，避免含 `/` 或空格的模型名被二次编码。`ListModels` 同时兼容 Google `models` 与混合网关 `data` 列表，并在默认补齐或 Vertex 路径遇 404/405 时回退 `{basePath}/models` / `{apiRoot}/models`。
 - **Google 显式缓存按开关启用**（`internal/provider/google_cache.go`）：Google 默认走厂商自动的隐式缓存，不发 `cachedContents` 请求；在 `providers.json` 的 `compat` 里写 `explicitCaching: true`（面板的自定义表单有对应复选框，也可按模型覆盖）才会启用显式缓存。缓存以规范化模型名、system 提示、tools 和消息前缀的哈希索引，在同一 provider 的各会话间共享；请求带 `cachedContent` 时必须去掉 `systemInstruction`、`tools` 和 `toolConfig`（API 拒绝同传），服务端返回的缓存名先过 `isValidGoogleCacheName`（区分标准 `googleCacheName` 与 Vertex `vertexCacheName`）校验才写入与拼进续期 URL（Vertex 下建在 `{apiRoot}/projects/{project}/locations/{location}/cachedContents`，请求体带完整 Vertex 模型路径，续期带 `?updateMask=ttl`）。所有缓存调用都是尽力而为：创建或续期失败、或流式请求因缓存被拒时静默回退到完整请求，并按提示规模退避重试；TTL、最小规模与扩容门槛见 `google_cache.go`。Google 把 generateContent 标为旧接口（仍受支持），较新的模型不支持显式缓存，改接口前先查厂商文档。较新的 Gemini 要求每一步的第一个 functionCall 带 thoughtSignature，否则 400：别家写的历史没有签名可回放，由 `pkg/llm/gemini` 的 `AddPlaceholderThoughtSignatures` 补占位签名，直发的请求和写进显式缓存的前缀都要过它；哪些模型要补看 `google_signature.go`。
 - **中止命令要杀掉整棵进程树**：Unix 上 `KillTree` 先给进程组发 SIGTERM，宽限期后组里还有进程就发 SIGKILL。
+- **项目是会话之上的一层**（`internal/store/projects.go`、`internal/server/projects.go`）：一个项目是名字、一组目录（第一个是主目录）和其中的会话，存在配置目录的 `projects.json`（会话归属是“会话 ID 到项目 ID”的映射，所以一个会话最多在一个项目里）。会话文件里没有项目的痕迹：它只追加，而属于哪个项目不影响对话。没给 `ManagerOptions.Projects` 的管理器（TUI、`--prompt`）没有项目。
+  - 项目的目录是给会话的，不是会话目录的来源：新会话按项目的顺序拿到全部目录；已有的会话只补上缺的（`giveFolders`），走的是同一条“只在末尾追加”的路，所以从项目里移除目录、换主目录只影响以后新建的会话。`none` 会话因此得到目录时用 `general`，不会悄悄能跑命令。
+  - `giveFolders` 可以随时重复调用：移入、保存项目时，以及每个会话上线时（新建、打开、Fork 都经过 `SessionManager.add`，所以归属要在 `add` 之前写好）。运行中的会话加不了目录，由 `afterTurn` 在一轮结束后补上；同一份目录试过一次就不再每轮重试。加不上的目录（例如和会话自己的目录互相包含）跳过，其余照加，原因放在响应的 `warnings` 里。
+  - `projects.json` 坏了时会话照常列出，改项目则报错，不覆盖那个文件。删除项目不动会话和磁盘上的目录；删除会话会把它从项目里去掉；Fork 跟着来源进同一个项目。
 - **`GET /folders` 只给人选目录用**（`internal/server/folders.go`）：普通浏览器里没有系统选择器，面板靠它一层层列目录。它和其他路由走同一套 Host 与 token 检查，不能新建会话的服务上是 404；只返回目录名和路径，不列文件、不改磁盘，条目数有上限，错误信息不回显路径。它不是 Agent 工具，别让工具复用它：工具受工作区约束，它不受。路径检查和 `checkWorkspace` 共用 `checkFolder`，两边对同一个目录给出同一种写法。不带 `path` 时的起点只来自系统表和会话记录，Windows 上的链接也只看目录项，都不逐个 `Stat`，否则断开的网络盘会让请求卡住；目录已经不在的，点开时才报错。
 - **事件流不跳事件**：SSE 客户端跟不上时，`internal/server` 超过 `maxSSEBacklogBytes` 就断开连接，让它重连后从新快照开始；绝不能丢掉中间事件后继续发。
 - **断流不算完成**：适配器没见到协议的结束标记就返回错误（请求已中止则返回中止错误），干净的 EOF 不代表回答完整。各协议认哪个标记：`pkg/llm` 各适配器里返回 `ErrStreamTrunc` 的地方；`openai-responses` 见 `truncatedStreamError` 的调用。Chat Completions 只发 `[DONE]` 不算完成；Google 只有 `promptFeedback.blockReason`、没有 candidate 的拦截响应除外。
