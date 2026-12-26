@@ -33,15 +33,19 @@ func requireGit(t *testing.T) {
 	}
 }
 
-func runTestGit(t *testing.T, cwd string, args ...string) string {
-	t.Helper()
+func testGitCommand(cwd string, args ...string) *exec.Cmd {
 	// Without maintenance.auto=false a commit leaves `git maintenance` running in the background, which can write
 	// to the repository while the test removes it.
 	full := append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "maintenance.auto=false"}, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = cwd
 	hideCmdWindow(cmd)
-	out, err := cmd.CombinedOutput()
+	return cmd
+}
+
+func runTestGit(t *testing.T, cwd string, args ...string) string {
+	t.Helper()
+	out, err := testGitCommand(cwd, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 	}

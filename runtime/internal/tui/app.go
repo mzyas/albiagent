@@ -476,7 +476,7 @@ func (a *TuiApp) attachSession(managed *server.ManagedSession, byUser bool) {
 }
 
 // tell adds a message about the session with that ID to its conversation. If another session is open, the message waits
-// until the user comes back, and a hint says so.
+// until the user comes back, and a hint says so. Only for the loop: elsewhere it is tellLater.
 func (a *TuiApp) tell(sessionID string, kind ChatItemKind, text string) {
 	switch {
 	case a.active.ID == sessionID:
@@ -487,10 +487,15 @@ func (a *TuiApp) tell(sessionID string, kind ChatItemKind, text string) {
 	}
 }
 
-// tellError is tell for the error of something that ran off the loop, if there is one.
+// tellLater is tell from any goroutine, after the events that are on their way.
+func (a *TuiApp) tellLater(sessionID string, kind ChatItemKind, text string) {
+	a.q.push(uiMsg{kind: msgDo, do: func() { a.tell(sessionID, kind, text) }})
+}
+
+// tellError is tellLater for an error, if there is one.
 func (a *TuiApp) tellError(sessionID string, err error) {
 	if err != nil {
-		a.q.push(uiMsg{kind: msgDo, do: func() { a.tell(sessionID, ItemNotice, err.Error()) }})
+		a.tellLater(sessionID, ItemNotice, err.Error())
 	}
 }
 
@@ -631,7 +636,7 @@ func (a *TuiApp) switchModel(provider, model string) {
 		return
 	}
 	if vaultAlert := FormatVaultAttention(a.opts.Secrets.Status(), sess.ProviderID()); vaultAlert != "" {
-		a.PushNotice(vaultAlert)
+		a.tellLater(a.active.ID, ItemNotice, vaultAlert)
 	}
 }
 

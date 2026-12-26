@@ -100,7 +100,7 @@
 ## 性能约定
 
 - **TUI 每帧画整个屏幕**：各视图（`view_*.go`、`overlay.go`）往 `canvas` 里画，超出给它的区域就截掉，所以一个面板的内容再长也不会挤坏别的面板；`ScreenRenderer` 只写变了的行。区域在 `arrange` 里分，窄屏或矮屏先舍掉侧栏和提示。颜色只从 `theme.go` 拿，和面板的 Smoked Acrylic 主题一致。
-- **TUI 只有一个 goroutine 碰状态**：慢的事（git、会话列表、打开会话）用 `background` 或 `load` 放到后台，它们返回的函数回到主循环里执行；加载的内容属于某个会话时用 `whileActive` 包住，切走以后就不会写进别的会话。命令的结果和错误用 `tell` / `tellError` 交给发起它的会话，不要在后台任务完成后直接 `AddLocalMessage`：会话没打开时它们先留着，等用户回来再显示。
+- **TUI 只有一个 goroutine 碰状态**：慢的事（git、会话列表、打开会话）用 `background` 或 `load` 放到后台，它们返回的函数回到主循环里执行；加载的内容属于某个会话时用 `whileActive` 包住，切走以后就不会写进别的会话。命令的结果和错误用 `tell`（在主循环里）或 `tellLater` / `tellError`（在别的 goroutine 里）交给发起它的会话，不要在后台任务完成后直接 `AddLocalMessage`：会话没打开时它们先留着，等用户回来再显示。
 - **审批的按键只回答屏幕上看得到的那个请求**：审批卡片固定在对话底部，不跟着滚动；放不下时必须写明还有多少行没显示，`v` 能看到全部。看不到请求时（`requestInSight`）`Ctrl+Y` 先把它显示出来，不直接批准；请求换了，为上一个打开的 diff 和全文窗口要关掉（`followPending`）。算不出 diff 就显示模型发来的原始参数，别猜。
 - **流式文本不要用 `+=` 累积**：Go 字符串不可变，每个 delta 都 `s += delta` 会把已收到的全文复制一遍，长回答下是 O(n²)。用 `strings.Builder`，参考 `internal/core` 的 `liveBuffer` 与 `internal/tui` 的 `appendStreamed`；两处各有分配量测试防回归。
 - **流式回答只排新增部分**：TUI 对话里正在输出的回答用 `internal/tui` 的 `streamingMarkdown`，已经定下来的条目缓存自己的行（`ChatItem.settled`），每帧只画看得见的行。已定条目里还会变的东西都要写进 `settledLook`，否则会一直显示旧的行。给 `markdown.go` 加跨行语法时要一起带上它保存的状态，否则流式画面会和整段渲染不一致。

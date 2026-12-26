@@ -159,6 +159,19 @@ func (h *tuiHarness) run(t *testing.T, columns, rows int) *running {
 	return r
 }
 
+// ask makes a session with an answered question.
+func (h *tuiHarness) ask(t *testing.T, question string) *server.ManagedSession {
+	t.Helper()
+	ms, err := h.manager.Create(t.Context(), server.CreateSessionOptions{Folders: []string{h.cwd}, Provider: "scripted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.Session.Send(t.Context(), question); err != nil {
+		t.Fatal(err)
+	}
+	return ms
+}
+
 func (r *running) screen() string { return screenOf(r.terminal.Output()) }
 
 func (r *running) keys(keys string) { r.terminal.EmitData(keys) }
@@ -242,15 +255,8 @@ func TestCtrlYShowsARequestThatIsOutOfSight(t *testing.T) {
 
 func TestSessionsPaneOpensFiltersAndDeletes(t *testing.T) {
 	h := setupTuiHarness(t, []provider.ScriptStep{{Text: "First answer."}, {Text: "Second answer."}}, nil)
-	for _, text := range []string{"alpha question", "beta question"} {
-		ms, err := h.manager.Create(t.Context(), server.CreateSessionOptions{Folders: []string{h.cwd}, Provider: "scripted"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ms.Session.Send(t.Context(), text); err != nil {
-			t.Fatal(err)
-		}
-	}
+	h.ask(t, "alpha question")
+	h.ask(t, "beta question")
 	r := h.run(t, 164, 41)
 	r.shows("Environment", "Resume Tab", "alpha question", "beta question", "asks before writes and commands")
 	r.keys("half a thought")
@@ -481,18 +487,7 @@ func TestLoadDiffsShowsWhatGitWould(t *testing.T) {
 // What a command says once it is done belongs to the session it was given in, whichever is open by then.
 func TestTheResultOfACommandStaysInItsSession(t *testing.T) {
 	h := setupTuiHarness(t, []provider.ScriptStep{{Text: "First answer."}, {Text: "Second answer."}}, nil)
-	var sessions []*server.ManagedSession
-	for _, text := range []string{"alpha question", "beta question"} {
-		ms, err := h.manager.Create(t.Context(), server.CreateSessionOptions{Folders: []string{h.cwd}, Provider: "scripted"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ms.Session.Send(t.Context(), text); err != nil {
-			t.Fatal(err)
-		}
-		sessions = append(sessions, ms)
-	}
-	alpha, beta := sessions[0], sessions[1]
+	alpha, beta := h.ask(t, "alpha question"), h.ask(t, "beta question")
 	r := h.run(t, 164, 41)
 	r.shows("alpha question", "beta question")
 	onLoop := func(do func()) {

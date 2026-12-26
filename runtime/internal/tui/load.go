@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mzyas/albiagent/runtime/internal/core"
@@ -96,10 +95,7 @@ type changedFile struct {
 	request    string    // the ID of the request that proposes the change, "" for one that is on disk
 }
 
-const (
-	maxDiffsLoaded  = 40
-	diffsLoadedOnce = 4
-)
+const maxDiffsLoaded = 40
 
 // loadChanges asks git what changed in the session's folders. The list of files comes first: the
 // diffs take git longer.
@@ -151,39 +147,25 @@ func (a *TuiApp) loadChanges() {
 	})
 }
 
-// loadDiffs fills in the diffs of files. Starting git is what takes long, so one run is for all the files it tracks and
-// none for the others. Only what neither gives, such as the diff of a file with a quote in its name, takes runs of its own.
+// loadDiffs fills in the diffs of files. Those that git does not track are read without it: starting git is what takes long.
 func loadDiffs(ctx context.Context, ws *server.Workspace, files []changedFile) {
-	var tracked []server.ChangedFile
-	for _, f := range files {
-		if f.status != server.StatusUntracked {
-			tracked = append(tracked, server.ChangedFile{Path: f.path, From: f.from})
-		}
-	}
-	diffs := ws.Diffs(ctx, tracked)
-	var each sync.WaitGroup
-	slots := make(chan struct{}, diffsLoadedOnce)
+	var ask []server.ChangedFile
 	for i := range files {
 		f := &files[i]
-		if d, ok := diffs[f.path]; ok {
-			f.diff = parseDiff(f.path, d.Diff, d.Truncated)
-			continue
+		if f.status == server.StatusUntracked {
+			if file, err := ws.Preview(ctx, f.path); err == nil {
+				f.diff = newFileDiff(f.path, file)
+				continue
+			}
 		}
-		each.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			if f.status == server.StatusUntracked {
-				if file, err := ws.Preview(ctx, f.path); err == nil {
-					f.diff = newFileDiff(f.path, file)
-					return
-				}
-			}
-			if d, err := ws.Diff(ctx, f.path, f.from); err == nil {
-				f.diff = parseDiff(f.path, d.Diff, d.Truncated)
-			}
-		})
+		ask = append(ask, server.ChangedFile{Path: f.path, From: f.from})
 	}
-	each.Wait()
+	diffs := ws.Diffs(ctx, ask)
+	for i := range files {
+		if d, ok := diffs[files[i].path]; ok {
+			files[i].diff = parseDiff(d.Path, d.Diff, d.Truncated)
+		}
+	}
 }
 
 // loadTimeline updates what the next request holds, and the checkpoints if they are looked at or timelineStale is set:

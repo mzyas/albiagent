@@ -49,10 +49,8 @@ func TestDiffAndPreviewDoNotReadThroughADirectoryLinkThatLeadsOut(t *testing.T) 
 	refused("diff", diff.Diff, err)
 	diff, err = workspace.Diff(ctx, "a.txt", "out/secret.txt")
 	refused("diff from", diff.Diff, err)
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	diffs := workspace.Diffs(ctx, []ChangedFile{{Path: "out/secret.txt"}, {Path: "a.txt", From: "out/secret.txt"}, {Path: "../a.txt"}, {Path: "gone.txt"}})
+	writeIn(t, dir, "a.txt", "changed\n")
+	diffs := workspace.Diffs(ctx, []ChangedFile{{Path: "out/secret.txt"}, {Path: "a.txt", From: "out/secret.txt"}, {Path: "../a.txt"}})
 	if len(diffs) != 0 {
 		t.Errorf("diffs of files outside: %+v", diffs)
 	}

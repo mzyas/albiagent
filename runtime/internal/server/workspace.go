@@ -46,6 +46,8 @@ const (
 	filesTTL     = 3 * time.Second
 	gitTimeout   = 10 * time.Second
 	gitMaxOutput = 4_000_000
+
+	diffsAtOnce = 4 // git processes for the files that Diffs has to ask for one by one
 )
 
 var (
@@ -60,6 +62,8 @@ var (
 		"--no-textconv",
 		"--no-color",
 		"--find-renames",
+		"--src-prefix=a/", // the user can have configured others
+		"--dst-prefix=b/",
 	}
 	errGitMissing = errors.New("git binary not found")
 )
@@ -530,21 +534,23 @@ func (w *Workspace) Changes(ctx context.Context) (Changes, error) {
 	return Changes{Folders: folders}, nil
 }
 
+// findChange is find for a file that changed, and for the path it had before if it moved. Both are in the same folder.
+func (w *Workspace) findChange(file, from string) (i int, rest, fromRest string, err error) {
+	if i, rest, err = w.find(file); err != nil || from == "" {
+		return i, rest, "", err
+	}
+	j, fromRest, err := w.find(from)
+	if err == nil && j != i {
+		err = &WorkspaceError{Code: WorkspaceErrInvalid, Message: "Those files are in different folders."}
+	}
+	return i, rest, fromRest, err
+}
+
 // Diff returns the unified diff for file (optionally with old rename path from, which is in the same folder).
 func (w *Workspace) Diff(ctx context.Context, file, from string) (FileDiff, error) {
-	i, rest, err := w.find(file)
+	i, rest, fromRest, err := w.findChange(file, from)
 	if err != nil {
 		return FileDiff{}, err
-	}
-	var fromRest string
-	if from != "" {
-		var j int
-		if j, fromRest, err = w.find(from); err != nil {
-			return FileDiff{}, err
-		}
-		if j != i {
-			return FileDiff{}, &WorkspaceError{Code: WorkspaceErrInvalid, Message: "Those files are in different folders."}
-		}
 	}
 	diff, err := w.folders[i].diff(ctx, rest, fromRest)
 	if err != nil {
@@ -554,34 +560,21 @@ func (w *Workspace) Diff(ctx context.Context, file, from string) (FileDiff, erro
 	return diff, nil
 }
 
-// Diffs is Diff for many files, which Changes listed: git runs a fixed number of times for each folder, not for each file.
-// Files that it could not tell apart, that git does not track, or that have no diff are left out: ask Diff for those.
+// Diffs is Diff for many files, by path, without those that Diff has an error for. It starts git once for all the files of
+// a folder, as far as that can be done.
 func (w *Workspace) Diffs(ctx context.Context, files []ChangedFile) map[string]FileDiff {
-	inFolder := make([][]ChangedFile, len(w.folders))
+	inFolder := make(map[*folderView][]ChangedFile, len(w.folders))
 	for _, file := range files {
-		i, rest, err := w.find(file.Path)
-		if err != nil {
-			continue
+		if i, rest, fromRest, err := w.findChange(file.Path, file.From); err == nil {
+			f := w.folders[i]
+			inFolder[f] = append(inFolder[f], ChangedFile{Path: rest, From: fromRest})
 		}
-		one := ChangedFile{Path: rest}
-		if file.From != "" {
-			var j int
-			if j, one.From, err = w.find(file.From); err != nil || j != i {
-				continue
-			}
-		}
-		inFolder[i] = append(inFolder[i], one)
 	}
-	found := make([]map[string]FileDiff, len(w.folders))
-	var wg sync.WaitGroup
-	for i, f := range w.folders {
-		wg.Go(func() { found[i] = f.diffs(ctx, inFolder[i]) })
-	}
-	wg.Wait()
+	found, _, _ := askAll(w, func(f *folderView) ([]FileDiff, error) { return f.diffs(ctx, inFolder[f]) })
 	out := make(map[string]FileDiff, len(files))
 	for i, diffs := range found {
-		for path, diff := range diffs {
-			diff.Path = w.shown(i, path)
+		for _, diff := range diffs {
+			diff.Path = w.shown(i, diff.Path)
 			out[diff.Path] = diff
 		}
 	}
@@ -683,136 +676,144 @@ func (f *folderView) changes(ctx context.Context) (FolderChanges, error) {
 // diffBase is what a diff of the folder starts from: the last commit, or what is staged for the first one. prefix is the
 // path of the folder in its repository.
 func (f *folderView) diffBase(ctx context.Context) (base, prefix string, err error) {
-	prefix, inRepo, err := repoPrefix(ctx, f.dir)
+	// It prints the prefix even if there is no commit yet, which is code 1.
+	res, err := runGit(ctx, f.dir, []string{"rev-parse", "--show-prefix", "--verify", "-q", "HEAD"}, 0, 1, 128)
 	if err != nil && !errors.Is(err, errGitMissing) {
 		return "", "", err
 	}
-	if !inRepo {
+	if err != nil || res.code == 128 {
 		return "", "", &WorkspaceError{Code: WorkspaceErrNotFound, Message: "This workspace is not a git repository."}
 	}
-	head, err := runGit(ctx, f.dir, []string{"rev-parse", "--verify", "-q", "HEAD"}, 0, 1)
-	if err != nil {
-		return "", "", err
+	prefix, _, _ = strings.Cut(res.stdout, "\n")
+	if res.code != 0 {
+		return "--cached", strings.TrimSpace(prefix), nil
 	}
-	if head.code != 0 {
-		return "--cached", prefix, nil
-	}
-	return "HEAD", prefix, nil
+	return "HEAD", strings.TrimSpace(prefix), nil
 }
 
-// diffs is what Workspace.Diffs finds in the folder.
-func (f *folderView) diffs(ctx context.Context, files []ChangedFile) map[string]FileDiff {
+// diffPaths is what git has to compare for the diff of file: the path it had before, if it moved, and its own.
+func (f *folderView) diffPaths(file, from string) ([]string, error) {
+	path, err := f.relative(file)
+	if err != nil || from == "" {
+		return []string{path}, err
+	}
+	before, err := f.relative(from)
+	return []string{before, path}, err
+}
+
+func (f *folderView) runDiff(ctx context.Context, base string, paths []string) (gitResult, error) {
+	return runGit(ctx, f.dir, slices.Concat([]string{"diff"}, diffFlags, []string{base, "--"}, paths))
+}
+
+func newFileDiff(path, text string) FileDiff {
+	diff, truncated := truncateDiffText(text, MaxDiffChars)
+	return FileDiff{Path: path, Diff: diff, Truncated: truncated}
+}
+
+func (f *folderView) diff(ctx context.Context, file, from string) (FileDiff, error) {
+	paths, err := f.diffPaths(file, from)
+	if err != nil {
+		return FileDiff{}, err
+	}
+	base, _, err := f.diffBase(ctx)
+	if err != nil {
+		return FileDiff{}, err
+	}
+	return f.diffOne(ctx, base, paths)
+}
+
+// diffOne is the diff of the file with those diffPaths.
+func (f *folderView) diffOne(ctx context.Context, base string, paths []string) (FileDiff, error) {
+	out, err := f.runDiff(ctx, base, paths)
+	if err != nil {
+		return FileDiff{}, err
+	}
+	path := paths[len(paths)-1]
+	if strings.TrimSpace(out.stdout) == "" {
+		untracked, uerr := runGit(ctx, f.dir, []string{"ls-files", "--others", "--exclude-standard", "-z", "--", path})
+		if uerr == nil && untracked.stdout != "" {
+			noIdxArgs := slices.Concat([]string{"diff"}, diffFlags, []string{"--no-index", "--", "/dev/null", path})
+			if noIdxOut, nerr := runGit(ctx, f.dir, noIdxArgs, 0, 1); nerr == nil {
+				out = noIdxOut
+			}
+		}
+	}
+	return newFileDiff(path, out.stdout), nil
+}
+
+// diffs is the diffs of files, in no order. One run of git is for all of them. A file that its output does not name as
+// expected is asked for by itself: one that is not tracked, that has a quote in its name, or that git pairs with another.
+func (f *folderView) diffs(ctx context.Context, files []ChangedFile) ([]FileDiff, error) {
 	if len(files) == 0 {
-		return nil
+		return nil, nil
 	}
 	base, prefix, err := f.diffBase(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	args := append([]string{"diff"}, diffFlags...)
-	args = append(args, "--src-prefix=a/", "--dst-prefix=b/", base, "--") // the user can have configured others
-	named := len(args)
-	byHeader := make(map[string]string, len(files)) // the path of the file whose diff starts with that line
+	var all []string
+	wanted := make(map[string][]string, len(files)) // the diffPaths of a file, by the line its diff starts with
 	for _, file := range files {
-		path, err := f.relative(file.Path)
+		paths, err := f.diffPaths(file.Path, file.From)
 		if err != nil {
 			continue
 		}
-		from := path
-		if file.From != "" {
-			if from, err = f.relative(file.From); err != nil {
-				continue
-			}
-			args = append(args, from)
+		all = append(all, paths...)
+		wanted["diff --git a/"+prefix+paths[0]+" b/"+prefix+paths[len(paths)-1]] = paths
+	}
+	if len(all) == 0 {
+		return nil, nil // git would take no path for all of them
+	}
+	texts := make(map[string]string, len(wanted))
+	if res, err := f.runDiff(ctx, base, all); err == nil {
+		for _, part := range splitDiff(res.stdout, len(res.stdout) >= gitMaxOutput) {
+			header, _, _ := strings.Cut(part, "\n")
+			texts[header] += part // a file that became a link has two
 		}
-		args = append(args, path)
-		byHeader["diff --git a/"+prefix+from+" b/"+prefix+path] = path
-	}
-	if len(args) == named {
-		return nil // git would take no path for all of them
-	}
-	res, err := runGit(ctx, f.dir, args)
-	if err != nil {
-		return nil
 	}
 
-	texts := make(map[string]string, len(files))
-	for _, part := range splitDiff(res.stdout, len(res.stdout) >= gitMaxOutput) {
-		header, _, _ := strings.Cut(part, "\n")
-		if path, ok := byHeader[header]; ok {
-			texts[path] += part // a file that became a link has two
+	var out []FileDiff
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, diffsAtOnce)
+	add := func(diff FileDiff) {
+		mu.Lock()
+		defer mu.Unlock()
+		out = append(out, diff)
+	}
+	for header, paths := range wanted {
+		if text, ok := texts[header]; ok {
+			add(newFileDiff(paths[len(paths)-1], text))
+			continue
 		}
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if diff, err := f.diffOne(ctx, base, paths); err == nil {
+				add(diff)
+			}
+		})
 	}
-	out := make(map[string]FileDiff, len(texts))
-	for path, text := range texts {
-		diff, truncated := truncateDiffText(text, MaxDiffChars)
-		out[path] = FileDiff{Path: path, Diff: diff, Truncated: truncated}
-	}
-	return out
+	wg.Wait()
+	return out, nil
 }
 
 // splitDiff takes the output of git diff apart, by file. If the output was cut off, the last part is left out. No line of
 // a file can be taken for the start of a part: all of them have a sign in front.
 func splitDiff(out string, cutOff bool) []string {
 	var parts []string
-	start := 0
-	for at := 0; ; {
-		nl := strings.IndexByte(out[at:], '\n')
-		if nl < 0 {
-			break
-		}
-		at += nl + 1
-		if strings.HasPrefix(out[at:], "diff --git ") || strings.HasPrefix(out[at:], "* Unmerged path ") {
+	start, at := 0, 0
+	for line := range strings.SplitAfterSeq(out, "\n") {
+		if at > start && (strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "* Unmerged path ")) {
 			parts = append(parts, out[start:at])
 			start = at
 		}
+		at += len(line)
 	}
 	if !cutOff {
 		parts = append(parts, out[start:])
 	}
 	return parts
-}
-
-func (f *folderView) diff(ctx context.Context, file, from string) (FileDiff, error) {
-	target, err := f.relative(file)
-	if err != nil {
-		return FileDiff{}, err
-	}
-	paths := []string{target}
-	if from != "" {
-		fromRel, ferr := f.relative(from)
-		if ferr != nil {
-			return FileDiff{}, ferr
-		}
-		paths = []string{fromRel, target}
-	}
-
-	base, _, err := f.diffBase(ctx)
-	if err != nil {
-		return FileDiff{}, err
-	}
-
-	args := append([]string{"diff"}, diffFlags...)
-	args = append(args, base, "--")
-	args = append(args, paths...)
-	out, err := runGit(ctx, f.dir, args)
-	if err != nil {
-		return FileDiff{}, err
-	}
-
-	if strings.TrimSpace(out.stdout) == "" {
-		untracked, uerr := runGit(ctx, f.dir, []string{"ls-files", "--others", "--exclude-standard", "-z", "--", target})
-		if uerr == nil && untracked.stdout != "" {
-			noIdxArgs := append([]string{"diff"}, diffFlags...)
-			noIdxArgs = append(noIdxArgs, "--no-index", "--", "/dev/null", target)
-			if noIdxOut, nerr := runGit(ctx, f.dir, noIdxArgs, 0, 1); nerr == nil {
-				out = noIdxOut
-			}
-		}
-	}
-
-	diffText, truncated := truncateDiffText(out.stdout, MaxDiffChars)
-	return FileDiff{Path: target, Diff: diffText, Truncated: truncated}, nil
 }
 
 func (f *folderView) allFiles(ctx context.Context) ([]string, error) {

@@ -1,9 +1,10 @@
 package server
 
 import (
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,8 +20,8 @@ func writeIn(t *testing.T, dir, name, text string) {
 	}
 }
 
-// sameAsDiff checks that Diffs has the files in found, each with what Diff says about it, and no others.
-func sameAsDiff(t *testing.T, ws *Workspace, found ...string) {
+// sameAsDiff checks that Changes lists the files in want, and that Diffs has what Diff says about each.
+func sameAsDiff(t *testing.T, ws *Workspace, want ...string) {
 	t.Helper()
 	changes, err := ws.Changes(t.Context())
 	if err != nil {
@@ -31,26 +32,18 @@ func sameAsDiff(t *testing.T, ws *Workspace, found ...string) {
 		files = append(files, folder.Files...)
 	}
 	diffs := ws.Diffs(t.Context(), files)
+	if got := slices.Sorted(maps.Keys(diffs)); !slices.Equal(got, want) {
+		t.Errorf("diffs of %q, want %q", got, want)
+	}
 	for _, file := range files {
-		got, ok := diffs[file.Path]
-		if !ok {
-			continue
-		}
-		want, err := ws.Diff(t.Context(), file.Path, file.From)
+		got := diffs[file.Path]
+		one, err := ws.Diff(t.Context(), file.Path, file.From)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got != want || got.Diff == "" {
-			t.Errorf("%s: Diffs has\n%+v\nDiff has\n%+v", file.Path, got, want)
+		if got != one || got.Diff == "" {
+			t.Errorf("%s: Diffs has\n%+v\nDiff has\n%+v", file.Path, got, one)
 		}
-	}
-	for _, path := range found {
-		if _, ok := diffs[path]; !ok {
-			t.Errorf("no diff of %s", path)
-		}
-	}
-	if len(diffs) != len(found) {
-		t.Errorf("%d diffs, want %d: %+v", len(diffs), len(found), diffs)
 	}
 }
 
@@ -78,15 +71,34 @@ func TestDiffsAreThoseOfEachFile(t *testing.T) {
 	}
 	runTestGit(t, dir, "mv", "old-name.txt", "new-name.txt")
 
-	all := []string{"a.txt", "added.txt", "bin.dat", "both.txt", "gone.txt", "new-name.txt", "pkg/deep/er.txt", "pkg/in.txt", "with space.txt", "\u6587\u4ef6.txt"}
+	all := []string{"a.txt", "added.txt", "bin.dat", "both.txt", "gone.txt", "new-name.txt", "pkg/deep/er.txt", "pkg/in.txt", "untracked.txt", "with space.txt", "\u6587\u4ef6.txt"}
 	sameAsDiff(t, workspaceIn(dir), all...)
 	sameAsDiff(t, workspaceIn(filepath.Join(dir, "pkg")), "deep/er.txt", "in.txt")
 
 	// The user's own settings change how a diff names its files.
 	runTestGit(t, dir, "config", "diff.noprefix", "true")
-	files := []ChangedFile{{Path: "a.txt"}, {Path: "pkg/in.txt"}}
-	if diffs := workspaceIn(dir).Diffs(t.Context(), files); len(diffs) != 2 {
-		t.Errorf("with diff.noprefix: %+v", diffs)
+	sameAsDiff(t, workspaceIn(dir), all...)
+}
+
+func TestDiffsStartsGitOnceForAllTrackedFiles(t *testing.T) {
+	requireGit(t)
+	dir := initTestRepo(t)
+	runTestGit(t, dir, "config", "diff.noprefix", "true")
+	runTestGit(t, dir, "mv", "old-name.txt", "with space.txt")
+	writeIn(t, dir, "a.txt", "changed\n")
+	writeIn(t, dir, "gone.txt", "changed\n")
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("GIT_TRACE", trace)
+	diffs := workspaceIn(dir).Diffs(t.Context(), []ChangedFile{{Path: "a.txt"}, {Path: "gone.txt"}, {Path: "with space.txt", From: "old-name.txt"}})
+	if len(diffs) != 3 {
+		t.Errorf("%+v", diffs)
+	}
+	log, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(log), "built-in: git "); n != 2 { // one looks up the repository
+		t.Errorf("%d git processes, want 2:\n%s", n, log)
 	}
 }
 
@@ -117,7 +129,7 @@ func TestDiffsBeforeTheFirstCommit(t *testing.T) {
 	writeIn(t, dir, "staged.txt", "hello\n")
 	runTestGit(t, dir, "add", ".")
 	writeIn(t, dir, "untracked.txt", "world\n")
-	sameAsDiff(t, workspaceIn(dir), "staged.txt")
+	sameAsDiff(t, workspaceIn(dir), "staged.txt", "untracked.txt")
 }
 
 func TestDiffsDuringAMerge(t *testing.T) {
@@ -129,10 +141,7 @@ func TestDiffsDuringAMerge(t *testing.T) {
 	runTestGit(t, dir, "checkout", "-q", "-")
 	writeIn(t, dir, "old-name.txt", "ours\n")
 	runTestGit(t, dir, "commit", "-q", "-am", "main")
-	merge := exec.Command("git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "merge", "side")
-	merge.Dir = dir
-	hideCmdWindow(merge)
-	if merge.Run() == nil {
+	if testGitCommand(dir, "merge", "side").Run() == nil {
 		t.Fatal("no conflict")
 	}
 	writeIn(t, dir, "a.txt", "before the conflict\n")
